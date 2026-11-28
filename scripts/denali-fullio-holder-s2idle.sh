@@ -3,13 +3,19 @@
 set -euo pipefail
 umask 077
 [[ $# -ge 1 && $# -le 2 && $EUID == 0 && -t 0 && -t 1 && ${SUDO_UID:-} =~ ^[0-9]+$ && ${SUDO_UID:-0} != 0 ]] || {
-    echo 'Run from the desktop user session with sudo and a fresh output path.' >&2; exit 2;
+    echo 'From the attended desktop session: sudo bash denali-fullio-holder-s2idle.sh NEW_OUTPUT_DIRECTORY [--adsp-glink|--rpmh-votes|--deep]' >&2
+    exit 2
 }
 output=$1
-trace_kind=${2:---adsp-glink}
-[[ $trace_kind == --adsp-glink || $trace_kind == --rpmh-votes ]] || exit 2
+mode=s2idle
+trace_args=()
+case ${2:---adsp-glink} in
+    --deep) mode=deep ;;
+    --adsp-glink|--rpmh-votes) trace_args+=("${2:---adsp-glink}") ;;
+    *) echo 'Expected --adsp-glink, --rpmh-votes, or --deep.' >&2; exit 2 ;;
+esac
 # Refuse missing diagnostics before changing the audio graph.
-if [[ $trace_kind == --rpmh-votes ]]; then
+if [[ ${trace_args[0]:-} == --rpmh-votes ]]; then
     for f in /sys/kernel/debug/{cmd-db,interconnect/interconnect_summary} \
         /sys/kernel/tracing/events/rpmh/rpmh_send_msg/format; do
         [[ -r $f ]] || { printf 'Missing RPMh evidence source: %s\n' "$f" >&2; exit 2; }
@@ -45,10 +51,11 @@ as_user systemctl --user is-active --quiet "$holder"
 as_user systemctl --user is-active --quiet "$keeper"
 streams fullio-graph-holder
 stopped=0
+mode_changed=0
 restore() {
     local rc=$?
     trap - EXIT
-    if [[ $(</sys/power/mem_sleep) == '[s2idle] deep' ]]; then
+    if (( mode_changed )) && [[ $(</sys/power/mem_sleep) == '[s2idle] deep' ]]; then
         printf 'deep\n' >/sys/power/mem_sleep || rc=1
     fi
     if (( stopped )); then
@@ -73,5 +80,9 @@ done
 [[ $(<"$pcm") == closed ]] || { echo 'PCM did not close; no suspend requested.' >&2; exit 2; }
 streams
 as_user systemctl --user is-active --quiet "$keeper"
-printf 's2idle\n' >/sys/power/mem_sleep
-bash "$repo/denali-suspend-trace.sh" s2idle "$output" --request-after-auth "$trace_kind"
+if [[ $mode == s2idle ]]; then
+    printf 's2idle\n' >/sys/power/mem_sleep
+    mode_changed=1
+fi
+printf 'FullIO playback PCM closed. Requesting one %s cycle with the holder stopped.\n' "$mode"
+bash "$repo/denali-suspend-trace.sh" "$mode" "$output" --request-after-auth "${trace_args[@]}"
