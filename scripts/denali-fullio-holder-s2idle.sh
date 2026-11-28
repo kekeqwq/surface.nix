@@ -2,10 +2,19 @@
 # One attended, temporary FullIO holder-off A/B. No direct DSP commands.
 set -euo pipefail
 umask 077
-[[ $# == 1 && $EUID == 0 && -t 0 && -t 1 && ${SUDO_UID:-} =~ ^[0-9]+$ && ${SUDO_UID:-0} != 0 ]] || {
+[[ $# -ge 1 && $# -le 2 && $EUID == 0 && -t 0 && -t 1 && ${SUDO_UID:-} =~ ^[0-9]+$ && ${SUDO_UID:-0} != 0 ]] || {
     echo 'Run from the desktop user session with sudo and a fresh output path.' >&2; exit 2;
 }
 output=$1
+trace_kind=${2:---adsp-glink}
+[[ $trace_kind == --adsp-glink || $trace_kind == --rpmh-votes ]] || exit 2
+# Refuse missing diagnostics before changing the audio graph.
+if [[ $trace_kind == --rpmh-votes ]]; then
+    for f in /sys/kernel/debug/{cmd-db,interconnect/interconnect_summary} \
+        /sys/kernel/tracing/events/rpmh/rpmh_send_msg/format; do
+        [[ -r $f ]] || { printf 'Missing RPMh evidence source: %s\n' "$f" >&2; exit 2; }
+    done
+fi
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 user=${SUDO_USER:?}
 uid=$SUDO_UID
@@ -65,4 +74,4 @@ done
 streams
 as_user systemctl --user is-active --quiet "$keeper"
 printf 's2idle\n' >/sys/power/mem_sleep
-bash "$repo/denali-suspend-trace.sh" s2idle "$output" --request-after-auth --adsp-glink
+bash "$repo/denali-suspend-trace.sh" s2idle "$output" --request-after-auth "$trace_kind"
