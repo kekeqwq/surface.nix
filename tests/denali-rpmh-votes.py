@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+import runpy
+import unittest
+from pathlib import Path
+
+join = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/denali-rpmh-votes.py'))['join']
+DB = 'Command DB DUMP\nSlave BCM (v1.0)\n0x51230: SH0 [00]\n0x51230: alias\nSlave ARC (v1.0)\n0x30100: cx.lvl\n'
+
+
+def msg(state, address, data):
+    return f'  idle [000] d... 12.3: rpmh_send_msg: apps_rsc: tcs(m): 2 [{state}] cmd(n): 0 msgid: 0x1 addr: {address} data: {data} complete: 1'
+
+
+class Votes(unittest.TestCase):
+    def test_join_preserves_aliases_unknown_addresses_and_zero_votes(self):
+        result = join(DB, '\n'.join([msg('sleep', '0x51230', '0'), msg('wake', '0x30100', '0x2'),
+                                    msg('sleep', '0x61230', '0x4')]))
+        self.assertEqual(result['observed'], 3)
+        rows = result['messages']
+        self.assertEqual(rows[0]['data'], '0')
+        self.assertEqual([r['name'] for r in rows[0]['resources']], ['SH0', 'alias'])
+        self.assertEqual(rows[1]['resources'], [{'slave': 'ARC', 'name': 'cx.lvl'}])
+        self.assertEqual(rows[2]['resources'], [])
+
+    def test_empty_trace_is_no_observation_not_zero_votes(self):
+        self.assertEqual(join(DB, 'other event'), {'observed': 0, 'messages': []})
+        with self.assertRaises(ValueError):
+            join(DB, msg('active', '0x51230', '0'))
+
+
+if __name__ == '__main__':
+    unittest.main()

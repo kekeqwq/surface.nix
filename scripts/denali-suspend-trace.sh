@@ -9,7 +9,7 @@ instance=$root/instances/$name
 registered=()
 created=0
 
-usage() { echo "usage: sudo $0 {deep|s2idle} NEW_OUTPUT_DIRECTORY [--request|--request-after-auth] [--wsa-votes|--psci-system|--adsp-glink]" >&2; exit 2; }
+usage() { echo "usage: sudo $0 {deep|s2idle} NEW_OUTPUT_DIRECTORY [--request|--request-after-auth] [--wsa-votes|--psci-system|--adsp-glink|--rpmh-votes]" >&2; exit 2; }
 [[ $# -ge 2 && ( $1 == deep || $1 == s2idle ) ]] || usage
 mode=$1
 output=$2
@@ -18,13 +18,18 @@ request=
 wsa_votes=0
 psci_system=0
 adsp_glink=0
+rpmh_votes=0
 for opt; do
     case $opt in
         --request|--request-after-auth) [[ -z $request ]] || usage; request=$opt ;;
-        --wsa-votes) (( ! wsa_votes && ! psci_system && ! adsp_glink )) || usage; wsa_votes=1 ;;
-        --psci-system|--adsp-glink)
-            [[ $mode == s2idle ]] && (( ! wsa_votes && ! psci_system && ! adsp_glink )) || usage
-            if [[ $opt == --psci-system ]]; then psci_system=1; else adsp_glink=1; fi ;;
+        --wsa-votes|--psci-system|--adsp-glink|--rpmh-votes)
+            (( ! wsa_votes && ! psci_system && ! adsp_glink && ! rpmh_votes )) || usage
+            case $opt in
+                --wsa-votes) wsa_votes=1 ;;
+                --psci-system) [[ $mode == s2idle ]] || usage; psci_system=1 ;;
+                --adsp-glink) [[ $mode == s2idle ]] || usage; adsp_glink=1 ;;
+                --rpmh-votes) rpmh_votes=1 ;;
+            esac ;;
         *) usage ;;
     esac
 done
@@ -90,7 +95,7 @@ add_probe() {
 add_probe p wake_irq 'pm_system_irq_wakeup irq=$arg1:u32'
 # In s2idle the RPMh callbacks can fire many times per second on the
 # idle CPU and overwrite the narrow WSA trace. Keep them for other runs.
-if [[ $mode == deep || ( $wsa_votes == 0 && $psci_system == 0 && $adsp_glink == 0 ) ]] &&
+if [[ $mode == deep || ( $wsa_votes == 0 && $psci_system == 0 && $adsp_glink == 0 && $rpmh_votes == 0 ) ]] &&
     grep -qE '[[:space:]]rpmh_rsc_pd_callback$' /proc/kallsyms; then
     add_probe p rpmh_pd_enter 'rpmh_rsc_pd_callback action=$arg2:u64'
     add_probe r rpmh_pd_return 'rpmh_rsc_pd_callback result=$retval:x32'
@@ -154,6 +159,18 @@ if (( adsp_glink )); then
         printf '1\n' >"$event/enable"
     done
 fi
+if (( rpmh_votes )); then
+    for file in cmd-db interconnect/interconnect_summary; do
+        [[ -r /sys/kernel/debug/$file ]] || { echo "Missing debugfs $file; not arming." >&2; exit 2; }
+    done
+    cat /sys/kernel/debug/cmd-db >"$output/cmd-db.txt"
+    cat /sys/kernel/debug/interconnect/interconnect_summary >"$output/icc-before.txt"
+    event=$instance/events/rpmh/rpmh_send_msg
+    # Pinned Next24 tcs.h: sleep=0, wake=1, active-only=2.
+    printf 'state == 0 || state == 1\n' >"$event/filter"
+    printf '1\n' >"$event/enable"
+    printf 'action == "machine_suspend"\n' >"$instance/events/power/suspend_resume/filter"
+fi
 cat /proc/interrupts >"$output/interrupts-before.txt"
 bash "$snapshot" >"$output/before.txt"
 {
@@ -164,6 +181,7 @@ bash "$snapshot" >"$output/before.txt"
     printf 'wsa_votes=%s\n' "$wsa_votes"
     printf 'psci_system_param=%s\n' "${psci_param:-disabled}"
     printf 'adsp_glink_irq=%s\n' "${glink_irq:-disabled}"
+    printf 'rpmh_votes=%s\n' "$rpmh_votes"
 } >"$output/session.txt"
 printf '1\n' >"$instance/tracing_on"
 if [[ $request == --request-after-auth ]]; then
@@ -204,7 +222,10 @@ cat "$instance/trace" >"$output/trace.txt"
 if (( wsa_votes )); then
     wsa_counts >"$output/wsa-after.txt"
 fi
-if (( wsa_votes || psci_system || adsp_glink )); then
+if (( rpmh_votes )); then
+    cat /sys/kernel/debug/interconnect/interconnect_summary >"$output/icc-after.txt"
+fi
+if (( wsa_votes || psci_system || adsp_glink || rpmh_votes )); then
     for stats in "$instance"/per_cpu/cpu*/stats; do
         [[ -r $stats ]] || continue
         printf '\n--- %s ---\n' "$stats"
