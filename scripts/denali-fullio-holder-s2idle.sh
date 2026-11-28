@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# One attended, temporary FullIO holder-off A/B. No direct DSP commands.
+set -euo pipefail
+umask 077
+[[ $# == 1 && $EUID == 0 && -t 0 && -t 1 && ${SUDO_UID:-} =~ ^[0-9]+$ && ${SUDO_UID:-0} != 0 ]] || {
+    echo 'Run from the desktop user session with sudo and a fresh output path.' >&2; exit 2;
+}
+output=$1
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+user=${SUDO_USER:?}
+uid=$SUDO_UID
+runtime=/run/user/$uid
+holder=fullio-graph-holder.service
+keeper=fullio-endpoint-keeper.service
+pcm=/proc/asound/card0/pcm0p/sub0/status
+as_user() {
+    runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" "$@"
+}
+streams() {
+    as_user pw-dump | python3 -c '
+import json, sys
+expected = sys.argv[1:]
+actual = [p.get("node.name", "(unnamed)") for n in json.load(sys.stdin)
+          if n.get("type") == "PipeWire:Interface:Node"
+          for i in [n.get("info", {})] for p in [i.get("props", {})]
+          if i.get("state") == "running" and (p.get("media.class") or "").startswith("Stream/")]
+if sorted(actual) != sorted(expected):
+    sys.exit(f"Unexpected running streams: {actual!r}; expected {expected!r}")
+' "$@"
+}
+[[ $(</sys/power/mem_sleep) == 's2idle [deep]' && $(</sys/class/power_supply/ADP1/online) == 1 ]]
+! grep -qx connected /sys/class/drm/card*-DP-*/status
+[[ ! -e $output && -r $pcm && $(<"$pcm") == 'state: RUNNING'* ]]
+as_user systemctl --user is-active --quiet "$holder"
+as_user systemctl --user is-active --quiet "$keeper"
+streams fullio-graph-holder
+stopped=0
+restore() {
+    local rc=$?
+    trap - EXIT
+    if [[ $(</sys/power/mem_sleep) == '[s2idle] deep' ]]; then
+        printf 'deep\n' >/sys/power/mem_sleep || rc=1
+    fi
+    if (( stopped )); then
+        if as_user systemctl --user is-active --quiet "$keeper"; then
+            as_user systemctl --user start "$holder" || rc=1
+        else
+            echo 'Keeper inactive; not restarting holder automatically.' >&2
+            rc=1
+        fi
+    fi
+    exit "$rc"
+}
+trap restore EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+stopped=1
+as_user systemctl --user stop "$holder"
+for ((i=0; i<15; i++)); do
+    [[ $(<"$pcm") == closed ]] && break
+    sleep 1
+done
+[[ $(<"$pcm") == closed ]] || { echo 'PCM did not close; no suspend requested.' >&2; exit 2; }
+streams
+as_user systemctl --user is-active --quiet "$keeper"
+printf 's2idle\n' >/sys/power/mem_sleep
+bash "$repo/denali-suspend-trace.sh" s2idle "$output" --request-after-auth --adsp-glink
