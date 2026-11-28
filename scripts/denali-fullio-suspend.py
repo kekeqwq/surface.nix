@@ -13,6 +13,10 @@ import time
 
 HOLDER = 'fullio-graph-holder.service'
 KEEPER = 'fullio-endpoint-keeper.service'
+# PipeWire can leave the ALSA node open after the holder disappears. Match
+# the 15-second closure budget of the attended holder-off experiment.
+PCM_CLOSE_POLLS = 60
+PCM_CLOSE_INTERVAL = 0.25
 
 
 class SuspendError(RuntimeError):
@@ -91,11 +95,11 @@ def prepare(session, marker, invocation, *, sleep=time.sleep, log=print):
         state_file.write(f'{invocation} pending\n')
     session.systemctl('stop', HOLDER)
     marker.write_text(f'{invocation} stopped\n')
-    for attempt in range(13):
+    for attempt in range(PCM_CLOSE_POLLS + 1):
         if session.playback_state() == 'closed':
             break
-        if attempt != 12:
-            sleep(0.25)
+        if attempt != PCM_CLOSE_POLLS:
+            sleep(PCM_CLOSE_INTERVAL)
     else:
         raise SuspendError('FullIO playback PCM did not close')
     if session.streams() or session.active_state(KEEPER) != 'active' or session.playback_state() != 'closed':

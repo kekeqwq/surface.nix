@@ -16,6 +16,7 @@ class Session:
     manager = True
     clients = False
     stuck_pcm = False
+    pcm_close_polls = 0
     stop_fails = False
     start_fails = False
 
@@ -40,7 +41,12 @@ class Session:
                 (['client'] if self.clients else []))
 
     def playback_state(self):
-        return 'state: RUNNING' if self.units[HOLDER] == 'active' or self.stuck_pcm else 'closed'
+        if self.units[HOLDER] == 'active' or self.stuck_pcm:
+            return 'state: RUNNING'
+        if self.pcm_close_polls:
+            self.pcm_close_polls -= 1
+            return 'state: SETUP'
+        return 'closed'
 
     def systemctl(self, action, unit):
         self.calls.append((action, unit))
@@ -89,6 +95,14 @@ class Suspend(unittest.TestCase):
             self.pre()
         self.post()
         self.assertEqual(self.session.calls, [])
+
+    def test_delayed_pcm_closure_within_attended_budget(self):
+        self.session.pcm_close_polls = 24  # 6 s, beyond the old 3-second guard.
+        waits = []
+        prepare(self.session, self.marker, 'this-cycle', sleep=waits.append, log=lambda _: None)
+        self.assertEqual(sum(waits), 6)
+        self.post()
+        self.assertEqual(self.session.calls, [('stop', HOLDER), ('start', HOLDER)])
 
     def test_open_pcm_aborts_and_restores_acknowledged_stop(self):
         self.session.stuck_pcm = True
