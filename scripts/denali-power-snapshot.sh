@@ -71,6 +71,19 @@ if [[ -x /sys/kernel/debug ]]; then
             printf 'genpd_%s_idle_states=unavailable\n' "$domain"
         fi
     done
+    # Software domain status/counters, not a live hardware-power readback.
+    for domain in gpu_cx_gdsc gpu_gx_gdsc gcc_ufs{,_mem}_phy_gdsc; do
+        base=/sys/kernel/debug/pm_genpd/$domain
+        if [[ ! -d $base ]]; then
+            printf 'genpd_%s=unavailable\n' "$domain"
+            continue
+        fi
+        for f in "$base"/{current_state,active_time,total_idle_time,idle_states,devices}; do
+            [[ -r $f ]] || continue
+            printf '\n--- %s ---\n' "$f"
+            cat "$f"
+        done
+    done
     for f in /sys/kernel/debug/{qcom_stats,rpmh_stats}/{cxsd,aosd,ddr,adsp,adsp_island}; do
         [[ -r $f ]] || continue
         printf '\n--- %s ---\n' "$f"
