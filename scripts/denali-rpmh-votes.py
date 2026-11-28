@@ -30,8 +30,14 @@ def join(command_db, trace):
             raise ValueError(f'unrecognized RPMh sleep/wake line: {line}')
         controller, state, addr, data = match.groups()
         names = sorted(resources.get(int(addr, 16), ()), key=lambda p: (p[0] or '', p[1]))
-        messages.append({'controller': controller, 'state': state, 'address': addr, 'data': data,
-                         'resources': [{'slave': kind, 'name': name} for kind, name in names]})
+        message = {'controller': controller, 'state': state, 'address': addr, 'data': data,
+                   'resources': [{'slave': kind, 'name': name} for kind, name in names]}
+        if {kind for kind, _ in names} == {'BCM'}:
+            # Next24 include/soc/qcom/tcs.h. Commit/valid bits are not votes.
+            word = int(data, 16)
+            message['bcm'] = {'commit': bool(word & (1 << 30)), 'valid': bool(word & (1 << 29)),
+                              'vote_x': (word >> 14) & 0x3fff, 'vote_y': word & 0x3fff}
+        messages.append(message)
     return {'observed': len(messages), 'messages': messages}
 
 

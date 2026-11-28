@@ -22,6 +22,15 @@ class Votes(unittest.TestCase):
         self.assertEqual(rows[1]['resources'], [{'slave': 'ARC', 'name': 'cx.lvl'}])
         self.assertEqual(rows[2]['resources'], [])
 
+    def test_bcm_flags_are_not_bandwidth_votes(self):
+        result = join(DB, '\n'.join([msg('sleep', '0x51230', '0x40000000'),
+                                     msg('sleep', '0x51230', '0x6000c005'),
+                                     msg('sleep', '0x30100', '0x6000c005')]))
+        first, second, arc = result['messages']
+        self.assertEqual(first['bcm'], {'commit': True, 'valid': False, 'vote_x': 0, 'vote_y': 0})
+        self.assertEqual(second['bcm'], {'commit': True, 'valid': True, 'vote_x': 3, 'vote_y': 5})
+        self.assertNotIn('bcm', arc)
+
     def test_empty_trace_is_no_observation_not_zero_votes(self):
         self.assertEqual(join(DB, 'other event'), {'observed': 0, 'messages': []})
         with self.assertRaises(ValueError):
