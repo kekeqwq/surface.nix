@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Test the Denali systemd pre/post state machine without audio or suspend."""
+
+from pathlib import Path
+import runpy
+from tempfile import TemporaryDirectory
+import unittest
+
+MOD = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/denali-fullio-suspend.py'))
+prepare, restore, error = (MOD[name] for name in ('prepare', 'restore', 'SuspendError'))
+HOLDER, KEEPER = (MOD[name] for name in ('HOLDER', 'KEEPER'))
+
+
+class Session:
+    deep = True
+    manager = True
+    clients = False
+    stuck_pcm = False
+    stop_fails = False
+    start_fails = False
+
+    def __init__(self):
+        self.units = {HOLDER: 'active', KEEPER: 'active'}
+        self.calls = []
+
+    def is_deep(self):
+        return self.deep
+
+    def has_manager(self):
+        return self.manager
+
+    def active_state(self, unit):
+        return self.units[unit]
+
+    def check_pcm(self):
+        pass
+
+    def streams(self):
+        return ((['fullio-graph-holder'] if self.units[HOLDER] == 'active' else []) +
+                (['client'] if self.clients else []))
+
+    def playback_state(self):
+        return 'state: RUNNING' if self.units[HOLDER] == 'active' or self.stuck_pcm else 'closed'
+
+    def systemctl(self, action, unit):
+        self.calls.append((action, unit))
+        self.units[unit] = 'inactive' if action == 'stop' else 'active'
+        if (action == 'stop' and self.stop_fails) or (action == 'start' and self.start_fails):
+            raise error('ambiguous request')
+
+
+class Suspend(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.marker = Path(tmp.name) / 'ownership'
+        self.session = Session()
+
+    def pre(self):
+        prepare(self.session, self.marker, 'this-cycle', sleep=lambda _: None, log=lambda _: None)
+
+    def post(self, invocation='this-cycle'):
+        restore(self.session, self.marker, invocation, log=lambda _: None)
+
+    def test_exactly_one_start_after_acknowledged_stop(self):
+        self.pre()
+        self.assertEqual(self.session.playback_state(), 'closed')
+        self.post()
+        self.post()
+        self.assertEqual(self.session.calls, [('stop', HOLDER), ('start', HOLDER)])
+
+    def test_non_deep_and_no_session_pass_without_mutation(self):
+        self.session.deep = False
+        self.pre()
+        self.session.deep, self.session.manager = True, False
+        self.pre()
+        self.post()
+        self.assertEqual(self.session.calls, [])
+
+    def test_inactive_holder_is_not_started(self):
+        self.session.units[HOLDER] = 'inactive'
+        self.pre()
+        self.post()
+        self.assertEqual(self.session.calls, [])
+
+    def test_client_stream_prevents_suspend_without_mutation(self):
+        self.session.clients = True
+        with self.assertRaisesRegex(error, 'client audio'):
+            self.pre()
+        self.post()
+        self.assertEqual(self.session.calls, [])
+
+    def test_open_pcm_aborts_and_restores_acknowledged_stop(self):
+        self.session.stuck_pcm = True
+        with self.assertRaisesRegex(error, 'did not close'):
+            self.pre()
+        self.post()
+        self.assertEqual(self.session.calls, [('stop', HOLDER), ('start', HOLDER)])
+
+    def test_keeper_failure_blocks_restart(self):
+        self.pre()
+        self.session.units[KEEPER] = 'failed'
+        with self.assertRaisesRegex(error, 'keeper inactive'):
+            self.post()
+        self.post()
+        self.assertEqual(self.session.calls, [('stop', HOLDER)])
+
+    def test_stop_failure_does_not_get_reversed_by_guess(self):
+        self.session.stop_fails = True
+        with self.assertRaisesRegex(error, 'ambiguous'):
+            self.pre()
+        with self.assertRaisesRegex(error, 'not acknowledged'):
+            self.post()
+        self.assertEqual(self.session.calls, [('stop', HOLDER)])
+
+    def test_start_failure_no_retry(self):
+        self.pre()
+        self.session.start_fails = True
+        with self.assertRaisesRegex(error, 'ambiguous'):
+            self.post()
+        self.post()
+        self.assertEqual(self.session.calls, [('stop', HOLDER), ('start', HOLDER)])
+
+    def test_wrong_invocation_never_gets_to_start(self):
+        self.pre()
+        with self.assertRaisesRegex(error, 'does not match'):
+            self.post('another-cycle')
+        self.assertEqual(self.session.calls, [('stop', HOLDER)])
+
+
+if __name__ == '__main__':
+    unittest.main()

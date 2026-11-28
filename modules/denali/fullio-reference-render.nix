@@ -7,6 +7,7 @@ packages:
 }:
 let
   dtb = "x1e80100-microsoft-denali-oled.dtb";
+  suspendUser = config.surface.devices.denali.power.fullioDeepSuspendUser;
   kernel = import ./with-hhkb.nix {
     enabled = config.surface.devices.denali.keyboard.hhkb.enable or false;
     kernel = packages.fullio-checked-capture-kernel;
@@ -84,12 +85,25 @@ let
   '';
 in
 {
+  options.surface.devices.denali.power.fullioDeepSuspendUser = lib.mkOption {
+    type = lib.types.nullOr (lib.types.strMatching "[a-z_][a-z0-9_-]*");
+    default = null;
+    description = ''
+      Opt-in Denali deep suspend candidate. Pause and restore this desktop user's
+      silent FullIO holder outside systemd-sleep's frozen user session interval.
+      Requires no other active audio stream when the holder is running.
+    '';
+  };
   config = {
     assertions = [
       {
         assertion =
           config.surface.devices.denali.enable && pkgs.stdenv.hostPlatform.system == "aarch64-linux";
         message = "The FullIO reference render fixture requires an enabled ARM64 Denali configuration.";
+      }
+      {
+        assertion = suspendUser == null || (config.users.users.${suspendUser}.isNormalUser or false);
+        message = "FullIO deep suspend coordination requires an explicit normal desktop user.";
       }
     ];
     boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor kernel);
@@ -99,6 +113,21 @@ in
       dtbSource = renderDtbs;
     };
     hardware.firmware = [ (lib.hiPrio topology) ];
+    systemd.services.systemd-suspend = lib.mkIf (suspendUser != null) {
+      overrideStrategy = "asDropin";
+      path = with pkgs; [ coreutils systemd util-linux ];
+      serviceConfig =
+        let
+          helper = "${pkgs.python3}/bin/python3 ${../../scripts/denali-fullio-suspend.py}";
+          args = "${suspendUser} ${pkgs.pipewire}/bin/pw-dump";
+        in
+        {
+          RuntimeDirectory = "denali-fullio-suspend";
+          RuntimeDirectoryMode = "0700";
+          ExecStartPre = "${helper} prepare ${args}";
+          ExecStopPost = "${helper} restore ${args}";
+        };
+    };
     # Keep the graph across playback gaps and re-arm the reviewed endpoint
     # transaction after graph reopen. Do not open the MicArray at login.
     systemd.user.services =

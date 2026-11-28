@@ -281,6 +281,33 @@
             };
       };
       checks.${system} = {
+        denali-fullio-suspend =
+          let
+            lib = dailyPkgs.lib;
+            candidate = (dailySystem.extendModules {
+              modules = [ {
+                users.users.fullio-test.isNormalUser = true;
+                surface.devices.denali.power.fullioDeepSuspendUser = "fullio-test";
+              } ];
+            }).config;
+            name = "systemd-suspend.service";
+            ordinary = dailyBoot.systemd.units.${name}.text or "";
+            unit = candidate.systemd.units.${name};
+          in
+          assert !(lib.hasInfix "denali-fullio-suspend" ordinary);
+          assert unit.overrideStrategy == "asDropin";
+          assert lib.hasInfix "RuntimeDirectoryMode=0700" unit.text;
+          assert lib.hasInfix " prepare fullio-test " unit.text;
+          assert lib.hasInfix " restore fullio-test " unit.text;
+          assert !(lib.hasInfix "ExecStart=" unit.text);
+          pkgs.runCommand "denali-fullio-suspend-tests" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            mkdir scripts tests
+            cp ${./scripts/denali-fullio-suspend.py} scripts/denali-fullio-suspend.py
+            cp ${./tests/denali-fullio-suspend.py} tests/denali-fullio-suspend.py
+            python3 tests/denali-fullio-suspend.py
+            mkdir "$out"
+            cp ${unit.unit}/${name} "$out/overrides.conf"
+          '';
         # Compile the touched translation units without building a bootable kernel.
         denali-adreno-gmu-compile-object = gmuBindingBuildOnlyKernel.overrideAttrs (_: {
           pname = "denali-adreno-gmu-compile-object";

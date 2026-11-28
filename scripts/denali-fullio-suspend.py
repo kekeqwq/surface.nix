@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Scoped pre/post coordination for an opt-in Denali systemd-suspend.service."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import subprocess
+import sys
+import time
+
+HOLDER = 'fullio-graph-holder.service'
+KEEPER = 'fullio-endpoint-keeper.service'
+
+
+class SuspendError(RuntimeError):
+    pass
+
+
+def run(*args):
+    return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE, timeout=5).stdout
+
+
+class Session:
+    mode = Path('/sys/power/mem_sleep')
+    pcm = Path('/proc/asound/card0/pcm0p/sub0/status')
+    pcm_info = Path('/proc/asound/card0/pcm0p/info')
+
+    def __init__(self, user, pw_dump):
+        account = pwd.getpwnam(user)
+        if account.pw_uid == 0:
+            raise SuspendError('FullIO desktop user must not be root')
+        self.user = account.pw_name
+        self.pw_dump = pw_dump
+        self.runtime = Path(f'/run/user/{account.pw_uid}')
+
+    def active_state(self, unit):
+        return self.systemctl('show', '--property=ActiveState', '--value', unit).strip()
+
+    def systemctl(self, *args):
+        return run('systemctl', '--user', f'--machine={self.user}@.host', *args)
+
+    def has_manager(self):
+        return (self.runtime / 'bus').is_socket()
+
+    def is_deep(self):
+        # systemd-sleep can override mem_sleep after ExecStartPre. Do not guess
+        # the effective state in the presence of a separate sleep override.
+        merged = run('systemd-analyze', 'cat-config', 'systemd/sleep.conf')
+        if re.search(r'^\s*(?:MemorySleepMode|SuspendState)\s*=', merged, re.M):
+            raise SuspendError('resolve the systemd sleep override before using this candidate')
+        return '[deep]' in self.mode.read_text().split()
+
+    def streams(self):
+        rows = json.loads(run('runuser', '-u', self.user, '--', 'env', '-i',
+                              f'XDG_RUNTIME_DIR={self.runtime}', self.pw_dump))
+        streams = []
+        for row in rows:
+            if row.get('type') != 'PipeWire:Interface:Node':
+                continue
+            info = row.get('info', {})
+            props = info.get('props', {})
+            if info.get('state') == 'running' and props.get('media.class', '').startswith('Stream/'):
+                streams.append(props.get('node.name', '(unnamed)'))
+        return streams
+
+    def check_pcm(self):
+        if 'id: MultiMedia1 Playback (*)' not in self.pcm_info.read_text().splitlines():
+            raise SuspendError('expected Denali FullIO playback PCM at card0/device0')
+
+    def playback_state(self):
+        return self.pcm.read_text().splitlines()[0]
+
+
+def prepare(session, marker, invocation, *, sleep=time.sleep, log=print):
+    if not session.is_deep() or not session.has_manager():
+        return
+    state = session.active_state(HOLDER)
+    if state == 'inactive':
+        return
+    if state != 'active' or session.active_state(KEEPER) != 'active':
+        raise SuspendError('FullIO holder or endpoint keeper is not ready')
+    session.check_pcm()
+    if session.streams() != ['fullio-graph-holder'] or session.playback_state() != 'state: RUNNING':
+        raise SuspendError('close any client audio streams before attempting the deep candidate')
+    # A stop job can outlive a client timeout. Only an acknowledged stop
+    # authorizes restoration, including when subsequent preparation fails.
+    with marker.open('x') as state_file:
+        state_file.write(f'{invocation} pending\n')
+    session.systemctl('stop', HOLDER)
+    marker.write_text(f'{invocation} stopped\n')
+    for attempt in range(13):
+        if session.playback_state() == 'closed':
+            break
+        if attempt != 12:
+            sleep(0.25)
+    else:
+        raise SuspendError('FullIO playback PCM did not close')
+    if session.streams() or session.active_state(KEEPER) != 'active' or session.playback_state() != 'closed':
+        raise SuspendError('FullIO graph changed during suspend preparation')
+    log('FullIO holder stopped and playback PCM closed before deep')
+
+
+def restore(session, marker, invocation, *, log=print):
+    if not marker.exists():
+        return
+    ownership = marker.read_text()
+    if ownership not in (f'{invocation} pending\n', f'{invocation} stopped\n'):
+        raise SuspendError('FullIO suspend ownership does not match this invocation')
+    # Consume before starting. Do not replay a start on an ambiguous failure.
+    marker.unlink()
+    if ownership == f'{invocation} pending\n':
+        raise SuspendError('holder stop was not acknowledged; leaving its state alone')
+    if not session.has_manager():
+        log('Desktop user manager vanished; leaving holder stopped')
+        return
+    if session.active_state(KEEPER) != 'active':
+        raise SuspendError('endpoint keeper inactive: no holder restart or gain replay')
+    state = session.active_state(HOLDER)
+    if state == 'active':
+        return
+    if state != 'inactive':
+        raise SuspendError(f'holder is {state}; refusing ambiguous restart')
+    session.systemctl('start', HOLDER)
+    log('FullIO holder start requested once; inspect keeper for endpoint ACKs')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('prepare', 'restore'))
+    parser.add_argument('user')
+    parser.add_argument('pw_dump')
+    args = parser.parse_args()
+    invocation = os.environ.get('INVOCATION_ID', '')
+    if os.geteuid() != 0 or not re.fullmatch(r'[0-9a-f]{32}', invocation):
+        parser.error('requires the root systemd-suspend.service invocation')
+    directory = Path('/run/denali-fullio-suspend')
+    try:
+        st = directory.lstat()
+        if not directory.is_dir() or directory.is_symlink() or st.st_uid != 0 or st.st_mode & 0o077:
+            parser.error('requires a private root runtime directory')
+        marker = directory / 'holder-owned'
+        if args.action == 'restore' and not marker.exists():
+            return 0
+        action = prepare if args.action == 'prepare' else restore
+        action(Session(args.user, args.pw_dump), marker, invocation)
+    except (SuspendError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        print(f'FullIO suspend {args.action}: {exc}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
