@@ -95,7 +95,7 @@ add_probe() {
 add_probe p wake_irq 'pm_system_irq_wakeup irq=$arg1:u32'
 # In s2idle the RPMh callbacks can fire many times per second on the
 # idle CPU and overwrite the narrow WSA trace. Keep them for other runs.
-if [[ $mode == deep || ( $wsa_votes == 0 && $psci_system == 0 && $adsp_glink == 0 && $rpmh_votes == 0 ) ]] &&
+if [[ $rpmh_votes == 0 && ( $mode == deep || ( $wsa_votes == 0 && $psci_system == 0 && $adsp_glink == 0 ) ) ]] &&
     grep -qE '[[:space:]]rpmh_rsc_pd_callback$' /proc/kallsyms; then
     add_probe p rpmh_pd_enter 'rpmh_rsc_pd_callback action=$arg2:u64'
     add_probe r rpmh_pd_return 'rpmh_rsc_pd_callback result=$retval:x32'
@@ -169,6 +169,9 @@ if (( rpmh_votes )); then
     # Pinned Next24 tcs.h: sleep=0, wake=1, active-only=2.
     printf 'state == 0 || state == 1\n' >"$event/filter"
     printf '1\n' >"$event/enable"
+    # Distinguish cache reuse, dirty rebuild, and an incomplete rebuild.
+    add_probe p rpmh_invalidate 'rpmh_rsc_invalidate'
+    add_probe r rpmh_flush_return 'rpmh_flush result=$retval:s32'
     printf 'action == "machine_suspend"\n' >"$instance/events/power/suspend_resume/filter"
 fi
 cat /proc/interrupts >"$output/interrupts-before.txt"
