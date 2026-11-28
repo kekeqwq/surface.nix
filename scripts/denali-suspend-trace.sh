@@ -9,7 +9,7 @@ instance=$root/instances/$name
 registered=()
 created=0
 
-usage() { echo "usage: sudo $0 {deep|s2idle} NEW_OUTPUT_DIRECTORY [--request|--request-after-auth] [--wsa-votes|--psci-system]" >&2; exit 2; }
+usage() { echo "usage: sudo $0 {deep|s2idle} NEW_OUTPUT_DIRECTORY [--request|--request-after-auth] [--wsa-votes|--psci-system|--adsp-glink]" >&2; exit 2; }
 [[ $# -ge 2 && ( $1 == deep || $1 == s2idle ) ]] || usage
 mode=$1
 output=$2
@@ -17,11 +17,14 @@ shift 2
 request=
 wsa_votes=0
 psci_system=0
+adsp_glink=0
 for opt; do
     case $opt in
         --request|--request-after-auth) [[ -z $request ]] || usage; request=$opt ;;
-        --wsa-votes) (( ! wsa_votes && ! psci_system )) || usage; wsa_votes=1 ;;
-        --psci-system) [[ $mode == s2idle ]] && (( ! wsa_votes && ! psci_system )) || usage; psci_system=1 ;;
+        --wsa-votes) (( ! wsa_votes && ! psci_system && ! adsp_glink )) || usage; wsa_votes=1 ;;
+        --psci-system|--adsp-glink)
+            [[ $mode == s2idle ]] && (( ! wsa_votes && ! psci_system && ! adsp_glink )) || usage
+            if [[ $opt == --psci-system ]]; then psci_system=1; else adsp_glink=1; fi ;;
         *) usage ;;
     esac
 done
@@ -71,7 +74,8 @@ trap 'exit 143' TERM
 mkdir -- "$instance"
 created=1
 printf '0\n' >"$instance/tracing_on"
-printf '128\n' >"$instance/buffer_size_kb"
+if (( adsp_glink )); then buffer_kb=2048; else buffer_kb=128; fi
+printf '%s\n' "$buffer_kb" >"$instance/buffer_size_kb"
 # The default local clock can hide elapsed time while the CPUs are suspended.
 printf 'boot\n' >"$instance/trace_clock"
 printf '1\n' >"$instance/events/power/suspend_resume/enable"
@@ -86,7 +90,7 @@ add_probe() {
 add_probe p wake_irq 'pm_system_irq_wakeup irq=$arg1:u32'
 # In s2idle the RPMh callbacks can fire many times per second on the
 # idle CPU and overwrite the narrow WSA trace. Keep them for other runs.
-if [[ $mode == deep || ( $wsa_votes == 0 && $psci_system == 0 ) ]] &&
+if [[ $mode == deep || ( $wsa_votes == 0 && $psci_system == 0 && $adsp_glink == 0 ) ]] &&
     grep -qE '[[:space:]]rpmh_rsc_pd_callback$' /proc/kallsyms; then
     add_probe p rpmh_pd_enter 'rpmh_rsc_pd_callback action=$arg2:u64'
     add_probe r rpmh_pd_return 'rpmh_rsc_pd_callback result=$retval:x32'
@@ -126,6 +130,30 @@ PY
         printf '1\n' >"$event/enable"
     done
 fi
+if (( adsp_glink )); then
+    # IPCC client LPASS (3), signal GLINK/QMP (0).
+    matches=()
+    for irqdir in /sys/kernel/irq/[0-9]*; do
+        if [[ -r $irqdir/chip_name && -r $irqdir/hwirq && -r $irqdir/actions &&
+              $(<"$irqdir/chip_name") == ipcc && $(<"$irqdir/hwirq") == 196608 &&
+              $(<"$irqdir/actions") == glink-smem ]]; then
+            matches+=("${irqdir##*/}")
+        fi
+    done
+    (( ${#matches[@]} == 1 )) || { echo 'Cannot uniquely resolve ADSP GLINK IRQ; not arming.' >&2; exit 2; }
+    glink_irq=${matches[0]}
+    event=$instance/events/irq/irq_handler_entry
+    printf 'irq == %s\n' "$glink_irq" >"$event/filter"
+    printf '1\n' >"$event/enable"
+    printf 'action == "machine_suspend"\n' >"$instance/events/power/suspend_resume/filter"
+    # Metadata only: no message bytes; record RX commands on all edges
+    # because multiple edges can share the same trace label.
+    for command in tx_data rx_done read_notif intent rx_intent_req rx_intent_req_ack; do
+        event=$instance/events/qcom_glink/qcom_glink_cmd_$command
+        printf 'tx == 0\n' >"$event/filter"
+        printf '1\n' >"$event/enable"
+    done
+fi
 cat /proc/interrupts >"$output/interrupts-before.txt"
 bash "$snapshot" >"$output/before.txt"
 {
@@ -135,6 +163,7 @@ bash "$snapshot" >"$output/before.txt"
     printf 'trace_group=%s\n' "$name"
     printf 'wsa_votes=%s\n' "$wsa_votes"
     printf 'psci_system_param=%s\n' "${psci_param:-disabled}"
+    printf 'adsp_glink_irq=%s\n' "${glink_irq:-disabled}"
 } >"$output/session.txt"
 printf '1\n' >"$instance/tracing_on"
 if [[ $request == --request-after-auth ]]; then
@@ -175,7 +204,7 @@ cat "$instance/trace" >"$output/trace.txt"
 if (( wsa_votes )); then
     wsa_counts >"$output/wsa-after.txt"
 fi
-if (( wsa_votes || psci_system )); then
+if (( wsa_votes || psci_system || adsp_glink )); then
     for stats in "$instance"/per_cpu/cpu*/stats; do
         [[ -r $stats ]] || continue
         printf '\n--- %s ---\n' "$stats"
