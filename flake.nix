@@ -212,13 +212,16 @@
       nativeQceIceThermalDtbs = pkgs.callPackage ./pkgs/denali-cpu-thermal-guard-dtb.nix {
         dtbs = nativeQceIceDtbs;
       };
+      nativeQceIceThermalClusterIdleDtbs = pkgs.callPackage ./pkgs/denali-cluster-idle-deep-comparator.nix {
+        dtbs = nativeQceIceThermalDtbs;
+      };
       qceExperiment = import ./modules/denali/qce-experiment.nix {
-        inherit stockQceDtbs nativeQceDtbs nativeQceIceDtbs nativeQceIceThermalDtbs;
+        inherit stockQceDtbs nativeQceDtbs nativeQceIceDtbs nativeQceIceThermalDtbs nativeQceIceThermalClusterIdleDtbs;
         kernel = dailyKernel;
         additionalKernels = [ fsgenOrderKernel ];
       };
       evaluateDaily =
-        enable: disableUnusedQce: orderFsgenResume: disableUnusedUfsIce: cpuThermalGuard:
+        enable: disableUnusedQce: orderFsgenResume: disableUnusedUfsIce: cpuThermalGuard: disableClusterIdleStates:
         (dailySystem.extendModules {
           modules = [
             nativeTouch
@@ -227,7 +230,7 @@
             {
               surface.devices.denali = {
                 touchscreen.native = { inherit enable; };
-                power = { inherit disableUnusedQce orderFsgenResume disableUnusedUfsIce cpuThermalGuard; };
+                power = { inherit disableUnusedQce orderFsgenResume disableUnusedUfsIce cpuThermalGuard disableClusterIdleStates; };
               };
             }
           ];
@@ -262,6 +265,9 @@
         denali-native-touch-qce-disabled-dtb-candidate = nativeQceDtbs;
         denali-unused-ufs-ice-disabled-dtb-candidate = nativeQceIceDtbs;
         denali-cpu-thermal-guard-dtb = nativeQceIceThermalDtbs;
+        denali-cluster-idle-deep-comparator = pkgs.callPackage ./pkgs/denali-cluster-idle-deep-comparator.nix {
+          dtbs = nativeQceIceThermalDtbs;
+        };
         denali-lpass-fsgen-order-kernel-candidate = fsgenOrderKernel;
         denali-adreno-gmu-binding-build-only = gmuBindingBuildOnlyKernel;
         denali-adsp-pld-candidate =
@@ -322,13 +328,14 @@
           '';
         denali-native-touch-config =
           let
-            stock = evaluateDaily false false false false false;
-            native = evaluateDaily true false false false false;
-            stockQce = evaluateDaily false true false false false;
-            nativeQce = evaluateDaily true true false false false;
-            ordered = evaluateDaily true true true false false;
-            orderedIce = evaluateDaily true true true true false;
-            guarded = evaluateDaily true true true true true;
+            stock = evaluateDaily false false false false false false;
+            native = evaluateDaily true false false false false false;
+            stockQce = evaluateDaily false true false false false false;
+            nativeQce = evaluateDaily true true false false false false;
+            ordered = evaluateDaily true true true false false false;
+            orderedIce = evaluateDaily true true true true false false;
+            guarded = evaluateDaily true true true true true false;
+            clusterIdle = evaluateDaily true true true true true true;
             moduleInstalled =
               cfg: builtins.any (p: p.drvPath == touchModule.drvPath) cfg.boot.extraModulePackages;
           in
@@ -353,6 +360,9 @@
           assert guarded.hardware.deviceTree.package.drvPath == nativeQceIceThermalDtbs.drvPath;
           assert guarded.boot.kernelPackages.kernel.drvPath == orderedIce.boot.kernelPackages.kernel.drvPath;
           assert guarded.boot.extraModulePackages == orderedIce.boot.extraModulePackages;
+          assert clusterIdle.hardware.deviceTree.package.drvPath == nativeQceIceThermalClusterIdleDtbs.drvPath;
+          assert clusterIdle.boot.kernelPackages.kernel.drvPath == guarded.boot.kernelPackages.kernel.drvPath;
+          assert clusterIdle.boot.extraModulePackages == guarded.boot.extraModulePackages;
           assert !ordered.services.iptsd.enable && !moduleInstalled ordered;
           assert builtins.any (p: p.drvPath == orderedTouchModule.drvPath) ordered.boot.extraModulePackages;
           pkgs.runCommand "denali-native-touch-config" { } ''
@@ -365,7 +375,7 @@
         denali-fsgen-order-payload =
           let
             dtb = "qcom/x1e80100-microsoft-denali-oled.dtb";
-            ordered = evaluateDaily true true true false false;
+            ordered = evaluateDaily true true true false false false;
           in
           pkgs.runCommand "denali-fsgen-order-payload" { } ''
             cmp ${dailyKernel}/dtbs/${dtb} ${fsgenOrderKernel}/dtbs/${dtb}
