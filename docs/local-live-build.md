@@ -14,12 +14,19 @@ requests full OLED backlight, loads a 24×48 Terminus-derived TTY font after
 boot (16×32 in early fbcon), and includes LVM utilities. No new ZFS Live
 profile or private ISO is required.
 
-On the local root console, `kekedepoly --method luks --regkeys /dev/nvme0n1`
-adds a USB FIDO2 key to an **existing** LUKS2 header, without removing its
-recovery slot. Pass a partition explicitly if the disk has multiple LUKS
-candidates. This command does not format, partition, mount, or install.
-For acceptance use only a disposable drive containing a test LUKS2 volume.
-The archived r4 and its old fresh-install script are unchanged.
+On the local root console, first use `fdisk /dev/nvme0n1`, then `g` and `w`
+**only on a disk you intend to erase**. With that empty GPT and one FIDO2 key
+connected, run `kekedepoly --regkeys /dev/nvme0n1`. It creates an 889 MiB
+FAT EFI partition plus a LUKS2 partition using the remainder. Set an
+independent recovery passphrase, touch the Key during enrollment, and
+use the recovery passphrase once more to leave `/dev/mapper/cryptroot`
+open. Nothing is mounted and no root filesystem or system is installed.
+Use a disposable target for acceptance. The archived r4 is unchanged.
+
+The 2026-11-29 kernel.org recheck returned mainline `v7.3`, `v7.4-rc4`
+and `next-20261127` (`7922eb28…`). This enrollment-only change keeps the
+already USB-booted Next24 Live pin and patch stack; it does not depend on
+new kernel changes or add ZFS to the recovery image.
 
 Build OpenZFS against the installed mainline kernel on native AArch64:
 

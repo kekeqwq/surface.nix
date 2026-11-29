@@ -37,7 +37,7 @@ let
   '';
   kekedepoly = pkgs.writeShellApplication {
     name = "kekedepoly";
-    runtimeInputs = with pkgs; [ python3 util-linux cryptsetup libfido2 systemd ];
+    runtimeInputs = with pkgs; [ python3 util-linux cryptsetup dosfstools libfido2 systemd ];
     text = ''exec python3 ${./kekedepoly.py} "$@"'';
   };
   isoInspector = pkgs.runCommand "surface-live-inspector" { } ''
