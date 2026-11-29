@@ -12,13 +12,20 @@ let
     enabled = config.surface.devices.denali.keyboard.hhkb.enable or false;
     kernel = packages.fullio-checked-capture-kernel;
   };
+  # The mainline SKU already carries the FullIO DTS patch stack. Use its
+  # DTBs rather than retaining a Next24 kernel build as a hidden dependency.
+  renderKernel =
+    if config.surface.devices.denali.power.useMainlineDaily or false then
+      config.boot.kernelPackages.kernel
+    else
+      kernel;
   renderDtbs =
     pkgs.runCommand "denali-fullio-reference-render-dtbs"
       {
         nativeBuildInputs = [ pkgs.dtc ];
       }
       ''
-        install -Dm644 ${kernel}/dtbs/qcom/${dtb} "$out/qcom/${dtb}"
+        install -Dm644 ${renderKernel}/dtbs/qcom/${dtb} "$out/qcom/${dtb}"
         # The native protected render route replaces the silent fixture marker.
         fdtget "$out/qcom/${dtb}" /sound microsoft,denali-fullio-muted-test
         fdtput -d "$out/qcom/${dtb}" /sound microsoft,denali-fullio-muted-test
