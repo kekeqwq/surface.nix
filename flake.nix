@@ -189,6 +189,7 @@
       };
       fsgenOrderExperiment = import ./modules/denali/fsgen-order-experiment.nix {
         kernelPackages = fsgenOrderPackages;
+        mainlineKernelPackages = mainlineDailyPackages;
       };
       mkTouchModule =
         kernelPackages:
@@ -205,6 +206,10 @@
         };
       touchModule = mkTouchModule dailyBoot.boot.kernelPackages;
       orderedTouchModule = mkTouchModule fsgenOrderPackages;
+      mainlineTouchModule = mkTouchModule mainlineDailyPackages;
+      mainlineTouchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
+        dtbs = mainlineDailyKernel.dtbs;
+      };
       touchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
         dtbs = dailyBoot.hardware.deviceTree.package;
       };
@@ -215,6 +220,11 @@
           {
             kernel = fsgenOrderKernel;
             touchModule = orderedTouchModule;
+          }
+          {
+            kernel = mainlineDailyKernel;
+            touchModule = mainlineTouchModule;
+            touchDtbs = mainlineTouchDtbs;
           }
         ];
       };
@@ -230,11 +240,44 @@
       nativeQceIceThermalDtbs = pkgs.callPackage ./pkgs/denali-cpu-thermal-guard-dtb.nix {
         dtbs = nativeQceIceDtbs;
       };
+      mainlinePowerDtbs = rec {
+        stockQceDtbs = mkQceDtbs { dtbs = mainlineDailyKernel.dtbs; };
+        nativeQceDtbs = mkQceDtbs {
+          dtbs = mainlineTouchDtbs;
+          touchCompatible = "microsoft,mshw0485";
+        };
+        nativeQceIceDtbs = pkgs.callPackage ./pkgs/denali-ice-disabled-dtb-candidate.nix {
+          dtbs = nativeQceDtbs;
+        };
+        nativeQceIceThermalDtbs = pkgs.callPackage ./pkgs/denali-cpu-thermal-guard-dtb.nix {
+          dtbs = nativeQceIceDtbs;
+        };
+      };
       qceExperiment = import ./modules/denali/qce-experiment.nix {
         inherit stockQceDtbs nativeQceDtbs nativeQceIceDtbs nativeQceIceThermalDtbs;
         kernel = dailyKernel;
         additionalKernels = [ fsgenOrderKernel ];
+        additionalVariants = [ { kernel = mainlineDailyKernel; dtbs = mainlinePowerDtbs; } ];
       };
+      candidateDaily = (dailySystem.extendModules {
+        modules = [
+          nativeTouch
+          qceExperiment
+          fsgenOrderExperiment
+          {
+            surface.devices.denali = {
+              touchscreen.native.enable = true;
+              power = {
+                orderFsgenResume = true;
+                useMainlineDaily = true;
+                disableUnusedQce = true;
+                disableUnusedUfsIce = true;
+                cpuThermalGuard = true;
+              };
+            };
+          }
+        ];
+      }).config;
       evaluateDaily =
         enable: disableUnusedQce: orderFsgenResume: disableUnusedUfsIce: cpuThermalGuard:
         (dailySystem.extendModules {
@@ -284,7 +327,13 @@
         denali-cpu-thermal-guard-dtb = nativeQceIceThermalDtbs;
         denali-lpass-fsgen-order-kernel-candidate = fsgenOrderKernel;
         surface-mainline-daily-candidate = mainlineDailyKernel;
-        surface-mainline-daily-touch-candidate = mkTouchModule mainlineDailyPackages;
+        surface-mainline-daily-touch-candidate = mainlineTouchModule;
+        surface-mainline-daily-dtb-candidate = mainlinePowerDtbs.nativeQceIceThermalDtbs;
+        surface-mainline-daily-selection =
+          assert candidateDaily.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath;
+          assert candidateDaily.hardware.deviceTree.package.drvPath == mainlinePowerDtbs.nativeQceIceThermalDtbs.drvPath;
+          assert dailyPkgs.lib.any (p: p.drvPath == mainlineTouchModule.drvPath) candidateDaily.boot.extraModulePackages;
+          pkgs.writeText "surface-mainline-daily-selection" mainlineDailyKernel.modDirVersion;
         denali-adreno-gmu-binding-build-only = gmuBindingBuildOnlyKernel;
         denali-adsp-pld-candidate =
           dailyBoot.boot.kernelPackages.callPackage ./pkgs/denali-module-candidate.nix

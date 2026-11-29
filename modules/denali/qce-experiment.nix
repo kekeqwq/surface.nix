@@ -5,6 +5,7 @@
   nativeQceIceDtbs,
   nativeQceIceThermalDtbs,
   additionalKernels ? [ ],
+  additionalVariants ? [ ],
 }:
 {
   config,
@@ -13,6 +14,11 @@
 }:
 let
   cfg = config.surface.devices.denali;
+  baseDtbs = { inherit stockQceDtbs nativeQceDtbs nativeQceIceDtbs nativeQceIceThermalDtbs; };
+  variant = lib.findFirst (v: v.kernel.drvPath == config.boot.kernelPackages.kernel.drvPath) null (
+    map (k: { kernel = k; dtbs = baseDtbs; }) ([ kernel ] ++ additionalKernels) ++ additionalVariants
+  );
+  dtbs = if variant == null then baseDtbs else variant.dtbs;
 in
 {
   options.surface.devices.denali.power = {
@@ -32,9 +38,7 @@ in
       {
         assertion =
           cfg.enable
-          && lib.any (k: k.drvPath == config.boot.kernelPackages.kernel.drvPath) (
-            [ kernel ] ++ additionalKernels
-          )
+          && variant != null
           && config.hardware.deviceTree.name == "qcom/x1e80100-microsoft-denali-oled.dtb";
         message = "The QCE/ICE experiments require the locked Denali OLED daily kernel and DTB.";
       }
@@ -51,13 +55,13 @@ in
     # Each derivative validates its device-tree changes against its own parent.
     hardware.deviceTree.package = lib.mkOverride 40 (
       if cfg.power.cpuThermalGuard then
-        nativeQceIceThermalDtbs
+        dtbs.nativeQceIceThermalDtbs
       else if cfg.power.disableUnusedUfsIce then
-        nativeQceIceDtbs
+        dtbs.nativeQceIceDtbs
       else if cfg.touchscreen.native.enable then
-        nativeQceDtbs
+        dtbs.nativeQceDtbs
       else
-        stockQceDtbs
+        dtbs.stockQceDtbs
     );
   };
 }

@@ -36,7 +36,9 @@ in
         message = "Denali native touch requires the non-5G OLED device tree.";
       }
     ];
-    hardware.deviceTree.package = lib.mkForce touchDtbs;
+    hardware.deviceTree.package = lib.mkForce (
+      if variant == null then touchDtbs else variant.touchDtbs or touchDtbs
+    );
     boot.extraModulePackages = lib.optional (variant != null) variant.touchModule;
     # Module selection happens via the new DT's OF modalias after reboot;
     # don't request a modules-load restart or bind/unbind the active controller.
