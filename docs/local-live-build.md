@@ -67,12 +67,18 @@ scratch-USB test was produced by that run.
 **Installed mainline result:** the signed SPL and ZFS modules built against
 and loaded on the running `7.4.0-rc4-Surface`. `zfs version` reported matching
 `2.4.99-1` kernel and userspace. The RAM-only pool check
-[`tests/denali-zfs-ram-smoke.sh`](../tests/denali-zfs-ram-smoke.sh) passed
+[`tests/denali-zfs-smoke.sh`](../tests/denali-zfs-smoke.sh) (without arguments) passed
 ordinary data readback after export/import, default encryption lock, bad
 password rejection, independent password unlock, encrypted data readback,
-and unmount/relock. The test passed without using the recovery or system
-disk. Physical scratch-USB qualification is still separate: enumeration
-showed only the already-known recovery stick; nothing was written to it.
+and unmount/relock. The RAM test passed without touching a physical disk.
+After the owner cleared and authorized the disposable Cruzer Force USB,
+`tests/denali-zfs-smoke.sh --usb /dev/disk/by-id/usb-…` ran the same
+checks on its raw USB partition. The pool reimported from the verified USB
+partition only, both datasets had the expected readback, `zpool status -x`
+reported healthy, and the final export completed (`zfs-usb-exit:0`). The
+temporary pool remains exported; the system disk stayed LUKS2/Btrfs. This
+exercises native ZFS encryption but not ZFS root boot or an outer LUKS
+mapping around the ZFS pool.
 
 **Daily mainline migration:** retain the deployed Next24 kernel and recovery
 medium until the candidate passes. The existing daily kernel patch queue was
