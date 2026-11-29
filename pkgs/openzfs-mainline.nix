@@ -1,6 +1,7 @@
 # Build userspace and modules from one pin against the exact daily kernel.
-{ lib, pkgs, kernel }:
+{ lib, pkgs, kernelPackages }:
 let
+  inherit (kernelPackages) kernel kernelModuleMakeFlags;
   upstream = pkgs.callPackage (pkgs.path + "/pkgs/os-specific/linux/zfs/generic.nix") {
     configFile = "all";
     inherit kernel;
@@ -16,6 +17,20 @@ let
     tests = { };
   };
   zfs = upstream.overrideAttrs (old: {
+    # Use the same kmodigest-based Kbuild installation as native touch.
+    # OpenZFS' default recursive make tolerates sign-file failure, but the
+    # Surface module tree requires a real appended signature and sidecars.
+    installFlags = (old.installFlags or [ ]) ++ [ "cmd_sign=true" ];
+    postInstall = (old.postInstall or "") + ''
+      moddir="$out/lib/modules/${kernel.modDirVersion}/extra"
+      rm -f "$moddir"/{spl,zfs}.ko{,.zst,.xz,.gz,.cer}
+      make -C ${kernel.dev}/lib/modules/${kernel.modDirVersion}/build \
+        M="$PWD/module" INSTALL_MOD_PATH="$out" INSTALL_MOD_DIR=extra \
+        ${lib.escapeShellArgs kernelModuleMakeFlags} modules_install
+      for module in spl zfs; do
+        test -s "$moddir/$module.ko.cer"
+      done
+    '';
     # This revision no longer calls mount/umount from zfs_ctldir.c.
     # Remove just the obsolete stable-package substitution, retaining the
     # other nixpkgs packaging fixes. The remaining NFS helper uses /bin/sh.

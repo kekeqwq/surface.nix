@@ -98,7 +98,7 @@
       mainlineDailyZfs = import ./pkgs/openzfs-mainline.nix {
         pkgs = dailyPkgs;
         lib = dailyPkgs.lib;
-        kernel = mainlineDailyKernel;
+        kernelPackages = mainlineDailyPackages;
       };
       # Unqualified upstream review snapshot. Intentionally no NixOS module or host selector.
       gmuBindingBuildOnlyKernel = fsgenOrderKernel.override {
