@@ -2,12 +2,12 @@
 
 原生触屏（#1）和 Latte / Mocha 自动切换（#3）经机主确认通过，已从待办清单移除。
 
-## TODO-#4：Minecraft 26.3 无法启动
+## #4：Minecraft 26.3 无法启动（已修复）
 
 - [x] 定位首次崩溃：Prism Launcher 11.1.1、Java 25 与 LWJGL 3.4.3 使用原生 ARM64，但是 `NativeLibrariesBootstrap.loadFreeType()` 在图形初始化前找不到 `libfreetype.so`。Surface 本地崩溃报告 `crash-2026-11-29_00.53.00-client.txt`；不是已证实的 Adreno/Mesa 问题。
 - [x] 在 `flakes` 的 Linux 桌面层补入 Prism 的 FreeType 运行库，不修改 Java、GPU 驱动或全局库路径。
 - [x] Surface 原生 AArch64 构建和 FreeType 加载/初始化通过。用新 Prism 启动现有 26.3 实例成功：Minecraft 日志显示 Vulkan 使用 Mesa 26.3.1 Turnip，原版资源已开始加载，Niri 检测到 `Minecraft 26.3` 游戏窗口，无新增崩溃报告。
-- [ ] 确认正式部署的新启动器，并实测进入世界后的游戏渲染；窗口启动不等同于游戏内渲染验收。
+- [x] `flakes` `d96b738` 的正式 `nixos-rebuild switch --flake .#surface` 返回 0；系统入口指向实测的同一个 Prism 包。单人世界已启动集成服务器，玩家已加入；检查到实际内屏游戏画面（地形、冰面、HUD 和渲染调试信息），无新增崩溃报告。OpenGL 后端尝试仍未成功，但 Minecraft 本身成功回退到 Vulkan / Mesa Turnip；不将本项验收外推到 OpenGL、着色器包或其他版本。
 
 ## Denali 电池与挂起（#2）：日用可用，疑点留档
 
