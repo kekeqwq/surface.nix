@@ -211,8 +211,11 @@ counter_and_service_settled=not_checked
 if [[ $request == --request-after-auth ]]; then
     # Auth authorizes a single request; it does not confirm a manual wake.
     counter_and_service_settled=0
-    deadline=$((SECONDS + 120))
-    until (( SECONDS >= deadline )); do
+    # Bash SECONDS on the target consumed the deadline during a valid deep
+    # sleep. Bound awake polling time instead (CLOCK_MONOTONIC stops in suspend).
+    awake_seconds() { python3 -c 'import time; print(time.monotonic_ns() // 10**9)'; }
+    deadline=$(( $(awake_seconds) + 120 ))
+    while (( $(awake_seconds) < deadline )); do
         if [[ $(</sys/power/suspend_stats/success) != "$before_success" || $(</sys/power/suspend_stats/fail) != "$before_fail" ]]; then
             state=$(systemctl show -p ActiveState --value systemd-suspend.service)
             if [[ $state == inactive || $state == failed ]]; then
