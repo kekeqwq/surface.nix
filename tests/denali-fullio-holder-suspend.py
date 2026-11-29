@@ -105,6 +105,11 @@ if [[ $KEEPER_FAILS == 1 ]]; then touch "$FAKE/keeper-failed"; fi
         self.assertEqual(self.run_case('--battery-psci-system', power=0),
                          (0, ['stop', 'trace=--request-after-auth --psci-system', 'start'], 'deep'))
 
+    def test_ac_psci_profile_leaves_existing_guard(self):
+        self.assertEqual(self.run_case('--psci-system', power=0), (2, [], 's2idle [deep]'))
+        self.assertEqual(self.run_case('--psci-system'),
+                         (0, ['stop', 'trace=--request-after-auth --psci-system', 'start'], 'deep'))
+
     def test_battery_psci_result_is_opt_in_and_restores_holder(self):
         self.assertEqual(self.run_case('--battery-psci-result'), (2, [], 's2idle [deep]'))
         self.assertEqual(self.run_case('--battery-psci-result', power=0),

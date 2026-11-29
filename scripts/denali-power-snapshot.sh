@@ -89,6 +89,15 @@ if [[ -x /sys/kernel/debug ]]; then
         printf '\n--- %s ---\n' "$f"
         cat "$f"
     done
+    # This table can send QMP on other DTs. Only read the verified Denali
+    # SRAM provider with no QMP property; never add one to obtain statistics.
+    node=/sys/bus/platform/devices/c3f0000.sram/of_node
+    f=/sys/kernel/debug/qcom_stats/ddr_stats
+    if [[ -d $node && ! -e $node/qcom,qmp && -r $f ]] &&
+        tr '\0' '\n' <"$node/compatible" | grep -Fxq qcom,rpmh-stats; then
+        printf '\n--- %s ---\n' "$f"
+        cat "$f" || printf 'ddr_stats_read_error\n'
+    fi
 else
     printf 'residency=debugfs_not_readable_without_privilege\n'
 fi

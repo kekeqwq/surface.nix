@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 [[ $# -ge 1 && $# -le 2 && $EUID == 0 && -t 0 && -t 1 && ${SUDO_UID:-} =~ ^[0-9]+$ && ${SUDO_UID:-0} != 0 ]] || {
-    echo 'From the attended desktop session: sudo bash denali-fullio-holder-s2idle.sh NEW_OUTPUT_DIRECTORY [--adsp-glink|--rpmh-votes|--deep|--battery-psci-system|--battery-psci-result|--battery-gpu-stop]' >&2
+    echo 'From the attended desktop session: sudo bash denali-fullio-holder-s2idle.sh NEW_OUTPUT_DIRECTORY [--adsp-glink|--rpmh-votes|--psci-system|--deep|--battery-psci-system|--battery-psci-result|--battery-gpu-stop]' >&2
     exit 2
 }
 output=$1
@@ -12,7 +12,7 @@ power=1
 trace_args=()
 case ${2:---adsp-glink} in
     --deep) mode=deep ;;
-    --adsp-glink|--rpmh-votes) trace_args+=("${2:---adsp-glink}") ;;
+    --adsp-glink|--rpmh-votes|--psci-system) trace_args+=("${2:---adsp-glink}") ;;
     --battery-psci-system) power=0; trace_args+=(--psci-system) ;;
     --battery-psci-result) power=0; trace_args+=(--psci-result) ;;
     --battery-gpu-stop) power=0; trace_args+=(--gpu-stop) ;;

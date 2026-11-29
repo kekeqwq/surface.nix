@@ -13,6 +13,8 @@ MODES = ('cxsd', 'aosd', 'ddr')
 SUBSYSTEMS = ('adsp', 'adsp_island', 'apss', 'cdsp', 'soccp')
 FIELD = re.compile(r'^(Count|Last Entered At|Last Exited At|Accumulated Duration):\s*(\d+)\s*$')
 HEADER = re.compile(r'^--- /sys/kernel/debug/(qcom_stats|rpmh_stats)/(\w+) ---$')
+DDR_HEADER = '--- /sys/kernel/debug/qcom_stats/ddr_stats ---'
+DDR_LPM = re.compile(r'^DDR LPM Stat Name:(0x[0-9a-f]+)\s+count:(\d+)\s+Duration \(ticks\):(\d+)$')
 GENPD_HEADER = re.compile(r'^--- /sys/kernel/debug/pm_genpd/([^/]+)/([^/]+) ---$')
 DOMAINS = ('power-domain-system', 'power-domain-cpu-cluster0', 'power-domain-cpu-cluster1',
            'power-domain-cpu-cluster2', 'gpu_cx_gdsc', 'gpu_gx_gdsc', 'gcc_ufs_phy_gdsc',
@@ -25,16 +27,23 @@ def snapshots(text):
     capture = None
     source = None
     domain_section = None
+    ddr_section = False
     for line in text.splitlines():
         if line.startswith('utc='):
             capture = {'values': {'utc': line[4:]}, 'counters': {}, 'genpd': {}}
             captures.append(capture)
             source = None
             domain_section = None
+            ddr_section = False
         if capture is None:
             continue
         if line.startswith('--- '):
-            match = HEADER.fullmatch(line)
+            ddr_section = line == DDR_HEADER
+            if ddr_section:
+                if 'ddr_lpm' in capture:
+                    raise ValueError('duplicate DDR detail section')
+                capture['ddr_lpm'] = []
+            match = HEADER.fullmatch(line) if not ddr_section else None
             source = match.groups() if match else None
             if source is not None:
                 if source in capture['counters']:
@@ -46,6 +55,8 @@ def snapshots(text):
                 if domain_section in capture['genpd']:
                     raise ValueError(f'duplicate genpd section: {domain_section}')
                 capture['genpd'][domain_section] = []
+        elif ddr_section and '=' not in line and line.strip():
+            capture['ddr_lpm'].append(line)
         elif domain_section is not None and '=' not in line:
             if line.strip():
                 capture['genpd'][domain_section].append(line)
@@ -130,6 +141,35 @@ def compare_genpd(before, after):
     return domains
 
 
+def ddr_lpm_rows(lines):
+    rows = {}
+    for line in lines:
+        if line.startswith('DDR Freq '):
+            continue  # frequency bins are not low-power state counters
+        match = DDR_LPM.fullmatch(line)
+        if not match or match[1] in rows:
+            return None
+        rows[match[1]] = tuple(map(int, match.groups()[1:]))
+    return rows or None
+
+
+def compare_ddr_lpm(before, after):
+    if not all('ddr_lpm' in s for s in (before, after)):
+        return {'status': 'missing'}
+    old, new = (ddr_lpm_rows(s['ddr_lpm']) for s in (before, after))
+    if not old or not new:
+        return {'status': 'unreadable'}
+    if old.keys() != new.keys():
+        return {'status': 'different_modes'}
+    modes = {}
+    for mode, (count, ticks) in old.items():
+        dc, dt = new[mode][0] - count, new[mode][1] - ticks
+        status = ('counter_reset_or_wrap' if dc < 0 or dt < 0 else
+                  'advanced' if dc or dt else 'unchanged')
+        modes[mode] = {'status': status, 'count_delta': dc, 'duration_ticks_delta': dt}
+    return {'status': 'compared', 'modes': modes}
+
+
 def compare(before, after):
     b, a = (s['values'] for s in (before, after))
     boot = b.get('boot_id')
@@ -153,6 +193,9 @@ def compare(before, after):
         'boot_id': boot, 'snapshot_utc': [b['utc'], a['utc']],
         'os_suspended_ns': suspended, 'wake_irq': a.get('/sys/power/pm_wakeup_irq'),
         'residency': result, 'modes': modes,
+        # Preserve the opaque firmware IDs and keep this auxiliary table
+        # outside the established CXSD/AOSD/DDR acceptance gate.
+        'ddr_lpm_detail': compare_ddr_lpm(before, after),
         # Subsystem entries span the full sampling interval, including awake
         # edges. Do not promote them to SoC residency or infer a wake rate.
         'subsystems': {name: probe_mode(before, after, name) for name in SUBSYSTEMS},

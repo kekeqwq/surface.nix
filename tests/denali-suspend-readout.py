@@ -74,6 +74,26 @@ Accumulated Duration: {}
         self.assertEqual(result['subsystems']['soccp']['status'], 'unreadable')
         self.assertEqual(result['residency'], 'no_counter_advance')
 
+    def test_ddr_detail_keeps_opaque_states_separate_from_aggregate(self):
+        header = '--- /sys/kernel/debug/qcom_stats/ddr_stats ---\n'
+        row = 'DDR LPM Stat Name:0xd4\tcount:{}\tDuration (ticks):{}\n'
+        freq = 'DDR Freq 200Mhz:\tCP IDX:1\tcount:1\tDuration (ticks):4096\n'
+        before, after = snapshots(sample(0) + header + row.format(7, 31) + freq +
+                                  sample(1) + header + row.format(7, 90))
+        report = compare(before, after)
+        self.assertEqual(report['ddr_lpm_detail']['modes'], {
+            '0xd4': {'status': 'advanced', 'count_delta': 0, 'duration_ticks_delta': 59}})
+        self.assertEqual(report['residency'], 'no_counter_advance')
+        for raw, expected in [('', 'missing'), (header, 'unreadable'),
+                              (header + row.format(7, 90) * 2, 'unreadable'),
+                              (header + row.format(7, 90).replace('0xd4', '0xd0'), 'different_modes')]:
+            with self.subTest(raw=raw):
+                end = snapshots(sample(1) + raw)[0]
+                self.assertEqual(compare(before, end)['ddr_lpm_detail']['status'], expected)
+        end = snapshots(sample(1) + header + row.format(6, 30))[0]
+        self.assertEqual(compare(before, end)['ddr_lpm_detail']['modes']['0xd4']['status'],
+                         'counter_reset_or_wrap')
+
     def test_counter_advance(self):
         entry = self.after['counters']['qcom_stats', 'cxsd']
         entry.update({'Count': 1, 'Accumulated Duration': 100})
