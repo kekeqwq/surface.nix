@@ -93,6 +93,15 @@
         ];
       };
       fsgenOrderPackages = dailyPkgs.linuxPackagesFor fsgenOrderKernel;
+      mainlineDailyKernel = fsgenOrderKernel.override {
+        mainline = true;
+        kernelPatches =
+          dailyPkgs.surfacePackages.surfaceMainline.kernelPatches
+          ++ dailyPkgs.callPackage ./pkgs/mainline-soundwire-backports.nix { }
+          ++ dailyPkgs.lib.drop (builtins.length dailyPkgs.surfacePackages.surfaceNext.kernelPatches)
+            fsgenOrderKernel.kernelPatches;
+      };
+      mainlineDailyPackages = dailyPkgs.linuxPackagesFor mainlineDailyKernel;
       # Unqualified upstream review snapshot. Intentionally no NixOS module or host selector.
       gmuBindingBuildOnlyKernel = fsgenOrderKernel.override {
         kernelPatches = fsgenOrderKernel.kernelPatches ++ [
@@ -274,6 +283,8 @@
         denali-unused-ufs-ice-disabled-dtb-candidate = nativeQceIceDtbs;
         denali-cpu-thermal-guard-dtb = nativeQceIceThermalDtbs;
         denali-lpass-fsgen-order-kernel-candidate = fsgenOrderKernel;
+        surface-mainline-daily-candidate = mainlineDailyKernel;
+        surface-mainline-daily-touch-candidate = mkTouchModule mainlineDailyPackages;
         denali-adreno-gmu-binding-build-only = gmuBindingBuildOnlyKernel;
         denali-adsp-pld-candidate =
           dailyBoot.boot.kernelPackages.callPackage ./pkgs/denali-module-candidate.nix

@@ -8,8 +8,9 @@ output image in the source tree or Nix store. No disk is written by `build.py`.
 
 ## Enrollment-only Live and isolated ZFS experiment (2026-11-29)
 
-The new Live image uses a separate kernel configuration and release suffix,
-while retaining the Next24 source and Denali patches. The kernel.org tag
+The ordinary enrollment-only Live uses a separate kernel configuration and
+keeps the Next24 source and Denali patches. The mainline Live candidate
+uses the same media configuration and names its kernel `7.4.0-rc4-Surface`. The kernel.org tag
 recheck found mainline v7.4-rc4 (`a4d7daea…`) and next-20261127
 (`7922eb28…`, tag objects). Retain Next24 for the compatibility test: the PR
 reported testing mainline rc4, and changing the integration pin would add
@@ -25,10 +26,19 @@ candidates. This command does not format, partition, mount, or install.
 For acceptance use only a disposable drive containing a test LUKS2 volume.
 The archived r4 and its old fresh-install script are unchanged.
 
-The ordinary `.#surface-live-iso` has no experimental ZFS. On native AArch64
-Linux the private experiment can be built in two gates:
+The ordinary `.#surface-live-iso` remains a Next24 fallback with no
+experimental ZFS. The private ZFS path now uses `surface-mainline`, pinned
+to the official v7.4-rc4 commit `b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f`
+with the source hash in `pkgs/surface-next.nix`. The mainline procfs API
+still has the callbacks required by the pinned OpenZFS PR. The Denali OLED
+DT exists, but its eDP HPD/panel bindings differ from Next24. The mainline
+Live patch stack applies without fuzz after normalizing the GENI TX DMA
+callback setup; that is not a hardware boot result.
+
+On native AArch64 Linux build in three gates:
 
 ```sh
+nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-mainline-live-kernel
 nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-live-zfs-module
 nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-live-zfs-iso
 ```
@@ -71,6 +81,21 @@ users also still initialize `.proc_read`. This is distinct from the
 packaging errors and is not fixed by forcing the probe result. PR #19507
 was still open at the same revision. No ZFS module, experiment ISO, or
 scratch-USB test was produced by that run.
+
+**Daily mainline migration:** retain the deployed Next24 kernel and recovery
+medium until the candidate passes. The existing daily kernel patch queue was
+checked in order on v7.4-rc4 (zero fuzz): the one remaining conflict was
+`fullio/soundwire-transport.patch`, with seven rejected hunks in the Qualcomm
+controller. The pinned upstream dependency series in
+`pkgs/mainline-soundwire-backports.nix` reproduces the affected Next24
+controller, stream implementation and binding byte for byte before the
+local FullIO transport is applied. The native candidate build remains a
+separate gate; do not substitute an unprotected audio path. Promote
+only after native daily build and boot, input/display/network and deep
+suspend checks, and protected FullIO at 0 dB / GainStep 30 plus independent
+MicArray. Then move the mainline pin from RC to 7.4 final; replace the pinned
+OpenZFS PR with a release once it officially supports 7.4 and passes the
+same isolated media checks. No ZFS root or storage migration is implied.
 
 ## Baseline selection (2026-11-25)
 
