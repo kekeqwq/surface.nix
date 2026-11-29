@@ -28,6 +28,19 @@ and `next-20261127` (`7922eb28…`). This enrollment-only change keeps the
 already USB-booted Next24 Live pin and patch stack; it does not depend on
 new kernel changes or add ZFS to the recovery image.
 
+The native ARM64 configuration check and build passed at `f255c7e`.
+For this image, run `nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-live-iso`
+then `nix develop .#surface-live -c python3 build.py --base-iso /path/to/base.iso --msi /path/to/official.msi --out /private/path/to/new.iso`.
+The official `26.094.41119.0` MSI SHA-256 was
+`8b299016027a4a87f50cf168f69ca1fb8dedc9a0612fcd6cff89b9bc64135ec2`.
+The verified private image was 1,679,622,144 bytes, SHA-256
+`2539b66caece4faee036a20cc26063a51a41b64e2209c4b5f1da0cab089f694c`,
+matching the complete USB readback and the owner's local download copy.
+The mock tests checked GPT gating and the exact enroll/open order; an
+AArch64 sparse test image checked GPT geometry and a RAM-only LUKS2 image
+checked recovery passphrase acceptance and rejection. Physical USB boot
+and FIDO2 enrollment with this image are not yet verified.
+
 Build OpenZFS against the installed mainline kernel on native AArch64:
 
 ```sh
