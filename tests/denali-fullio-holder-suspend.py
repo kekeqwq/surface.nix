@@ -13,7 +13,8 @@ WRAPPER = ROOT / 'scripts/denali-fullio-holder-s2idle.sh'
 
 
 class HolderSuspend(unittest.TestCase):
-    def run_case(self, option='', *, fails=False, keeper_fails=False):
+    def run_case(self, option='', *, fails=False, keeper_fails=False,
+                 power=1, battery_status='Discharging', power_changes=False):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
 
@@ -26,7 +27,8 @@ class HolderSuspend(unittest.TestCase):
                 return path
 
             mode = put('sys/power/mem_sleep', 's2idle [deep]\n')
-            put('sys/class/power_supply/ADP1/online', '1\n')
+            put('sys/class/power_supply/ADP1/online', f'{power}\n')
+            put('sys/class/power_supply/BAT1/status', f'{battery_status}\n')
             put('sys/class/drm/card0-DP-1/status', 'disconnected\n')
             put('proc/asound/card0/pcm0p/sub0/status', 'state: RUNNING\n')
             log = put('calls', '')
@@ -40,7 +42,8 @@ set -eu
 case "$*" in
   *' stop fullio-graph-holder.service')
     echo stop >> "$FAKE/calls"
-    echo closed > "$FAKE/proc/asound/card0/pcm0p/sub0/status" ;;
+    echo closed > "$FAKE/proc/asound/card0/pcm0p/sub0/status"
+    if [[ $POWER_CHANGES == 1 ]]; then echo 1 > "$FAKE/sys/class/power_supply/ADP1/online"; fi ;;
   *' start fullio-graph-holder.service') echo start >> "$FAKE/calls" ;;
   *' is-active --quiet fullio-endpoint-keeper.service') test ! -f "$FAKE/keeper-failed" ;;
   *' is-active --quiet fullio-graph-holder.service') : ;;
@@ -69,7 +72,7 @@ if [[ $KEEPER_FAILS == 1 ]]; then touch "$FAKE/keeper-failed"; fi
 ''')
             env = dict(os.environ, PATH=f'{base}/bin:{os.environ["PATH"]}', FAKE=str(base),
                        SUDO_USER='keke', SUDO_UID='1000', TRACE_FAILS=str(int(fails)),
-                       KEEPER_FAILS=str(int(keeper_fails)))
+                       KEEPER_FAILS=str(int(keeper_fails)), POWER_CHANGES=str(int(power_changes)))
             master, slave = pty.openpty()
             try:
                 cmd = ['bash', str(base / 'wrapper'), str(base / 'output')]
@@ -97,6 +100,17 @@ if [[ $KEEPER_FAILS == 1 ]]; then touch "$FAKE/keeper-failed"; fi
     def test_default_restores_mode_and_holder(self):
         self.assertEqual(self.run_case(),
                          (0, ['stop', 'trace=--request-after-auth --adsp-glink', 'start'], 'deep'))
+
+    def test_battery_psci_selects_s2idle_and_restores_holder(self):
+        self.assertEqual(self.run_case('--battery-psci-system', power=0),
+                         (0, ['stop', 'trace=--request-after-auth --psci-system', 'start'], 'deep'))
+
+    def test_battery_precondition_and_source_change(self):
+        self.assertEqual(self.run_case('--battery-psci-system'), (2, [], 's2idle [deep]'))
+        self.assertEqual(self.run_case('--battery-psci-system', power=0, battery_status='Unknown'),
+                         (2, [], 's2idle [deep]'))
+        self.assertEqual(self.run_case('--battery-psci-system', power=0, power_changes=True),
+                         (2, ['stop', 'start'], 's2idle [deep]'))
 
     def test_invalid_option_never_touches_holder(self):
         self.assertEqual(self.run_case('--invalid'), (2, [], 's2idle [deep]'))

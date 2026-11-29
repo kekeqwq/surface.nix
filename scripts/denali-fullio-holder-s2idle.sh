@@ -3,16 +3,18 @@
 set -euo pipefail
 umask 077
 [[ $# -ge 1 && $# -le 2 && $EUID == 0 && -t 0 && -t 1 && ${SUDO_UID:-} =~ ^[0-9]+$ && ${SUDO_UID:-0} != 0 ]] || {
-    echo 'From the attended desktop session: sudo bash denali-fullio-holder-s2idle.sh NEW_OUTPUT_DIRECTORY [--adsp-glink|--rpmh-votes|--deep]' >&2
+    echo 'From the attended desktop session: sudo bash denali-fullio-holder-s2idle.sh NEW_OUTPUT_DIRECTORY [--adsp-glink|--rpmh-votes|--deep|--battery-psci-system]' >&2
     exit 2
 }
 output=$1
 mode=s2idle
+power=1
 trace_args=()
 case ${2:---adsp-glink} in
     --deep) mode=deep ;;
     --adsp-glink|--rpmh-votes) trace_args+=("${2:---adsp-glink}") ;;
-    *) echo 'Expected --adsp-glink, --rpmh-votes, or --deep.' >&2; exit 2 ;;
+    --battery-psci-system) power=0; trace_args+=(--psci-system) ;;
+    *) echo 'Expected --adsp-glink, --rpmh-votes, --deep, or --battery-psci-system.' >&2; exit 2 ;;
 esac
 # Refuse missing diagnostics before changing the audio graph.
 if [[ ${trace_args[0]:-} == --rpmh-votes ]]; then
@@ -44,7 +46,12 @@ if sorted(actual) != sorted(expected):
     sys.exit(f"Unexpected running streams: {actual!r}; expected {expected!r}")
 ' "$@"
 }
-[[ $(</sys/power/mem_sleep) == 's2idle [deep]' && $(</sys/class/power_supply/ADP1/online) == 1 ]]
+check_power() {
+    [[ $(</sys/class/power_supply/ADP1/online) == "$power" ]] &&
+      { [[ $power == 1 ]] || [[ $(</sys/class/power_supply/BAT1/status) == Discharging ]]; }
+}
+[[ $(</sys/power/mem_sleep) == 's2idle [deep]' ]]
+check_power || { echo 'Unexpected power source; no suspend requested.' >&2; exit 2; }
 ! grep -qx connected /sys/class/drm/card*-DP-*/status
 [[ ! -e $output && -r $pcm && $(<"$pcm") == 'state: RUNNING'* ]]
 as_user systemctl --user is-active --quiet "$holder"
@@ -80,6 +87,7 @@ done
 [[ $(<"$pcm") == closed ]] || { echo 'PCM did not close; no suspend requested.' >&2; exit 2; }
 streams
 as_user systemctl --user is-active --quiet "$keeper"
+check_power || { echo 'Power source changed; no suspend requested.' >&2; exit 2; }
 if [[ $mode == s2idle ]]; then
     printf 's2idle\n' >/sys/power/mem_sleep
     mode_changed=1
