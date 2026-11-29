@@ -3,6 +3,18 @@ Surface Pro 11 Denali OLED: private NixOS installation media
 This is a text installer, not the installed desktop. Boot only on a trusted
 isolated network: the Live root SSH account accepts an empty password.
 Do not repartition an existing installation to try the Live environment.
+For a ZFS installation, first verify this is the ZFS-capable Live image:
+
+    modprobe zfs
+    zfs version
+
+If either command fails, stop before writing the target disk. This Live
+image does not automatically import pools or load dataset keys. See
+flakes/hosts/surface/README.md for the LUKS2 and native ZFS dataset layout.
+
+Run long builds in `tmux new-session -s surface-install`; reattach with
+`tmux attach -t surface-install`. Use Bash with `set -o pipefail` and tee
+build output to a log if needed. Do not log or pipe recovery passwords.
 
 For a fresh installation, prepare and mount the target root at /mnt and its
 EFI system partition at /mnt/boot. Use the consuming flakes repository, not

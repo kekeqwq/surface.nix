@@ -505,6 +505,7 @@
           assert !(c.systemd.services ? zfs-import-surfacepool);
           assert c.boot.zfs.extraPools == [ ];
           assert builtins.elem "kekedepoly" (map (p: p.pname or p.name) c.environment.systemPackages);
+          assert builtins.elem "tmux" (map (p: p.pname or p.name) c.environment.systemPackages);
           assert builtins.elem "zfs" (map (p: p.pname or p.name) c.environment.systemPackages);
           pkgs.runCommand "surface-live-zfs-recovery" { } ''
             tree=${c.system.modulesTree}/lib/modules/${release}
@@ -556,7 +557,7 @@
               grep -Fq '"squashfsOptions":["x-initrd.mount","loop"]' "$out"
               grep -Fq '"brightness":100' "$out"
               grep -Fq 'denali-live-terminus-24x48.psf' "$out"
-              for tool in git util-linux gptfdisk dosfstools btrfs-progs cryptsetup lvm2 kekedepoly libfido2 python3 iw usbutils; do
+              for tool in git tmux util-linux gptfdisk dosfstools btrfs-progs cryptsetup lvm2 kekedepoly libfido2 python3 iw usbutils; do
                 grep -q "\"$tool\"" "$out"
               done
             '';

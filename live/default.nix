@@ -215,6 +215,7 @@ in
   programs.git.enable = true;
   environment.systemPackages = with pkgs; [
     git
+    tmux
     util-linux
     gptfdisk
     dosfstools
