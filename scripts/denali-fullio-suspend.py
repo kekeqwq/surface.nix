@@ -87,8 +87,13 @@ def prepare(session, marker, invocation, *, sleep=time.sleep, log=print):
     if state != 'active' or session.active_state(KEEPER) != 'active':
         raise SuspendError('FullIO holder or endpoint keeper is not ready')
     session.check_pcm()
-    if session.streams() != ['fullio-graph-holder'] or session.playback_state() != 'state: RUNNING':
+    streams = session.streams()
+    if any(name != 'fullio-graph-holder' for name in streams):
         raise SuspendError('close any client audio streams before attempting the deep candidate')
+    if streams != ['fullio-graph-holder']:
+        raise SuspendError('expected exactly one running FullIO holder stream before deep')
+    if session.playback_state() != 'state: RUNNING':
+        raise SuspendError('FullIO playback PCM was not running before deep')
     # A stop job can outlive a client timeout. Only an acknowledged stop
     # authorizes restoration, including when subsequent preparation fails.
     with marker.open('x') as state_file:

@@ -15,6 +15,9 @@ class Session:
     deep = True
     manager = True
     clients = False
+    late_client = False
+    holder_stream_count = 1
+    initial_pcm = 'state: RUNNING'
     stuck_pcm = False
     pcm_close_polls = 0
     stop_fails = False
@@ -37,11 +40,14 @@ class Session:
         pass
 
     def streams(self):
-        return ((['fullio-graph-holder'] if self.units[HOLDER] == 'active' else []) +
-                (['client'] if self.clients else []))
+        active = self.units[HOLDER] == 'active'
+        return ((['fullio-graph-holder'] * self.holder_stream_count if active else []) +
+                (['client'] if self.clients or (self.late_client and not active) else []))
 
     def playback_state(self):
-        if self.units[HOLDER] == 'active' or self.stuck_pcm:
+        if self.units[HOLDER] == 'active':
+            return self.initial_pcm
+        if self.stuck_pcm:
             return 'state: RUNNING'
         if self.pcm_close_polls:
             self.pcm_close_polls -= 1
@@ -95,6 +101,31 @@ class Suspend(unittest.TestCase):
             self.pre()
         self.post()
         self.assertEqual(self.session.calls, [])
+
+    def test_missing_or_duplicate_holder_stream_is_not_reported_as_client(self):
+        for count in (0, 2):
+            self.session.holder_stream_count = count
+            with self.subTest(count=count), self.assertRaisesRegex(error, 'exactly one running'):
+                self.pre()
+        self.assertFalse(self.marker.exists())
+        self.post()
+        self.assertEqual(self.session.calls, [])
+
+    def test_nonrunning_pcm_is_not_reported_as_client(self):
+        self.session.initial_pcm = 'state: SETUP'
+        with self.assertRaisesRegex(error, 'PCM was not running'):
+            self.pre()
+        self.assertFalse(self.marker.exists())
+        self.post()
+        self.assertEqual(self.session.calls, [])
+
+    def test_client_arriving_after_stop_aborts_and_restores_holder_once(self):
+        self.session.late_client = True
+        with self.assertRaisesRegex(error, 'graph changed'):
+            self.pre()
+        self.post()
+        self.post()
+        self.assertEqual(self.session.calls, [('stop', HOLDER), ('start', HOLDER)])
 
     def test_delayed_pcm_closure_within_attended_budget(self):
         self.session.pcm_close_polls = 24  # 6 s, beyond the old 3-second guard.
