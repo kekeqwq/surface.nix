@@ -170,8 +170,9 @@ if (( rpmh_votes )); then
     printf 'state == 0 || state == 1\n' >"$event/filter"
     printf '1\n' >"$event/enable"
     # Distinguish cache reuse, dirty rebuild, and an incomplete rebuild.
-    add_probe p rpmh_invalidate 'rpmh_rsc_invalidate'
-    add_probe r rpmh_flush_return 'rpmh_flush result=$retval:s32'
+    # kprobe_profile reports bare event names: make the two names unique.
+    add_probe p "rpmh_invalidate_$name" 'rpmh_rsc_invalidate'
+    add_probe r "rpmh_flush_return_$name" 'rpmh_flush result=$retval:s32'
     printf 'action == "machine_suspend"\n' >"$instance/events/power/suspend_resume/filter"
 fi
 cat /proc/interrupts >"$output/interrupts-before.txt"
@@ -205,20 +206,29 @@ elif [[ $request == --request ]]; then
 else
     printf 'Trace armed for %s. Suspend once from another terminal, wake with the power button, then press Enter here.\n' "$mode"
 fi
-confirmed=1
+confirmed=0
+counter_and_service_settled=not_checked
 if [[ $request == --request-after-auth ]]; then
-    confirmed=0
+    # Auth authorizes a single request; it does not confirm a manual wake.
+    counter_and_service_settled=0
     deadline=$((SECONDS + 120))
     until (( SECONDS >= deadline )); do
         if [[ $(</sys/power/suspend_stats/success) != "$before_success" || $(</sys/power/suspend_stats/fail) != "$before_fail" ]]; then
             state=$(systemctl show -p ActiveState --value systemd-suspend.service)
-            [[ $state == inactive || $state == failed ]] && break
+            if [[ $state == inactive || $state == failed ]]; then
+                counter_and_service_settled=1
+                break
+            fi
         fi
         sleep 1
     done
-elif ! read -r -t 240; then
+    if [[ $counter_and_service_settled == 0 ]]; then
+        printf 'Suspend counter and service did not settle before the deadline; saving available evidence.\n' >&2
+    fi
+elif read -r -t 240; then
+    confirmed=1
+else
     printf 'No operator confirmation; saving available evidence without a confirmed wake.\n' >&2
-    confirmed=0
 fi
 printf '0\n' >"$instance/tracing_on"
 cat "$instance/trace" >"$output/trace.txt"
@@ -234,13 +244,16 @@ if (( wsa_votes || psci_system || adsp_glink || rpmh_votes )); then
         printf '\n--- %s ---\n' "$stats"
         cat "$stats"
     done >"$output/trace-buffer-stats.txt"
-    if (( wsa_votes )) && [[ -r $root/kprobe_profile ]]; then
+    if (( wsa_votes || rpmh_votes )) && [[ -r $root/kprobe_profile ]]; then
         awk -v suffix="_$name" '$1 ~ (suffix "$")' "$root/kprobe_profile" >"$output/kprobe-profile.txt"
     fi
 fi
 cat /proc/interrupts >"$output/interrupts-after.txt"
-printf 'operator_wake_confirmation=%s\n' "$confirmed" >>"$output/session.txt"
+{
+    printf 'operator_wake_confirmation=%s\n' "$confirmed"
+    printf 'counter_and_service_settled=%s\n' "$counter_and_service_settled"
+} >>"$output/session.txt"
 bash "$snapshot" >"$output/after.txt"
 python3 "${snapshot%/*}/denali-suspend-readout.py" "$output/before.txt" "$output/after.txt" >"$output/readout.json"
 printf 'Saved trace and readout: %s\n' "$output"
-[[ $request == --request-after-auth ]] || (( confirmed ))
+[[ $counter_and_service_settled == 1 ]] || (( confirmed ))
