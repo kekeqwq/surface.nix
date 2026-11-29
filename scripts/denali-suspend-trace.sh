@@ -41,7 +41,11 @@ for opt; do
         *) usage ;;
     esac
 done
-[[ $EUID == 0 && -t 0 && -t 1 ]] || { echo 'Run as root in an attended terminal.' >&2; exit 2; }
+[[ $EUID == 0 ]] || { echo 'Run as root.' >&2; exit 2; }
+if [[ $request != --arm-check && ! ( -t 0 && -t 1 ) ]]; then
+    echo 'Suspend capture requires an attended terminal.' >&2
+    exit 2
+fi
 [[ -d $root/instances && -r $snapshot ]] || { echo 'tracefs and the power snapshot script are required.' >&2; exit 2; }
 sleep_modes=$(</sys/power/mem_sleep)
 [[ " $sleep_modes " == *" [$mode] "* ]] || { echo "Current mode is $sleep_modes, requested $mode; no change made." >&2; exit 2; }
