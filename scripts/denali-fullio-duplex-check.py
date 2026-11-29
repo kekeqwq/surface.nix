@@ -13,6 +13,7 @@ import time
 RATE = 48000
 FRAMES = RATE * 4 // 5  # At most 0.8 seconds of playback.
 CHANNELS = 2
+CAPTURE_FRAMES = 3 * RATE
 FREQUENCIES = (700, 1100)
 SOURCE = 'alsa_input.platform-sound.HiFi__Mic__source'
 SINK = 'alsa_output.platform-sound.HiFi__Speaker__sink'
@@ -69,6 +70,15 @@ def qualify(samples):
     return any(4 <= second - first <= 12 for left, right in found for first in left for second in right)
 
 
+def check_capture(returncode, samples):
+    # PipeWire 1.6.11 exits the recording loop when sample_limit is reached,
+    # but only sets the successful exit status after a playback-style drain.
+    # Require the exact frame budget, not just an exit code or nonempty data.
+    expected = CAPTURE_FRAMES * CHANNELS * 2
+    if returncode not in (0, 1) or len(samples) != expected:
+        raise RuntimeError(f'MicArray capture incomplete: exit {returncode}, {len(samples)}/{expected} bytes')
+
+
 def preflight():
     dump = subprocess.run(['pw-dump'], check=True, capture_output=True, text=True, timeout=4)
     names = {}
@@ -105,7 +115,7 @@ def main():
         preflight()
         print('Listening for two quiet tones: left, then right. No voice needed; no recording is saved.', flush=True)
         with ThreadPoolExecutor(max_workers=1) as worker:
-            with subprocess.Popen(['pw-cat', '--record', *options, '--sample-count', str(3 * RATE),
+            with subprocess.Popen(['pw-cat', '--record', *options, '--sample-count', str(CAPTURE_FRAMES),
                                    '--target', SOURCE, '-'], stdout=subprocess.PIPE) as recorder:
                 capture = worker.submit(recorder.communicate, None, 6)
                 try:
@@ -113,8 +123,7 @@ def main():
                     subprocess.run(['pw-cat', '--playback', *options, '--target', SINK, '-'],
                                    input=stimulus(), check=True, timeout=4)
                     samples, _ = capture.result()
-                    if recorder.returncode:
-                        raise RuntimeError(f'MicArray capture exited {recorder.returncode}')
+                    check_capture(recorder.returncode, samples)
                 finally:
                     if recorder.poll() is None:
                         recorder.kill()

@@ -51,6 +51,17 @@ class Duplex(unittest.TestCase):
                        sample_chunks(False, True), sample_chunks(reverse=True)):
             self.assertFalse(M['qualify'](sample))
 
+    def test_pipewire_sample_limit_exit_requires_every_frame(self):
+        blob = bytes(M['CAPTURE_FRAMES'] * M['CHANNELS'] * 2)
+        for status in (0, 1):
+            M['check_capture'](status, blob)
+            with self.assertRaises(RuntimeError):
+                M['check_capture'](status, blob[:-4])
+        with self.assertRaises(RuntimeError):
+            M['check_capture'](-9, blob)
+        with self.assertRaises(RuntimeError):
+            M['check_capture'](1, blob + b'\0' * 4)
+
     def test_rejects_truncated_capture(self):
         for sample in (b'\0', b'\0' * 400):
             with self.assertRaises(ValueError):
