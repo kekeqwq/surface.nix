@@ -319,14 +319,19 @@
       nixosModules.fullio-reference-render = import ./modules/denali/fullio-reference-render.nix packages;
       nixosModules.fullio-reference-clock-audit = import ./modules/denali/fullio-reference-clock-audit.nix packages;
       nixosConfigurations.surface-live = live;
-      # No filesystem service, initrd import, or auto-load of pools/keys.
-      nixosModules.denali-zfs-mainline = { config, ... }: {
+      # Supply the exact ABI to NixOS's filesystem module when enabled;
+      # otherwise provide only manual userspace and module access.
+      nixosModules.denali-zfs-mainline = { config, lib, ... }: {
         assertions = [ {
           assertion = config.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath;
           message = "OpenZFS PR support requires the exact Denali daily mainline kernel.";
         } ];
-        boot.extraModulePackages = [ mainlineDailyZfs ];
-        environment.systemPackages = [ mainlineDailyZfs ];
+        boot.zfs = lib.mkIf config.boot.zfs.enabled {
+          package = mainlineDailyZfs;
+          modulePackage = mainlineDailyZfs;
+        };
+        boot.extraModulePackages = lib.mkIf (!config.boot.zfs.enabled) [ mainlineDailyZfs ];
+        environment.systemPackages = lib.mkIf (!config.boot.zfs.enabled) [ mainlineDailyZfs ];
       };
       packages.${system} = packages // {
         # Neither the installed host nor the Live image selects these by default.
