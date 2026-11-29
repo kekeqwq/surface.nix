@@ -57,7 +57,9 @@ quiet_browser() {
     [[ $(as_user playerctl --player "$player" status) == Playing ]] || return 1
     as_user playerctl --player "$player" pause || return 1
     echo 'Paused the existing Chromium player for the control; it will remain paused.'
-    for attempt in {1..10}; do
+    # Chrome/PipeWire can retain a RUNNING node after MPRIS pause. Wait
+    # for actual graph quiescence; elapsed time alone never opens the gate.
+    for attempt in {1..45}; do
         if check_playback; then return 0; fi
         sleep 1
     done
