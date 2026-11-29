@@ -6,7 +6,8 @@
 
 - [x] 定位首次崩溃：Prism Launcher 11.1.1、Java 25 与 LWJGL 3.4.3 使用原生 ARM64，但是 `NativeLibrariesBootstrap.loadFreeType()` 在图形初始化前找不到 `libfreetype.so`。Surface 本地崩溃报告 `crash-2026-11-29_00.53.00-client.txt`；不是已证实的 Adreno/Mesa 问题。
 - [x] 在 `flakes` 的 Linux 桌面层补入 Prism 的 FreeType 运行库，不修改 Java、GPU 驱动或全局库路径。
-- [ ] 在 Surface 上构建并验证 Prism 的运行库路径，启动现有 26.3 实例到主菜单，再验证实际游戏渲染。若出现后续错误，按新的崩溃日志另行定位。
+- [x] Surface 原生 AArch64 构建和 FreeType 加载/初始化通过。用新 Prism 启动现有 26.3 实例成功：Minecraft 日志显示 Vulkan 使用 Mesa 26.3.1 Turnip，原版资源已开始加载，Niri 检测到 `Minecraft 26.3` 游戏窗口，无新增崩溃报告。
+- [ ] 确认正式部署的新启动器，并实测进入世界后的游戏渲染；窗口启动不等同于游戏内渲染验收。
 
 ## Denali 电池与挂起（#2）：日用可用，疑点留档
 
