@@ -31,6 +31,8 @@ module dependency, and the private remaster preserved the checked UKI and
 Live squashfs. The official MSI was the same `26.094.41119.0` input below.
 The verified output was 1,777,205,248 bytes, SHA-256
 `5b8cd91c44ada828e0205281ac3a27f5b7ca9cf889d3f20272eee743e7160b62`.
+The full written USB range and the owner's local Downloads copy matched
+that hash. This is not yet a physical Live boot or ZFS module-load result.
 Before formatting any target, boot this USB and run `modprobe zfs` and
 `zfs version` on the hardware. Use `tmux new-session -s surface-install` for
 long builds, with Bash `pipefail` if copying output to a log. Keep key
