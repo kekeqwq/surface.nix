@@ -10,7 +10,7 @@
 
 ## TODO-#2：同步修复 Denali 电池读数与挂起/唤醒
 
-保留现有合盖只锁屏的策略：这是挂起尚未验收时的主动选择。用当前锁定的 `surface-next` 逐项验证；本项处理 `s2idle` / `deep`，不引入磁盘休眠。保持已经实测可用的触屏栈不变，分别验证电源侧的改动。
+日用策略由 `flakes` 管理：Surface 只用 `deep`，共享 Linux 配置只由短按电源键或合盖触发挂起，空闲只锁屏，不引入磁盘休眠。`s2idle` 的历史记录保留为诊断，不是日用备选；不改变已验证的触屏或音频保护。
 
 - [ ] **低功耗待机最后验收。** QCE 的两条互连已同步，闲置 UFS ICE 的阻塞已通过正常重启排除；GCC/GPUCC 现只等 GMU 绑定，不强制同步、不禁用 GMU。接电和电池 `s2idle` 均能按键唤醒；电池对照直接记录 SS3 的 PSCI wrapper 返回 0，但 APSS / CXSD / AOSD / DDR 没有持续驻留的证据。普通 `deep` 已在电池上持续 36 分钟，APSS 与 DDR 有驻留、CXSD/AOSD 仍为零。36 分钟功耗与 30 分钟关屏清醒只作基线；至少两小时纯电池对照留到最后。
 - [ ] **CPU 高温主动保护（独立于 GMU）。** 机主曾在构建后立即重启时遇到 BIOS 温度告警；全核构建实测热点 95.6°C，后续录到硬件平均频率下降，但未证实是否由过热触发。参考 [Omarchy ARM 的 Zenbook 被动温控补丁 `2752`](https://github.com/omacom/omarchy-pkgs/blob/master/pkgbuilds/linux-omarchy-aarch64/README.md)，Denali 专用 `cpuThermalGuard` 默认关闭，候选已通过 AArch64 产物检查：85°C 触发、2°C 回差，三簇 CPU 温区映射各自的 cooling device，不改风扇曲线和紧急阈值。普通重启已验证 30 条温区和三个 CPUFreq 绑定；尚需一次短时、有人值守的限频与恢复验证。85°C 不是保证不越过的硬上限，不要求热环境长时间满载。
@@ -19,7 +19,7 @@
 - [ ] **电池长期观察（暂缓）。** 同一电池的 SAM / Qualcomm 百分比仍有差异；未验证长期读数、固件充电上限或更长期充放电行为。不按初验结果更改充电策略或做驱动级仲裁。
 - [ ] **先建立本机基线。** 在有人值守、保留可启动回退代的前提下，分别做 `deep` 和 `s2idle` 的短时手动挂起，记录实际模式、唤醒源、内核与设备恢复时间。短测通过后，对已通过的模式做 ≥2 小时中等电量、电池供电的对照；拔掉电源、外屏和 USB 外设，保持网络条件一致，记录 `BAT1/energy_now`、稳定后的读数及 Qualcomm `CXSD`/`AOSD`/`DDR` 驻留率。清醒空闲功耗另测。
 - [ ] **逐项对照，不移植整套内核。** 参考 [geocausa 的 suspend archive @ `0376e25`](https://github.com/geocausa/sp11-suspend-resume-public/tree/0376e25)、[Omarchy 同款 OLED 低功耗补丁](https://github.com/omacom/omarchy-pkgs/blob/master/pkgbuilds/linux-omarchy-aarch64/README.md#surface-pro-11)、[turbineBMW 旧 PSCI guard 与 logind watchdog](https://github.com/turbineBMW/surface-pro-11-linux/blob/main/docs/SUSPEND.md) 和 [OE 的 deep 记录](https://github.com/ooaklee/linux-surface-pro-11-oe/issues/39)。先查 GMU 绑定与 QCE/互连 `sync_state()`，比较禁用无用 DT 节点与仅 PM 绑定 QCE（不启用加密算法）；若仍见频繁 ADSP 唤醒，再对照 PLD GLINK，不能只靠 SMP2P bit 12。只在复现对应症状时考虑 GENI UART、PSCI、Wi-Fi 或显示补丁。
-- [ ] **FullIO 是硬性验收门槛。** 若低功耗数据指向 WSA 空闲时钟票，单独评估释放与恢复；不强关共享电源轨，不合入重置/重绑规避。两种模式已分别验证醒后短时受保护扬声器与 MicArray 双工，保持 0 dB 和现有 fail-closed 保护；电池 `s2idle` 醒后还实测了触屏、Type Cover 键盘和触控板。每轮仍区分 OLED/NVMe/Wi-Fi 可用和仅 BT/外设枚举，HHKB、Bluetooth 连接及完整重复覆盖尚不齐。连续挂起、长时耗电、外设唤醒边界和回退均通过后，才考虑在 `flakes` 改合盖策略。
+- [ ] **FullIO 是硬性验收门槛。** 若低功耗数据指向 WSA 空闲时钟票，单独评估释放与恢复；不强关共享电源轨，不合入重置/重绑规避。两种模式已分别验证醒后短时受保护扬声器与 MicArray 双工，保持 0 dB 和现有 fail-closed 保护；电池 `s2idle` 醒后还实测了触屏、Type Cover 键盘和触控板。每轮仍区分 OLED/NVMe/Wi-Fi 可用和仅 BT/外设枚举，HHKB、Bluetooth 连接及完整重复覆盖尚不齐。这些项目仍是进一步低功耗与外设验收门槛，不等同于已验证的日用 `deep` 挂起。
 
 参考数据不是本机验收：geocausa 的独立试验约 0.163 W（80.8 分钟），并记录了间歇性 SoundWire 唤醒异常；Omarchy 同款 OLED 约 0.23–0.25 W。
 

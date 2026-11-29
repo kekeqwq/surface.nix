@@ -89,7 +89,7 @@ in
     type = lib.types.nullOr (lib.types.strMatching "[a-z_][a-z0-9_-]*");
     default = null;
     description = ''
-      Opt-in Denali deep suspend candidate. Pause and restore this desktop user's
+      Denali FullIO deep suspend coordination. Pause and restore this desktop user's
       silent FullIO holder outside systemd-sleep's frozen user session interval.
       Requires no other active audio stream when the holder is running.
     '';

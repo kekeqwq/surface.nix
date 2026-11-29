@@ -27,6 +27,31 @@ def run(*args):
     return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE, timeout=5).stdout
 
 
+def uses_deep(merged, modes):
+    # Accept the shipped single-mode policy, or legacy configurations that
+    # take the selected kernel mode. Refuse overrides we cannot coordinate.
+    keys = {'MemorySleepMode': 'deep', 'SuspendState': 'mem'}
+    seen = set()
+    section = None
+    for line in merged.splitlines():
+        line = line.strip()
+        if line.startswith('[') and line.endswith(']'):
+            section = line[1:-1]
+        if section != 'Sleep':
+            continue
+        key, sep, value = line.partition('=')
+        key = key.strip()
+        if sep and key in keys:
+            if value.strip() != keys[key]:
+                raise SuspendError('unsupported systemd sleep override for FullIO deep')
+            seen.add(key)
+    if seen:
+        if seen != set(keys) or not any(mode.strip('[]') == 'deep' for mode in modes.split()):
+            raise SuspendError('FullIO requires explicit deep/mem and kernel deep support')
+        return True
+    return '[deep]' in modes.split()
+
+
 class Session:
     mode = Path('/sys/power/mem_sleep')
     pcm = Path('/proc/asound/card0/pcm0p/sub0/status')
@@ -50,12 +75,8 @@ class Session:
         return (self.runtime / 'bus').is_socket()
 
     def is_deep(self):
-        # systemd-sleep can override mem_sleep after ExecStartPre. Do not guess
-        # the effective state in the presence of a separate sleep override.
         merged = run('systemd-analyze', 'cat-config', 'systemd/sleep.conf')
-        if re.search(r'^\s*(?:MemorySleepMode|SuspendState)\s*=', merged, re.M):
-            raise SuspendError('resolve the systemd sleep override before using this candidate')
-        return '[deep]' in self.mode.read_text().split()
+        return uses_deep(merged, self.mode.read_text())
 
     def streams(self):
         rows = json.loads(run('runuser', '-u', self.user, '--', 'env', '-i',
@@ -89,7 +110,7 @@ def prepare(session, marker, invocation, *, sleep=time.sleep, log=print):
     session.check_pcm()
     streams = session.streams()
     if any(name != 'fullio-graph-holder' for name in streams):
-        raise SuspendError('close any client audio streams before attempting the deep candidate')
+        raise SuspendError('close any client audio streams before suspending to deep')
     if streams != ['fullio-graph-holder']:
         raise SuspendError('expected exactly one running FullIO holder stream before deep')
     if session.playback_state() != 'state: RUNNING':

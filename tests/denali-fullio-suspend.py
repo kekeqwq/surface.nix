@@ -61,6 +61,26 @@ class Session:
             raise error('ambiguous request')
 
 
+class ModePolicy(unittest.TestCase):
+    def test_explicit_deep_takes_precedence_over_selected_s2idle(self):
+        self.assertTrue(MOD['uses_deep']('[Sleep]\nMemorySleepMode=deep\nSuspendState=mem', '[s2idle] deep'))
+
+    def test_legacy_policy_observes_selected_mode(self):
+        self.assertTrue(MOD['uses_deep']('[Sleep]\n# SuspendState=freeze', 's2idle [deep]'))
+        self.assertFalse(MOD['uses_deep']('[Sleep]', '[s2idle] deep'))
+
+    def test_no_fallback_or_unsupported_policy(self):
+        for config, modes in (
+            ('MemorySleepMode=deep\nSuspendState=mem', '[s2idle]'),
+            ('MemorySleepMode=deep s2idle\nSuspendState=mem', 's2idle [deep]'),
+            ('MemorySleepMode=deep\nSuspendState=mem freeze', 's2idle [deep]'),
+            ('MemorySleepMode=deep', 's2idle [deep]'),
+            ('MemorySleepMode=deep\nSuspendState=mem\nMemorySleepMode=', 's2idle [deep]'),
+        ):
+            with self.subTest(config=config), self.assertRaises(error):
+                MOD['uses_deep']('[Sleep]\n' + config, modes)
+
+
 class Suspend(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()

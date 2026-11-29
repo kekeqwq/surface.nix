@@ -4,7 +4,6 @@
   nativeQceDtbs,
   nativeQceIceDtbs,
   nativeQceIceThermalDtbs,
-  nativeQceIceThermalClusterIdleDtbs,
   additionalKernels ? [ ],
 }:
 {
@@ -26,14 +25,9 @@ in
     cpuThermalGuard = lib.mkEnableOption ''
       the Denali OLED 85°C passive CPU frequency guard on the validated native-touch/QCE/ICE DTB
     '';
-    disableClusterIdleStates = lib.mkEnableOption ''
-      the Denali deep-suspend comparator that empties all three CPU-cluster
-      PSCI domain-idle-states, matching the ooaklee OE baseline while
-      preserving the system-level PSCI state
-    '';
   };
 
-  config = lib.mkIf (cfg.power.disableUnusedQce || cfg.power.disableUnusedUfsIce || cfg.power.cpuThermalGuard || cfg.power.disableClusterIdleStates) {
+  config = lib.mkIf (cfg.power.disableUnusedQce || cfg.power.disableUnusedUfsIce || cfg.power.cpuThermalGuard) {
     assertions = [
       {
         assertion =
@@ -53,16 +47,10 @@ in
         assertion = !cfg.power.cpuThermalGuard || cfg.power.disableUnusedUfsIce;
         message = "The Denali thermal guard requires the validated native-touch/QCE/ICE DTB.";
       }
-      {
-        assertion = !cfg.power.disableClusterIdleStates || cfg.power.cpuThermalGuard;
-        message = "The cluster-idle deep comparator requires the thermal-guard DTB as its base.";
-      }
     ];
     # Each derivative validates its device-tree changes against its own parent.
     hardware.deviceTree.package = lib.mkOverride 40 (
-      if cfg.power.disableClusterIdleStates then
-        nativeQceIceThermalClusterIdleDtbs
-      else if cfg.power.cpuThermalGuard then
+      if cfg.power.cpuThermalGuard then
         nativeQceIceThermalDtbs
       else if cfg.power.disableUnusedUfsIce then
         nativeQceIceDtbs
