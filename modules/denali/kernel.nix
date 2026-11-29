@@ -17,15 +17,14 @@ in
       if hhkb then
         pkgs.linuxPackagesFor (withHhkb {
           enabled = true;
-          kernel = pkgs.surfacePackages.surfaceNext;
+          kernel = pkgs.surfacePackages.surfaceMainline;
         })
       else
         pkgs.surfacePackages.kernelPackages;
 
     # Explicit Denali initrd drivers for boot, display, input and rescue media.
     # NVMe, ext4, xHCI, usbhid and hid-generic are built into this kernel.
-    # dm-crypt and btrfs are modular so a later LUKS2/Btrfs root can unlock
-    # them from this initrd. The current host still mounts ext4.
+    # dm-crypt is modular for the installed LUKS2 root and manual rescue.
     boot.initrd.includeDefaultModules = false;
     boot.initrd.availableKernelModules = {
       # PCIe/NVMe and USB PHYs + TCSR clock used by both USB-C ports.
@@ -46,13 +45,13 @@ in
       vfat = true;
       dm_mod = true;
       dm_crypt = true;
-      btrfs = true;
     };
 
     boot.kernelParams = [
       "clk_ignore_unused"
       "pd_ignore_unused"
-    ] ++ lib.optional hhkb "surface_hid_core.denali_hhkb=1";
+    ]
+    ++ lib.optional hhkb "surface_hid_core.denali_hhkb=1";
     hardware.deviceTree = {
       enable = true;
       name = "qcom/x1e80100-microsoft-denali-oled.dtb";

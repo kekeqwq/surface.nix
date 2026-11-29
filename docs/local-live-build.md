@@ -8,11 +8,11 @@ output image in the source tree or Nix store. No disk is written by `build.py`.
 
 ## ZFS-capable installation and rescue Live (2026-11-29)
 
-Use the explicit `.#surface-live-zfs-recovery-iso` output when the job needs
-ZFS. It keeps the normal `kekedepoly` flow and includes `tmux`, but changes
-only the media kernel to `7.4.0-rc4-Surface-Live`, with the ISO9660 and
-SquashFS modules. The installed kernel and enrollment-only output are
-unchanged. The mainline pin is still `b6a9fa34…`: the official tag recheck
+Use `.#surface-live-iso`, the only current Live output. It keeps `kekedepoly`
+and `tmux`, and uses the installed system's mainline pin and base Kconfig
+with the `7.4.0-rc4-Surface-Live` ABI and ISO9660/SquashFS modules. The
+older Next24 and separate enrollment-only variants have been retired.
+The mainline pin is still `b6a9fa34…`: the official tag recheck
 returned `v7.3`, `v7.4-rc4` and `next-20261127` (`7922eb28…`). Retain the
 RC that compiled the OpenZFS PR; the tested Next24 integration snapshot
 failed the SPL `proc_ops` probe. OpenZFS is not auto-imported and does not
@@ -20,13 +20,13 @@ ask for dataset keys in Live.
 
 ```sh
 nix build --no-link --max-jobs 1 --cores 4 .#checks.aarch64-linux.surface-live-zfs-recovery
-base=$(nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-live-zfs-recovery-iso)
+base=$(nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-live-iso)
 nix develop .#surface-live -c python3 build.py \
   --base-iso "$base/iso/nixos-surface-live-aarch64.iso" \
   --msi /private/path/to/official.msi --out /private/path/to/surface-live-zfs.iso
 ```
 
-The native build at `7c70be7` verified the SPL/ZFS signature sidecars and
+The historical native rescue build at `7c70be7` (before the output names were consolidated) verified the SPL/ZFS signature sidecars and
 module dependency, and the private remaster preserved the checked UKI and
 Live squashfs. The official MSI was the same `26.094.41119.0` input below.
 The verified output was 1,777,205,248 bytes, SHA-256

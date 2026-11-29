@@ -9,46 +9,49 @@
   lib,
   pkgs,
   modulesPath,
-  zfsRecovery,
-  recoveryKernelPkgs,
+  kernelPkgs,
+  mainlineDailyKernel,
   ...
 }:
 let
   # Keep install-media filesystems out of the ordinary Denali kernel.
-  baseConfig = builtins.readFile ../pkgs/config-denali-next.aarch64;
-  liveConfig = pkgs.writeText "denali-live.config" (
+  baseConfig = builtins.readFile mainlineDailyKernel.configfile;
+  liveConfig = builtins.toFile "denali-live.config" (
     lib.replaceStrings
       [ "# CONFIG_ISO9660_FS is not set" "# CONFIG_SQUASHFS is not set" ]
       [ "CONFIG_ISO9660_FS=m" "CONFIG_SQUASHFS=m\nCONFIG_SQUASHFS_ZSTD=y" ]
       baseConfig
   );
-  withHhkb = import ../modules/denali/with-hhkb.nix;
-  liveKernel = withHhkb {
-    enabled = config.surface.devices.denali.keyboard.hhkb.enable;
-    kernel = if zfsRecovery then recoveryKernelPkgs.surfacePackages.surfaceMainline.override {
-      configfile = liveConfig;
-      mainlineReleaseSuffix = "-Live";
-    } else pkgs.surfacePackages.surfaceNext.override {
-      configfile = liveConfig;
-      localVersion = "-surface-live";
-    };
+  liveKernel = mainlineDailyKernel.override {
+    configfile = liveConfig;
+    mainlineReleaseSuffix = "-Live";
   };
-  liveKernelPackages = (if zfsRecovery then recoveryKernelPkgs else pkgs).linuxPackagesFor liveKernel;
+  liveKernelPackages = kernelPkgs.linuxPackagesFor liveKernel;
   liveZfs = import ../pkgs/openzfs-mainline.nix {
     inherit lib;
-    pkgs = recoveryKernelPkgs;
+    pkgs = kernelPkgs;
     kernelPackages = liveKernelPackages;
   };
-  largeConsoleFont = pkgs.runCommand "denali-live-terminus-24x48.psf" {
-    nativeBuildInputs = [ pkgs.python3 ];
-  } ''
-    set -- ${pkgs.terminus_font}/share/consolefonts/ter-v32n.psf*
-    test "$#" = 1 && test -f "$1"
-    python3 ${./scale-console-font.py} "$1" "$out"
-  '';
+  largeConsoleFont =
+    pkgs.runCommand "denali-live-terminus-24x48.psf"
+      {
+        nativeBuildInputs = [ pkgs.python3 ];
+      }
+      ''
+        set -- ${pkgs.terminus_font}/share/consolefonts/ter-v32n.psf*
+        test "$#" = 1 && test -f "$1"
+        python3 ${./scale-console-font.py} "$1" "$out"
+      '';
   kekedepoly = pkgs.writeShellApplication {
     name = "kekedepoly";
-    runtimeInputs = with pkgs; [ python3 util-linux cryptsetup dosfstools libfido2 systemd ];
+    runtimeInputs = with pkgs; [
+      python3
+      util-linux
+      cryptsetup
+      dosfstools
+      libfido2
+      systemd
+    ];
     text = ''exec python3 ${./kekedepoly.py} "$@"'';
   };
   isoInspector = pkgs.runCommand "surface-live-inspector" { } ''
@@ -153,7 +156,7 @@ in
   # Expose LVM tooling after boot; do not enable LVM activation in the Live initrd.
   boot.kernelPackages = lib.mkForce liveKernelPackages;
   # Package ZFS for manual installation/recovery; never auto-import pools.
-  boot.extraModulePackages = lib.optionals zfsRecovery [ liveZfs ];
+  boot.extraModulePackages = [ liveZfs ];
   boot.swraid.enable = lib.mkForce false;
   boot.initrd.services.lvm.enable = lib.mkForce false;
   boot.supportedFilesystems = lib.mkForce [
@@ -175,14 +178,17 @@ in
   # The generic installer asks for threads=multi. Our Live kernel builds
   # the single SquashFS decompressor and rejects that option with EINVAL.
   # Keep the loop mount and let the kernel choose its compiled default.
-  fileSystems = lib.mkOverride 40 (config.lib.isoFileSystems // {
-    "/nix/.ro-store" = {
-      fsType = "squashfs";
-      device = "/sysroot/iso/nix-store.squashfs";
-      options = [ "loop" ];
-      neededForBoot = true;
-    };
-  });
+  fileSystems = lib.mkOverride 40 (
+    config.lib.isoFileSystems
+    // {
+      "/nix/.ro-store" = {
+        fsType = "squashfs";
+        device = "/sysroot/iso/nix-store.squashfs";
+        options = [ "loop" ];
+        neededForBoot = true;
+      };
+    }
+  );
 
   boot.consoleLogLevel = lib.mkForce 7;
   boot.kernelParams = [
@@ -213,24 +219,27 @@ in
   networking.firewall.allowedTCPPorts = [ 22 ];
 
   programs.git.enable = true;
-  environment.systemPackages = with pkgs; [
-    git
-    tmux
-    util-linux
-    gptfdisk
-    dosfstools
-    btrfs-progs
-    cryptsetup
-    lvm2
-    kekedepoly
-    libfido2
-    python3
-    iw
-    usbutils
-  ] ++ lib.optionals zfsRecovery [ liveZfs ];
+  environment.systemPackages =
+    with pkgs;
+    [
+      git
+      tmux
+      util-linux
+      gptfdisk
+      dosfstools
+      btrfs-progs
+      cryptsetup
+      lvm2
+      kekedepoly
+      libfido2
+      python3
+      iw
+      usbutils
+    ]
+    ++ [ liveZfs ];
 
   isoImage = {
-    edition = if zfsRecovery then "surface-live-zfs-recovery" else "surface-live";
+    edition = "surface-live";
     volumeID = "SURFACE_LIVE";
     makeBiosBootable = false;
     makeUsbBootable = false;

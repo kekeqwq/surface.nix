@@ -13,7 +13,7 @@ Opt-in NixOS hardware support for the **Surface Pro 11 Denali non-5G OLED** (Sna
 }
 ```
 
-Set `nixpkgs.hostPlatform` to `aarch64-linux`. Follow the consuming flake's `nixpkgs` input. The default kernel is kernel.org `next-20261124` with the audited Denali Kconfig and isolated SPI-HID/QSPI touch queue. The module supplies the OLED DTB, native device firmware, touch, and ARM64 zboot UKIs. The host owns its partitions, accounts, and desktop. `surface.devices.denali.niriOutputs` is an optional value to pass into an existing Niri configuration, not a compositor installation.
+Set `nixpkgs.hostPlatform` to `aarch64-linux`. Follow the consuming flake's `nixpkgs` input. The default kernel uses Linux mainline `v7.4-rc4` with the audited Denali Kconfig and isolated SPI-HID/QSPI touch queue. The module supplies the OLED DTB, native device firmware, touch, and ARM64 zboot UKIs. The host owns its partitions, accounts, and desktop. `surface.devices.denali.niriOutputs` is an optional value to pass into an existing Niri configuration, not a compositor installation.
 
 ## Installer image
 
@@ -32,8 +32,9 @@ AArch64 base can be reused without another Nix build. The remaster verifies
 that the EFI payload and Live squashfs are unchanged and reads back the
 embedded firmware hashes. It does not write a USB device.
 
-The Live environment includes NetworkManager, Git, `fdisk`, `btrfs-progs`,
-`cryptsetup`, `libfido2` and the `TER16x32` console font, but no desktop. Root
+The sole Live environment includes NetworkManager, Git, tmux, `fdisk`,
+`kekedepoly`, `cryptsetup`, `libfido2`, and the matching signed OpenZFS modules
+and tools, but no desktop. Pools and dataset keys are never loaded automatically. Root
 SSH accepts an empty password from any reachable host; boot only on an
 isolated trusted network. Do not publish the private ISO. Installing to a new
 disk is a separate step; see [`live/install.txt`](live/install.txt).
@@ -81,9 +82,9 @@ slider remains available. The profile does not start a capture service.
 `denaliDailyBoot` exports the verified internal-boot kernel and OLED DTB
 from this repository using a separately locked kernel toolchain. The
 installed host consumes those artifacts directly; no historical host/system
-flake is needed. Its `uname -r` and module directory use
-`<upstream-version>-surface-next-YYYYMMDD` from the locked linux-next tag.
-The numeric prefix is required by `depmod`; the underlying source is unchanged.
+flake is needed. Its `uname -r` and module directory use `7.4.0-rc4-Surface`.
+The one Live image uses the same mainline pin, toolchain and base Kconfig,
+with media filesystem options and its own `-Live` ABI.
 Use the normal `nixos-rebuild switch --flake .#surface`
 workflow and retain a recovery generation. The Live ISO remains a separate
 installer, not a second installed baseline. Prior test instruments and
@@ -93,10 +94,7 @@ manual UKI staging are available only in Git history.
 
 The native installation passed 2880×1920 at 120 Hz, finger touch, and Adreno UBWC scanning with no tiling/compression workaround. The early firmware fix and direct scanout evidence are recorded in the [validation notes](docs/gpu-rendering-investigation.md). Pen, suspend, Bluetooth persistence, and full audio acceptance are separate work. No repartitioning, firmware flashing, or speaker gain changes are performed here.
 
-The persistent local Kbuild workbench is for development, not deployment:
-
-```sh
-nix develop .#surface-next -c bash scripts/surface-next-workbench.sh build
-```
-
-This retains writable source and Kbuild `O=` outputs for development. Production builds use the pinned Nix derivation without a compiler cache. See the [kernel configuration audit](docs/denali-kernel-config.md). Historical investigation notes are evidence, not current build or deployment instructions; their retired tools live in the Git history.
+On native AArch64, build the pinned daily kernel with `nix build .#surface-mainline`.
+See the [kernel configuration audit](docs/denali-kernel-config.md). Historical
+investigation notes are evidence, not current build or deployment instructions;
+the retired configuration and workbench are available only in Git history.

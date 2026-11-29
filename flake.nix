@@ -15,49 +15,51 @@
         inherit system;
         overlays = [ overlay ];
       };
-      kernel = pkgs.surfacePackages.surfaceNext;
-      mkLive = zfsRecovery: nixpkgs.lib.nixosSystem {
-        specialArgs = { inherit zfsRecovery; recoveryKernelPkgs = dailyPkgs; };
+      live = nixpkgs.lib.nixosSystem {
+        specialArgs = {
+          kernelPkgs = dailyPkgs;
+          inherit mainlineDailyKernel;
+        };
         modules = [ ./live/default.nix ];
       };
-      live = mkLive false;
-      liveZfsRecovery = mkLive true;
-      fullioPackages = pkgs: rec {
-        kernel = pkgs.surfacePackages.surfaceNext;
-        fullio-reference-topology = pkgs.callPackage ./pkgs/fullio-topology.nix { };
-        fullio-reference-volume = pkgs.callPackage ./pkgs/fullio-reference-volume.nix { };
-        fullio-checked-capture-kernel = kernel.override {
-          shortRelease = true;
-          kernelPatches =
-            kernel.kernelPatches
-            ++
-              map
-                (patch: {
-                  name = builtins.baseNameOf patch;
-                  inherit patch;
-                })
-                [
-                  ./pkgs/patches/fullio/denali-device-tree.patch
-                  ./pkgs/patches/fullio/soundwire-transport.patch
-                  ./pkgs/patches/fullio/lpass-micarray.patch
-                  ./pkgs/patches/fullio/wsa-speaker-protection.patch
-                  ./pkgs/patches/denali-fullio-pa-cache.patch
-                  ./pkgs/patches/fullio/audioreach-fullio.patch
-                  ./pkgs/patches/fullio/asoc-denali-routing.patch
-                  # Checked capture depends on the FullIO changes above.
-                  ./pkgs/patches/sp11-fullio-capture-read-order.patch
-                  ./pkgs/patches/sp11-fullio-capture-read-prefix.patch
-                  ./pkgs/patches/sp11-fullio-checked-capture.patch
-                  ./pkgs/patches/sp11-fullio-capture-early-drain.patch
-                ];
+      fullioPackages =
+        pkgs:
+        let
+          kernel = pkgs.surfacePackages.surfaceMainline;
+        in
+        {
+          fullio-reference-topology = pkgs.callPackage ./pkgs/fullio-topology.nix { };
+          fullio-reference-volume = pkgs.callPackage ./pkgs/fullio-reference-volume.nix { };
+          fullio-checked-capture-kernel = kernel.override {
+            kernelPatches =
+              kernel.kernelPatches
+              ++ pkgs.callPackage ./pkgs/mainline-soundwire-backports.nix { }
+              ++
+                map
+                  (patch: {
+                    name = builtins.baseNameOf patch;
+                    inherit patch;
+                  })
+                  [
+                    ./pkgs/patches/fullio/denali-device-tree.patch
+                    ./pkgs/patches/fullio/soundwire-transport.patch
+                    ./pkgs/patches/fullio/lpass-micarray.patch
+                    ./pkgs/patches/fullio/wsa-speaker-protection.patch
+                    ./pkgs/patches/denali-fullio-pa-cache.patch
+                    ./pkgs/patches/fullio/audioreach-fullio.patch
+                    ./pkgs/patches/fullio/asoc-denali-routing.patch
+                    # Checked capture depends on the FullIO changes above.
+                    ./pkgs/patches/sp11-fullio-capture-read-order.patch
+                    ./pkgs/patches/sp11-fullio-capture-read-prefix.patch
+                    ./pkgs/patches/sp11-fullio-checked-capture.patch
+                    ./pkgs/patches/sp11-fullio-capture-early-drain.patch
+                  ];
+          };
         };
-      };
-      packages = (removeAttrs (fullioPackages pkgs) [ "kernel" ]) // {
-        default = kernel;
-        surface-next = kernel;
-        surface-mainline = pkgs.surfacePackages.surfaceMainline;
+      packages = (fullioPackages pkgs) // {
+        default = mainlineDailyKernel;
+        surface-mainline = mainlineDailyKernel;
         surface-live-iso = live.config.system.build.surfaceLiveIso;
-        surface-live-zfs-recovery-iso = liveZfsRecovery.config.system.build.surfaceLiveIso;
       };
       dailyPkgs = import daily-kernel-nixpkgs {
         inherit system;
@@ -71,6 +73,7 @@
           (import ./modules/denali/fullio-reference-clock-audit.nix dailyPackages)
           {
             nixpkgs.hostPlatform = system;
+            boot.kernelPackages = dailyPkgs.lib.mkOverride 30 mainlineDailyPackages;
             system.stateVersion = "26.05";
             surface.devices.denali = {
               enable = true;
@@ -80,23 +83,17 @@
         ];
       };
       dailyBoot = dailySystem.config;
-      dailyKernel = dailyBoot.boot.kernelPackages.kernel;
-      fsgenOrderKernel = dailyKernel.override {
-        kernelPatches = dailyKernel.kernelPatches ++ [
+      fullioHhkbKernel = import ./modules/denali/with-hhkb.nix {
+        enabled = true;
+        kernel = dailyPackages.fullio-checked-capture-kernel;
+      };
+      mainlineDailyKernel = fullioHhkbKernel.override {
+        kernelPatches = fullioHhkbKernel.kernelPatches ++ [
           {
             name = "denali-lpass-fsgen-pm-order";
             patch = ./pkgs/patches/denali-lpass-fsgen-pm-order.patch;
           }
         ];
-      };
-      fsgenOrderPackages = dailyPkgs.linuxPackagesFor fsgenOrderKernel;
-      mainlineDailyKernel = fsgenOrderKernel.override {
-        mainline = true;
-        kernelPatches =
-          dailyPkgs.surfacePackages.surfaceMainline.kernelPatches
-          ++ dailyPkgs.callPackage ./pkgs/mainline-soundwire-backports.nix { }
-          ++ dailyPkgs.lib.drop (builtins.length dailyPkgs.surfacePackages.surfaceNext.kernelPatches)
-            fsgenOrderKernel.kernelPatches;
       };
       mainlineDailyPackages = dailyPkgs.linuxPackagesFor mainlineDailyKernel;
       mainlineDailyZfs = import ./pkgs/openzfs-mainline.nix {
@@ -105,8 +102,8 @@
         kernelPackages = mainlineDailyPackages;
       };
       # Unqualified upstream review snapshot. Intentionally no NixOS module or host selector.
-      gmuBindingBuildOnlyKernel = fsgenOrderKernel.override {
-        kernelPatches = fsgenOrderKernel.kernelPatches ++ [
+      gmuBindingBuildOnlyKernel = mainlineDailyKernel.override {
+        kernelPatches = mainlineDailyKernel.kernelPatches ++ [
           {
             name = "denali-adreno-gmu-driver-v2-build-only";
             patch = ./pkgs/patches/denali-adreno-gmu-driver-v2-build-only.patch;
@@ -189,10 +186,6 @@
           }
         ];
       };
-      fsgenOrderExperiment = import ./modules/denali/fsgen-order-experiment.nix {
-        kernelPackages = fsgenOrderPackages;
-        mainlineKernelPackages = mainlineDailyPackages;
-      };
       mkTouchModule =
         kernelPackages:
         kernelPackages.callPackage ./pkgs/denali-module-candidate.nix {
@@ -203,38 +196,16 @@
           module = "mshw0485_touch";
           patches = [
             ./pkgs/patches/denali-mshw0485-regulator.patch
-            ./pkgs/patches/denali-mshw0485-next24-transport.patch
+            ./pkgs/patches/denali-mshw0485-transport.patch
           ];
         };
-      touchModule = mkTouchModule dailyBoot.boot.kernelPackages;
-      orderedTouchModule = mkTouchModule fsgenOrderPackages;
-      mainlineTouchModule = mkTouchModule mainlineDailyPackages;
-      mainlineBaseDtbs = (dailySystem.extendModules {
-        modules = [
-          fsgenOrderExperiment
-          { surface.devices.denali.power = { orderFsgenResume = true; useMainlineDaily = true; }; }
-        ];
-      }).config.hardware.deviceTree.package;
-      mainlineTouchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
-        dtbs = mainlineBaseDtbs;
-      };
+      touchModule = mkTouchModule mainlineDailyPackages;
       touchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
         dtbs = dailyBoot.hardware.deviceTree.package;
       };
       nativeTouch = import ./modules/denali/native-touch.nix {
         inherit touchModule touchDtbs;
-        kernel = dailyKernel;
-        additionalVariants = [
-          {
-            kernel = fsgenOrderKernel;
-            touchModule = orderedTouchModule;
-          }
-          {
-            kernel = mainlineDailyKernel;
-            touchModule = mainlineTouchModule;
-            touchDtbs = mainlineTouchDtbs;
-          }
-        ];
+        kernel = mainlineDailyKernel;
       };
       mkQceDtbs = pkgs.callPackage ./pkgs/denali-qce-disabled-dtb-candidate.nix;
       stockQceDtbs = mkQceDtbs { dtbs = dailyBoot.hardware.deviceTree.package; };
@@ -248,55 +219,42 @@
       nativeQceIceThermalDtbs = pkgs.callPackage ./pkgs/denali-cpu-thermal-guard-dtb.nix {
         dtbs = nativeQceIceDtbs;
       };
-      mainlinePowerDtbs = rec {
-        stockQceDtbs = mkQceDtbs { dtbs = mainlineBaseDtbs; };
-        nativeQceDtbs = mkQceDtbs {
-          dtbs = mainlineTouchDtbs;
-          touchCompatible = "microsoft,mshw0485";
-        };
-        nativeQceIceDtbs = pkgs.callPackage ./pkgs/denali-ice-disabled-dtb-candidate.nix {
-          dtbs = nativeQceDtbs;
-        };
-        nativeQceIceThermalDtbs = pkgs.callPackage ./pkgs/denali-cpu-thermal-guard-dtb.nix {
-          dtbs = nativeQceIceDtbs;
-        };
-      };
       qceExperiment = import ./modules/denali/qce-experiment.nix {
-        inherit stockQceDtbs nativeQceDtbs nativeQceIceDtbs nativeQceIceThermalDtbs;
-        kernel = dailyKernel;
-        additionalKernels = [ fsgenOrderKernel ];
-        additionalVariants = [ { kernel = mainlineDailyKernel; dtbs = mainlinePowerDtbs; } ];
+        inherit
+          stockQceDtbs
+          nativeQceDtbs
+          nativeQceIceDtbs
+          nativeQceIceThermalDtbs
+          ;
+        kernel = mainlineDailyKernel;
       };
-      candidateDaily = (dailySystem.extendModules {
-        modules = [
-          nativeTouch
-          qceExperiment
-          fsgenOrderExperiment
-          {
-            surface.devices.denali = {
-              touchscreen.native.enable = true;
-              power = {
-                orderFsgenResume = true;
-                useMainlineDaily = true;
-                disableUnusedQce = true;
-                disableUnusedUfsIce = true;
-                cpuThermalGuard = true;
-              };
-            };
-          }
-        ];
-      }).config;
-      evaluateDaily =
-        enable: disableUnusedQce: orderFsgenResume: disableUnusedUfsIce: cpuThermalGuard:
+      candidateDaily =
         (dailySystem.extendModules {
           modules = [
             nativeTouch
             qceExperiment
-            fsgenOrderExperiment
+            {
+              surface.devices.denali = {
+                touchscreen.native.enable = true;
+                power = {
+                  disableUnusedQce = true;
+                  disableUnusedUfsIce = true;
+                  cpuThermalGuard = true;
+                };
+              };
+            }
+          ];
+        }).config;
+      evaluateDaily =
+        enable: disableUnusedQce: disableUnusedUfsIce: cpuThermalGuard:
+        (dailySystem.extendModules {
+          modules = [
+            nativeTouch
+            qceExperiment
             {
               surface.devices.denali = {
                 touchscreen.native = { inherit enable; };
-                power = { inherit disableUnusedQce orderFsgenResume disableUnusedUfsIce cpuThermalGuard; };
+                power = { inherit disableUnusedQce disableUnusedUfsIce cpuThermalGuard; };
               };
             }
           ];
@@ -317,20 +275,20 @@
           qceExperiment
         ];
       };
-      nixosModules.denali-fsgen-order-experiment = fsgenOrderExperiment;
       # The installed host imports these layers in order so the existing
       # firmware manifest and initrd remain unchanged.
       nixosModules.fullio-reference-render = import ./modules/denali/fullio-reference-render.nix packages;
       nixosModules.fullio-reference-clock-audit = import ./modules/denali/fullio-reference-clock-audit.nix packages;
       nixosConfigurations.surface-live = live;
-      nixosConfigurations.surface-live-zfs-recovery = liveZfsRecovery;
       # Supply the exact ABI to NixOS's filesystem module when enabled;
       # otherwise provide only manual userspace and module access.
       nixosModules.denali-zfs-mainline = { config, lib, ... }: {
-        assertions = [ {
-          assertion = config.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath;
-          message = "OpenZFS PR support requires the exact Denali daily mainline kernel.";
-        } ];
+        assertions = [
+          {
+            assertion = config.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath;
+            message = "OpenZFS PR support requires the exact Denali daily mainline kernel.";
+          }
+        ];
         boot.zfs = lib.mkIf config.boot.zfs.enabled {
           package = mainlineDailyZfs;
           modulePackage = mainlineDailyZfs;
@@ -346,15 +304,16 @@
         denali-native-touch-qce-disabled-dtb-candidate = nativeQceDtbs;
         denali-unused-ufs-ice-disabled-dtb-candidate = nativeQceIceDtbs;
         denali-cpu-thermal-guard-dtb = nativeQceIceThermalDtbs;
-        denali-lpass-fsgen-order-kernel-candidate = fsgenOrderKernel;
         surface-mainline-daily-candidate = mainlineDailyKernel;
         surface-mainline-zfs = mainlineDailyZfs;
-        surface-mainline-daily-touch-candidate = mainlineTouchModule;
-        surface-mainline-daily-dtb-candidate = mainlinePowerDtbs.nativeQceIceThermalDtbs;
+        surface-mainline-daily-touch-candidate = touchModule;
+        surface-mainline-daily-dtb-candidate = nativeQceIceThermalDtbs;
         surface-mainline-daily-selection =
           assert candidateDaily.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath;
-          assert candidateDaily.hardware.deviceTree.package.drvPath == mainlinePowerDtbs.nativeQceIceThermalDtbs.drvPath;
-          assert dailyPkgs.lib.any (p: p.drvPath == mainlineTouchModule.drvPath) candidateDaily.boot.extraModulePackages;
+          assert candidateDaily.hardware.deviceTree.package.drvPath == nativeQceIceThermalDtbs.drvPath;
+          assert dailyPkgs.lib.any (
+            p: p.drvPath == touchModule.drvPath
+          ) candidateDaily.boot.extraModulePackages;
           pkgs.writeText "surface-mainline-daily-selection" mainlineDailyKernel.modDirVersion;
         denali-adreno-gmu-binding-build-only = gmuBindingBuildOnlyKernel;
         denali-adsp-pld-candidate =
@@ -371,12 +330,15 @@
         denali-fullio-suspend =
           let
             lib = dailyPkgs.lib;
-            candidate = (dailySystem.extendModules {
-              modules = [ {
-                users.users.fullio-test.isNormalUser = true;
-                surface.devices.denali.power.fullioDeepSuspendUser = "fullio-test";
-              } ];
-            }).config;
+            candidate =
+              (dailySystem.extendModules {
+                modules = [
+                  {
+                    users.users.fullio-test.isNormalUser = true;
+                    surface.devices.denali.power.fullioDeepSuspendUser = "fullio-test";
+                  }
+                ];
+              }).config;
             name = "systemd-suspend.service";
             ordinary = dailyBoot.systemd.units.${name}.text or "";
             unit = candidate.systemd.units.${name};
@@ -398,21 +360,23 @@
         # Compile the touched translation units without building a bootable kernel.
         denali-adreno-gmu-compile-object = gmuBindingBuildOnlyKernel.overrideAttrs (_: {
           pname = "denali-adreno-gmu-compile-object";
-          buildFlags = map (object: "drivers/gpu/drm/msm/${object}.o") [
-            "adreno/a5xx_gpu"
-            "adreno/a5xx_preempt"
-            "adreno/a6xx_gmu"
-            "adreno/a6xx_gpu"
-            "adreno/a6xx_preempt"
-            "adreno/a8xx_gpu"
-            "adreno/a8xx_preempt"
-            "adreno/adreno_device"
-            "msm_drv"
-            "msm_gpu"
-            "msm_gpu_devfreq"
-            "msm_iommu"
-            "msm_ringbuffer"
-          ] ++ [ "drivers/devfreq/devfreq.o" ];
+          buildFlags =
+            map (object: "drivers/gpu/drm/msm/${object}.o") [
+              "adreno/a5xx_gpu"
+              "adreno/a5xx_preempt"
+              "adreno/a6xx_gmu"
+              "adreno/a6xx_gpu"
+              "adreno/a6xx_preempt"
+              "adreno/a8xx_gpu"
+              "adreno/a8xx_preempt"
+              "adreno/adreno_device"
+              "msm_drv"
+              "msm_gpu"
+              "msm_gpu_devfreq"
+              "msm_iommu"
+              "msm_ringbuffer"
+            ]
+            ++ [ "drivers/devfreq/devfreq.o" ];
           postBuild = ''
             ${pkgs.python3}/bin/python3 ${./tests/denali-gmu-bus-halt.py} \
               drivers/gpu/drm/msm/adreno cc
@@ -433,7 +397,7 @@
             msmPath = "lib/modules/${gmuBindingBuildOnlyKernel.modDirVersion}/kernel/drivers/gpu/drm/msm";
           in
           pkgs.runCommand "denali-adreno-gmu-build-payload" { nativeBuildInputs = [ pkgs.kmod ]; } ''
-            cmp ${fsgenOrderKernel}/dtbs/${dtb} ${gmuBindingBuildOnlyKernel}/dtbs/${dtb}
+            cmp ${mainlineDailyKernel}/dtbs/${dtb} ${gmuBindingBuildOnlyKernel}/dtbs/${dtb}
             set -- ${gmuBindingBuildOnlyKernel.modules}/${msmPath}/msm.ko*
             test "$#" = 1 && test -s "$1"
             modinfo -F alias "$1" > aliases
@@ -442,13 +406,12 @@
           '';
         denali-native-touch-config =
           let
-            stock = evaluateDaily false false false false false;
-            native = evaluateDaily true false false false false;
-            stockQce = evaluateDaily false true false false false;
-            nativeQce = evaluateDaily true true false false false;
-            ordered = evaluateDaily true true true false false;
-            orderedIce = evaluateDaily true true true true false;
-            guarded = evaluateDaily true true true true true;
+            stock = evaluateDaily false false false false;
+            native = evaluateDaily true false false false;
+            stockQce = evaluateDaily false true false false;
+            nativeQce = evaluateDaily true true false false;
+            iceDisabled = evaluateDaily true true true false;
+            guarded = evaluateDaily true true true true;
             moduleInstalled =
               cfg: builtins.any (p: p.drvPath == touchModule.drvPath) cfg.boot.extraModulePackages;
           in
@@ -465,16 +428,10 @@
           assert stockQce.services.iptsd.enable && !moduleInstalled stockQce;
           assert !nativeQce.services.iptsd.enable && moduleInstalled nativeQce;
           assert nativeQce.boot.kernelPackages.kernel.drvPath == native.boot.kernelPackages.kernel.drvPath;
-          assert ordered.boot.kernelPackages.kernel.drvPath == fsgenOrderKernel.drvPath;
-          assert ordered.hardware.deviceTree.package.drvPath == nativeQceDtbs.drvPath;
-          assert orderedIce.hardware.deviceTree.package.drvPath == nativeQceIceDtbs.drvPath;
-          assert orderedIce.boot.kernelPackages.kernel.drvPath == ordered.boot.kernelPackages.kernel.drvPath;
-          assert orderedIce.boot.extraModulePackages == ordered.boot.extraModulePackages;
+          assert iceDisabled.hardware.deviceTree.package.drvPath == nativeQceIceDtbs.drvPath;
           assert guarded.hardware.deviceTree.package.drvPath == nativeQceIceThermalDtbs.drvPath;
-          assert guarded.boot.kernelPackages.kernel.drvPath == orderedIce.boot.kernelPackages.kernel.drvPath;
-          assert guarded.boot.extraModulePackages == orderedIce.boot.extraModulePackages;
-          assert !ordered.services.iptsd.enable && !moduleInstalled ordered;
-          assert builtins.any (p: p.drvPath == orderedTouchModule.drvPath) ordered.boot.extraModulePackages;
+          assert guarded.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath;
+          assert guarded.boot.extraModulePackages == native.boot.extraModulePackages;
           pkgs.runCommand "denali-native-touch-config" { } ''
             tree=${native.system.modulesTree}/lib/modules/${native.boot.kernelPackages.kernel.modDirVersion}
             test -s "$tree/modules.cer"
@@ -482,24 +439,14 @@
             grep -q 'microsoft,mshw0485.*mshw0485_touch$' "$tree/modules.alias"
             touch "$out"
           '';
-        denali-fsgen-order-payload =
-          let
-            dtb = "qcom/x1e80100-microsoft-denali-oled.dtb";
-            ordered = evaluateDaily true true true false false;
-          in
-          pkgs.runCommand "denali-fsgen-order-payload" { } ''
-            cmp ${dailyKernel}/dtbs/${dtb} ${fsgenOrderKernel}/dtbs/${dtb}
-            tree=${ordered.system.modulesTree}/lib/modules/${fsgenOrderKernel.modDirVersion}
-            test -s "$tree/updates/mshw0485_touch.ko.cer"
-            grep -q 'microsoft,mshw0485.*mshw0485_touch$' "$tree/modules.alias"
-            touch "$out"
-          '';
         surface-live-zfs-recovery =
           let
-            c = liveZfsRecovery.config;
+            c = live.config;
             release = c.boot.kernelPackages.kernel.modDirVersion;
           in
-          assert release == "7.4.0-rc4-Surface-Live";
+          assert release == "${mainlineDailyKernel.modDirVersion}-Live";
+          assert c.boot.kernelPackages.kernel.src.outPath == mainlineDailyKernel.src.outPath;
+          assert c.boot.kernelPackages.kernel.kernelPatches == mainlineDailyKernel.kernelPatches;
           assert !(c.boot.supportedFilesystems.zfs or false);
           assert !(c.boot.initrd.supportedFilesystems.zfs or false);
           assert !(c.systemd.services ? zfs-import-surfacepool);
@@ -577,20 +524,6 @@
               libarchive
               zstd
             ];
-          };
-        }
-        // nixpkgs.lib.optionalAttrs (toolSystem == system) {
-          surface-next = pkgs.mkShell {
-            inputsFrom = [ kernel ];
-            nativeBuildInputs = [ pkgs.util-linux ];
-            SURFACE_NEXT_SOURCE = kernel.src;
-            SURFACE_NEXT_CONFIG = kernel.configfile;
-            SURFACE_NEXT_RELEASE = kernel.modDirVersion;
-            SURFACE_NEXT_LOCALVERSION = "-surface-touch";
-            SURFACE_NEXT_PATCHES = nixpkgs.lib.concatMapStringsSep " " (
-              p: toString p.patch
-            ) kernel.kernelPatches;
-            inherit (kernel.env) RUST_LIB_SRC;
           };
         }
       );

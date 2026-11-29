@@ -1,6 +1,6 @@
 # Denali OLED kernel configuration audit
 
-`pkgs/config-denali-next.aarch64` targets the **native Surface test desktop** in
+`pkgs/config-denali-mainline.aarch64` targets the **native Surface test desktop** in
 `nixosConfigurations.surface`. It is not a general arm64 distro configuration.
 The benchmark is a full compile on the Surface, not an incremental Kbuild run.
 
