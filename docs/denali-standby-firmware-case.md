@@ -19,6 +19,10 @@ Raw data stay on the Surface (`/tmp/denali-ddr-s2idle-bb24c6a`, `/tmp/denali-s2i
 2. In this EL1/OSI configuration, which APSS firmware record should track Hamoa's retention-style SS3 request? Its wrapper returns successfully, but the recorded APSS interval differs strongly from `SYSTEM_SUSPEND`.
 3. Is there a documented per-client observation or reversible, board-specific comparator for the residual LPASS/AOSS activity? The two host Q6PRM release calls succeeded; the `deep` entry's final sampled `apps_rsc` BCM sleep programming was all zero/invalid; GPU idle waits succeeded without force-off in the separate `s2idle` trace. The recurring ADSP entries are SMEM accounting, not app-processor interrupts or a PLD attribution. Do not enable a guessed firmware message based on count alone.
 
+## AOSS telemetry boundary
+
+Pinned `qcom_aoss.c` trace events record host QMP send and return; they are not a readback of AOP arbitration. The live QMP clients in DT are ADSP, CDSP and GMU. In pinned `qcom_q6v5.c`, `load_state` changes at remoteproc prepare/unprepare (start/stop), not at normal system suspend; it is not a supported command to claim a running ADSP is unloaded. Likewise, the `prevent_*` debugfs entries have write-only mode and are overrides, not diagnostics. The live DT has 59 direct QDSS clock specifiers referencing AOSS, but `CONFIG_CORESIGHT` is unset and no CoreSight devices are listed in sysfs on this boot. This narrows a Linux CoreSight consumer hypothesis without proving QDSS physically off or sending a QMP message. Fresh official tag checks still found `v7.4-rc4` and `next-20261127`; no kernel rebuild or upstream merge claimed.
+
 ## Open acceptance gates
 
 - Sustained, intentional OS sleep/wake passed for both modes; short protected acoustic duplex was observed after both modes. Basic touch and Type Cover input were physically exercised after `s2idle`. Bluetooth controller can scan, but there was no paired peer and no separate HHKB in the observed session.
