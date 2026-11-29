@@ -11,10 +11,21 @@ runCommand "denali-unused-ufs-ice-disabled-dtb-candidate" { nativeBuildInputs = 
   ufs=/soc@0/ufshc@1d84000
   src=${dtbs}/$name
   test "$(fdtget -t s "$src" "$qce" status)" = disabled
+  test "$(fdtget -t s "$src" "$ufs" status)" = disabled
+  # Mainline v7.4-rc4 does not describe this ICE at all. Accept the
+  # unchanged tree only when there is also no ICE node or consumer elsewhere.
+  if ! fdtget -p "$src" "$ice" >/dev/null 2>&1; then
+    dtc -q -s -I dtb -O dts "$src" > original.dts
+    if grep -Eq 'inline-crypto-engine|@1d88000[[:space:]]*\{|[[:space:]]qcom,ice[[:space:]]*=' original.dts; then
+      echo 'Unexpected ICE node or binding on the supposedly ICE-free baseline' >&2
+      exit 1
+    fi
+    install -Dm0644 "$src" "$out/$name"
+    exit 0
+  fi
   test "$(fdtget -t s "$src" "$ice" compatible)" = 'qcom,x1e80100-inline-crypto-engine qcom,inline-crypto-engine'
   test "$(fdtget -t x "$src" "$ice" reg)" = '0 1d88000 0 18000'
   test "$(fdtget -d okay -t s "$src" "$ice" status)" = okay
-  test "$(fdtget -t s "$src" "$ufs" status)" = disabled
   phandle=$(fdtget -t x "$src" "$ice" phandle)
   test "$(fdtget -t x "$src" "$ufs" qcom,ice)" = "$phandle"
   dtc -q -s -I dtb -O dts "$src" > original.dts

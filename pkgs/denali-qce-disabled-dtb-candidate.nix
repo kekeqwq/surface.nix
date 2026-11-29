@@ -7,11 +7,9 @@
 runCommand "denali-qce-disabled-dtb-candidate" { nativeBuildInputs = [ dtc ]; } ''
   name=qcom/x1e80100-microsoft-denali-oled.dtb
   qce=/soc@0/crypto@1dfa000
-  ice=/soc@0/crypto@1d88000
   touch=/soc@0/geniqup@ac0000/spi@a88000/touchscreen@0
   src=${dtbs}/$name
   test "$(fdtget -t s "$src" "$qce" compatible)" = 'qcom,x1e80100-qce qcom,sm8150-qce qcom,qce'
-  test "$(fdtget -t s "$src" "$ice" compatible)" = 'qcom,x1e80100-inline-crypto-engine qcom,inline-crypto-engine'
   test "$(fdtget -t s "$src" "$touch" compatible)" = '${touchCompatible}'
   test "$(fdtget -d okay -t s "$src" "$qce" status)" = okay
   test "$(fdtget -t x "$src" "$qce" reg)" = '0 1dfa000 0 6000'
