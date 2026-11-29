@@ -207,8 +207,14 @@
       touchModule = mkTouchModule dailyBoot.boot.kernelPackages;
       orderedTouchModule = mkTouchModule fsgenOrderPackages;
       mainlineTouchModule = mkTouchModule mainlineDailyPackages;
+      mainlineBaseDtbs = (dailySystem.extendModules {
+        modules = [
+          fsgenOrderExperiment
+          { surface.devices.denali.power = { orderFsgenResume = true; useMainlineDaily = true; }; }
+        ];
+      }).config.hardware.deviceTree.package;
       mainlineTouchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
-        dtbs = mainlineDailyKernel.dtbs;
+        dtbs = mainlineBaseDtbs;
       };
       touchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
         dtbs = dailyBoot.hardware.deviceTree.package;
@@ -241,7 +247,7 @@
         dtbs = nativeQceIceDtbs;
       };
       mainlinePowerDtbs = rec {
-        stockQceDtbs = mkQceDtbs { dtbs = mainlineDailyKernel.dtbs; };
+        stockQceDtbs = mkQceDtbs { dtbs = mainlineBaseDtbs; };
         nativeQceDtbs = mkQceDtbs {
           dtbs = mainlineTouchDtbs;
           touchCompatible = "microsoft,mshw0485";
