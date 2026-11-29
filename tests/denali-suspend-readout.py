@@ -56,6 +56,24 @@ Accumulated Duration: {}
         self.assertEqual(result['subsystems']['adsp_island']['status'], 'missing')
         self.assertEqual(result['residency'], 'no_counter_advance')
 
+    def test_other_smem_subsystems_are_separate_from_soc_residency(self):
+        apss = '''--- /sys/kernel/debug/qcom_stats/apss ---
+Count: {}
+Last Entered At: 0
+Last Exited At: 0
+Accumulated Duration: {}
+'''
+        cdsp = apss.replace('apss', 'cdsp')
+        empty_soccp = '--- /sys/kernel/debug/qcom_stats/soccp ---\n'
+        before, after = snapshots(sample(0) + apss.format(1, 100) + cdsp.format(9, 90) + empty_soccp
+                                  + sample(1) + apss.format(2, 300) + cdsp.format(9, 150) + empty_soccp)
+        result = compare(before, after)
+        self.assertEqual(result['subsystems']['apss']['count_delta'], 1)
+        self.assertEqual(result['subsystems']['cdsp']['count_delta'], 0)
+        self.assertEqual(result['subsystems']['cdsp']['duration_ticks_delta'], 60)
+        self.assertEqual(result['subsystems']['soccp']['status'], 'unreadable')
+        self.assertEqual(result['residency'], 'no_counter_advance')
+
     def test_counter_advance(self):
         entry = self.after['counters']['qcom_stats', 'cxsd']
         entry.update({'Count': 1, 'Accumulated Duration': 100})

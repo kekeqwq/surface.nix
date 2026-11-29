@@ -84,7 +84,7 @@ if [[ -x /sys/kernel/debug ]]; then
             cat "$f"
         done
     done
-    for f in /sys/kernel/debug/{qcom_stats,rpmh_stats}/{cxsd,aosd,ddr,adsp,adsp_island}; do
+    for f in /sys/kernel/debug/{qcom_stats,rpmh_stats}/{cxsd,aosd,ddr,adsp,adsp_island,apss,cdsp,soccp}; do
         [[ -r $f ]] || continue
         printf '\n--- %s ---\n' "$f"
         cat "$f"
