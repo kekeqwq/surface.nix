@@ -9,6 +9,8 @@
   lib,
   pkgs,
   modulesPath,
+  zfsRecovery,
+  recoveryKernelPkgs,
   ...
 }:
 let
@@ -23,10 +25,19 @@ let
   withHhkb = import ../modules/denali/with-hhkb.nix;
   liveKernel = withHhkb {
     enabled = config.surface.devices.denali.keyboard.hhkb.enable;
-    kernel = pkgs.surfacePackages.surfaceNext.override {
+    kernel = if zfsRecovery then recoveryKernelPkgs.surfacePackages.surfaceMainline.override {
+      configfile = liveConfig;
+      mainlineReleaseSuffix = "-Live";
+    } else pkgs.surfacePackages.surfaceNext.override {
       configfile = liveConfig;
       localVersion = "-surface-live";
     };
+  };
+  liveKernelPackages = (if zfsRecovery then recoveryKernelPkgs else pkgs).linuxPackagesFor liveKernel;
+  liveZfs = import ../pkgs/openzfs-mainline.nix {
+    inherit lib;
+    pkgs = recoveryKernelPkgs;
+    kernelPackages = liveKernelPackages;
   };
   largeConsoleFont = pkgs.runCommand "denali-live-terminus-24x48.psf" {
     nativeBuildInputs = [ pkgs.python3 ];
@@ -140,7 +151,9 @@ in
 
   # Keep the Live-only kernel/media profile isolated from the daily kernel.
   # Expose LVM tooling after boot; do not enable LVM activation in the Live initrd.
-  boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor liveKernel);
+  boot.kernelPackages = lib.mkForce liveKernelPackages;
+  # Package ZFS for manual installation/recovery; never auto-import pools.
+  boot.extraModulePackages = lib.optionals zfsRecovery [ liveZfs ];
   boot.swraid.enable = lib.mkForce false;
   boot.initrd.services.lvm.enable = lib.mkForce false;
   boot.supportedFilesystems = lib.mkForce [
@@ -213,10 +226,10 @@ in
     python3
     iw
     usbutils
-  ];
+  ] ++ lib.optionals zfsRecovery [ liveZfs ];
 
   isoImage = {
-    edition = "surface-live";
+    edition = if zfsRecovery then "surface-live-zfs-recovery" else "surface-live";
     volumeID = "SURFACE_LIVE";
     makeBiosBootable = false;
     makeUsbBootable = false;

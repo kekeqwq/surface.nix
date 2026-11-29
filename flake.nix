@@ -16,9 +16,12 @@
         overlays = [ overlay ];
       };
       kernel = pkgs.surfacePackages.surfaceNext;
-      live = nixpkgs.lib.nixosSystem {
+      mkLive = zfsRecovery: nixpkgs.lib.nixosSystem {
+        specialArgs = { inherit zfsRecovery; recoveryKernelPkgs = dailyPkgs; };
         modules = [ ./live/default.nix ];
       };
+      live = mkLive false;
+      liveZfsRecovery = mkLive true;
       fullioPackages = pkgs: rec {
         kernel = pkgs.surfacePackages.surfaceNext;
         fullio-reference-topology = pkgs.callPackage ./pkgs/fullio-topology.nix { };
@@ -54,6 +57,7 @@
         surface-next = kernel;
         surface-mainline = pkgs.surfacePackages.surfaceMainline;
         surface-live-iso = live.config.system.build.surfaceLiveIso;
+        surface-live-zfs-recovery-iso = liveZfsRecovery.config.system.build.surfaceLiveIso;
       };
       dailyPkgs = import daily-kernel-nixpkgs {
         inherit system;
@@ -319,6 +323,7 @@
       nixosModules.fullio-reference-render = import ./modules/denali/fullio-reference-render.nix packages;
       nixosModules.fullio-reference-clock-audit = import ./modules/denali/fullio-reference-clock-audit.nix packages;
       nixosConfigurations.surface-live = live;
+      nixosConfigurations.surface-live-zfs-recovery = liveZfsRecovery;
       # Supply the exact ABI to NixOS's filesystem module when enabled;
       # otherwise provide only manual userspace and module access.
       nixosModules.denali-zfs-mainline = { config, lib, ... }: {
@@ -487,6 +492,27 @@
             tree=${ordered.system.modulesTree}/lib/modules/${fsgenOrderKernel.modDirVersion}
             test -s "$tree/updates/mshw0485_touch.ko.cer"
             grep -q 'microsoft,mshw0485.*mshw0485_touch$' "$tree/modules.alias"
+            touch "$out"
+          '';
+        surface-live-zfs-recovery =
+          let
+            c = liveZfsRecovery.config;
+            release = c.boot.kernelPackages.kernel.modDirVersion;
+          in
+          assert release == "7.4.0-rc4-Surface-Live";
+          assert !(c.boot.supportedFilesystems.zfs or false);
+          assert !(c.boot.initrd.supportedFilesystems.zfs or false);
+          assert !(c.systemd.services ? zfs-import-surfacepool);
+          assert c.boot.zfs.extraPools == [ ];
+          assert builtins.elem "kekedepoly" (map (p: p.pname or p.name) c.environment.systemPackages);
+          assert builtins.elem "zfs" (map (p: p.pname or p.name) c.environment.systemPackages);
+          pkgs.runCommand "surface-live-zfs-recovery" { } ''
+            tree=${c.system.modulesTree}/lib/modules/${release}
+            for module in zfs spl; do
+              test -s "$tree/extra/$module.ko.zst"
+              test -s "$tree/extra/$module.ko.cer"
+            done
+            grep -E '^extra/zfs\.ko\.zst:.*extra/spl\.ko\.zst' "$tree/modules.dep"
             touch "$out"
           '';
         surface-live-config =

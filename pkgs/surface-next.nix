@@ -3,6 +3,7 @@
   fetchgit,
   fetchzip,
   mainline ? false,
+  mainlineReleaseSuffix ? "",
   kernelPatches ? [ ],
   # CONFIG_EFI_STUB=y. NixOS systemd-boot checks this attribute, not the Kconfig.
   features ? {
@@ -22,7 +23,7 @@ let
   version = if mainline then upstreamVersion else "${upstreamVersion}-${tag}";
   # NixOS passes this release explicitly to depmod, which requires a numeric
   # major.minor prefix. Keep the RC version as well, without the FullIO suffix.
-  release = if mainline then "${upstreamVersion}-Surface" else "${upstreamVersion}-surface-${tag}";
+  release = if mainline then "${upstreamVersion}-Surface${mainlineReleaseSuffix}" else "${upstreamVersion}-surface-${tag}";
 in
 linuxManualConfig {
   pname = if mainline then "surface-mainline" else "surface-next";
