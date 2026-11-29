@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 [[ $# -ge 1 && $# -le 2 && $EUID == 0 && -t 0 && -t 1 && ${SUDO_UID:-} =~ ^[0-9]+$ && ${SUDO_UID:-0} != 0 ]] || {
-    echo 'From the attended desktop session: sudo bash denali-fullio-holder-s2idle.sh NEW_OUTPUT_DIRECTORY [--adsp-glink|--rpmh-votes|--deep|--battery-psci-system]' >&2
+    echo 'From the attended desktop session: sudo bash denali-fullio-holder-s2idle.sh NEW_OUTPUT_DIRECTORY [--adsp-glink|--rpmh-votes|--deep|--battery-psci-system|--battery-gpu-stop]' >&2
     exit 2
 }
 output=$1
@@ -14,7 +14,8 @@ case ${2:---adsp-glink} in
     --deep) mode=deep ;;
     --adsp-glink|--rpmh-votes) trace_args+=("${2:---adsp-glink}") ;;
     --battery-psci-system) power=0; trace_args+=(--psci-system) ;;
-    *) echo 'Expected --adsp-glink, --rpmh-votes, --deep, or --battery-psci-system.' >&2; exit 2 ;;
+    --battery-gpu-stop) power=0; trace_args+=(--gpu-stop) ;;
+    *) echo 'Unknown holder-off diagnostic profile.' >&2; exit 2 ;;
 esac
 # Refuse missing diagnostics before changing the audio graph.
 if [[ ${trace_args[0]:-} == --rpmh-votes ]]; then

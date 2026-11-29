@@ -9,7 +9,7 @@ instance=$root/instances/$name
 registered=()
 created=0
 
-usage() { echo "usage: sudo $0 {deep|s2idle} NEW_OUTPUT_DIRECTORY [--request|--request-after-auth] [--wsa-votes|--psci-system|--adsp-glink|--rpmh-votes]" >&2; exit 2; }
+usage() { echo "usage: sudo $0 {deep|s2idle} NEW_OUTPUT_DIRECTORY [--request|--request-after-auth] [--wsa-votes|--psci-system|--adsp-glink|--rpmh-votes|--gpu-stop]" >&2; exit 2; }
 [[ $# -ge 2 && ( $1 == deep || $1 == s2idle ) ]] || usage
 mode=$1
 output=$2
@@ -19,16 +19,18 @@ wsa_votes=0
 psci_system=0
 adsp_glink=0
 rpmh_votes=0
+gpu_stop=0
 for opt; do
     case $opt in
         --request|--request-after-auth) [[ -z $request ]] || usage; request=$opt ;;
-        --wsa-votes|--psci-system|--adsp-glink|--rpmh-votes)
-            (( ! wsa_votes && ! psci_system && ! adsp_glink && ! rpmh_votes )) || usage
+        --wsa-votes|--psci-system|--adsp-glink|--rpmh-votes|--gpu-stop)
+            (( ! wsa_votes && ! psci_system && ! adsp_glink && ! rpmh_votes && ! gpu_stop )) || usage
             case $opt in
                 --wsa-votes) wsa_votes=1 ;;
                 --psci-system) [[ $mode == s2idle ]] || usage; psci_system=1 ;;
                 --adsp-glink) [[ $mode == s2idle ]] || usage; adsp_glink=1 ;;
                 --rpmh-votes) rpmh_votes=1 ;;
+                --gpu-stop) gpu_stop=1; [[ $mode != s2idle ]] || psci_system=1 ;;
             esac ;;
         *) usage ;;
     esac
@@ -93,6 +95,16 @@ add_probe() {
     printf '1\n' >"$instance/events/$name/$probe/enable"
 }
 add_probe p wake_irq 'pm_system_irq_wakeup irq=$arg1:u32'
+if (( gpu_stop )); then
+    # Call-path diagnostics, not a DMA fence or a register/firmware ACK.
+    for sym in adreno_system_suspend msm_gpu_pm_suspend a6xx_gmu_wait_for_idle; do
+        add_probe p "${sym}_entry_$name" "$sym"
+        add_probe r "${sym}_return_$name" "$sym"' result=$retval:s32'
+    done
+    for sym in a6xx_gmu_stop a6xx_gmu_force_off a6xx_rpmh_stop; do
+        add_probe p "${sym}_entry_$name" "$sym"
+    done
+fi
 # In s2idle the RPMh callbacks can fire many times per second on the
 # idle CPU and overwrite the narrow WSA trace. Keep them for other runs.
 if [[ $rpmh_votes == 0 && ( $mode == deep || ( $wsa_votes == 0 && $psci_system == 0 && $adsp_glink == 0 ) ) ]] &&
@@ -186,6 +198,7 @@ bash "$snapshot" >"$output/before.txt"
     printf 'psci_system_param=%s\n' "${psci_param:-disabled}"
     printf 'adsp_glink_irq=%s\n' "${glink_irq:-disabled}"
     printf 'rpmh_votes=%s\n' "$rpmh_votes"
+    printf 'gpu_stop=%s\n' "$gpu_stop"
 } >"$output/session.txt"
 printf '1\n' >"$instance/tracing_on"
 if [[ $request == --request-after-auth ]]; then
@@ -241,13 +254,13 @@ fi
 if (( rpmh_votes )); then
     cat /sys/kernel/debug/interconnect/interconnect_summary >"$output/icc-after.txt"
 fi
-if (( wsa_votes || psci_system || adsp_glink || rpmh_votes )); then
+if (( wsa_votes || psci_system || adsp_glink || rpmh_votes || gpu_stop )); then
     for stats in "$instance"/per_cpu/cpu*/stats; do
         [[ -r $stats ]] || continue
         printf '\n--- %s ---\n' "$stats"
         cat "$stats"
     done >"$output/trace-buffer-stats.txt"
-    if (( wsa_votes || rpmh_votes )) && [[ -r $root/kprobe_profile ]]; then
+    if (( wsa_votes || rpmh_votes || gpu_stop )) && [[ -r $root/kprobe_profile ]]; then
         awk -v suffix="_$name" '$1 ~ (suffix "$")' "$root/kprobe_profile" >"$output/kprobe-profile.txt"
     fi
 fi

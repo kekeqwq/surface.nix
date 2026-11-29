@@ -105,6 +105,11 @@ if [[ $KEEPER_FAILS == 1 ]]; then touch "$FAKE/keeper-failed"; fi
         self.assertEqual(self.run_case('--battery-psci-system', power=0),
                          (0, ['stop', 'trace=--request-after-auth --psci-system', 'start'], 'deep'))
 
+    def test_battery_gpu_profile_is_opt_in_and_restores_holder(self):
+        self.assertEqual(self.run_case('--battery-gpu-stop'), (2, [], 's2idle [deep]'))
+        self.assertEqual(self.run_case('--battery-gpu-stop', power=0),
+                         (0, ['stop', 'trace=--request-after-auth --gpu-stop', 'start'], 'deep'))
+
     def test_battery_precondition_and_source_change(self):
         self.assertEqual(self.run_case('--battery-psci-system'), (2, [], 's2idle [deep]'))
         self.assertEqual(self.run_case('--battery-psci-system', power=0, battery_status='Unknown'),
