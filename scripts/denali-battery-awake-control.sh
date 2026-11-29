@@ -86,7 +86,10 @@ restore_panel() {
     seat niri msg action power-on-monitors || rc=1
     exit "$rc"
 }
-seat "/etc/profiles/per-user/$SUDO_USER/bin/screen-lock"
+# Keep the already daemonizing locker out of the authentication pane's
+# foreground process group. Closing the viewer must never signal the locker.
+seat setsid --fork --wait "/etc/profiles/per-user/$SUDO_USER/bin/screen-lock" \
+    </dev/null >>"$out/locker.log" 2>&1
 pgrep -u "$SUDO_UID" -x swaylock >/dev/null
 trap restore_panel EXIT
 trap 'exit 130' INT
