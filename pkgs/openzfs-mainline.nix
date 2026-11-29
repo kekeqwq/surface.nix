@@ -1,9 +1,9 @@
-# Explicit private-media experiment only. Do not auto-import host pools.
-{ config, lib, pkgs, ... }:
+# Build userspace and modules from one pin against the exact daily kernel.
+{ lib, pkgs, kernel }:
 let
   upstream = pkgs.callPackage (pkgs.path + "/pkgs/os-specific/linux/zfs/generic.nix") {
     configFile = "all";
-    kernel = config.boot.kernelPackages.kernel;
+    inherit kernel;
   } {
     version = "2.4.99";
     rev = "0d51cb602628f56d28c2bf4518cfdd1b5799fa37";
@@ -35,9 +35,4 @@ let
         '');
   });
 in
-{
-  boot.extraModulePackages = [ zfs ];
-  environment.systemPackages = [ zfs ];
-  # Explicitly leave boot.supportedFilesystems as in the base Live image:
-  # no ZFS initrd import, no zpool-cache service and no secret auto-loading.
-}
+zfs

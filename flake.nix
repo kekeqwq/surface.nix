@@ -21,7 +21,6 @@
         modules = [ ./live/default.nix ];
       };
       liveMainline = live.extendModules { specialArgs.useMainline = true; };
-      liveZfs = liveMainline.extendModules { modules = [ ./live/zfs-experiment.nix ]; };
       fullioPackages = pkgs: rec {
         kernel = pkgs.surfacePackages.surfaceNext;
         fullio-reference-topology = pkgs.callPackage ./pkgs/fullio-topology.nix { };
@@ -58,9 +57,6 @@
         surface-mainline = pkgs.surfacePackages.surfaceMainline;
         surface-mainline-live-kernel = liveMainline.config.boot.kernelPackages.kernel;
         surface-live-iso = live.config.system.build.surfaceLiveIso;
-        surface-live-zfs-iso = liveZfs.config.system.build.surfaceLiveIso;
-        surface-live-zfs-module = pkgs.lib.findFirst (p: p.pname == "zfs")
-          (throw "Live ZFS experiment is missing its kernel module") liveZfs.config.boot.extraModulePackages;
       };
       dailyPkgs = import daily-kernel-nixpkgs {
         inherit system;
@@ -102,6 +98,11 @@
             fsgenOrderKernel.kernelPatches;
       };
       mainlineDailyPackages = dailyPkgs.linuxPackagesFor mainlineDailyKernel;
+      mainlineDailyZfs = import ./pkgs/openzfs-mainline.nix {
+        pkgs = dailyPkgs;
+        lib = dailyPkgs.lib;
+        kernel = mainlineDailyKernel;
+      };
       # Unqualified upstream review snapshot. Intentionally no NixOS module or host selector.
       gmuBindingBuildOnlyKernel = fsgenOrderKernel.override {
         kernelPatches = fsgenOrderKernel.kernelPatches ++ [
@@ -322,7 +323,15 @@
       nixosModules.fullio-reference-clock-audit = import ./modules/denali/fullio-reference-clock-audit.nix packages;
       nixosConfigurations.surface-live = live;
       nixosConfigurations.surface-mainline-live = liveMainline;
-      nixosConfigurations.surface-live-zfs = liveZfs;
+      # No filesystem service, initrd import, or auto-load of pools/keys.
+      nixosModules.denali-zfs-mainline = { config, ... }: {
+        assertions = [ {
+          assertion = config.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath;
+          message = "OpenZFS PR support requires the exact Denali daily mainline kernel.";
+        } ];
+        boot.extraModulePackages = [ mainlineDailyZfs ];
+        environment.systemPackages = [ mainlineDailyZfs ];
+      };
       packages.${system} = packages // {
         # Neither the installed host nor the Live image selects these by default.
         denali-touch-candidate = touchModule;
@@ -333,6 +342,7 @@
         denali-cpu-thermal-guard-dtb = nativeQceIceThermalDtbs;
         denali-lpass-fsgen-order-kernel-candidate = fsgenOrderKernel;
         surface-mainline-daily-candidate = mainlineDailyKernel;
+        surface-mainline-zfs = mainlineDailyZfs;
         surface-mainline-daily-touch-candidate = mainlineTouchModule;
         surface-mainline-daily-dtb-candidate = mainlinePowerDtbs.nativeQceIceThermalDtbs;
         surface-mainline-daily-selection =
