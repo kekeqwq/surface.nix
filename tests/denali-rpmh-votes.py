@@ -31,6 +31,23 @@ class Votes(unittest.TestCase):
         self.assertEqual(second['bcm'], {'commit': True, 'valid': True, 'vote_x': 3, 'vote_y': 5})
         self.assertNotIn('bcm', arc)
 
+    def test_x1e_arc_corner_uses_unique_little_endian_aux_entry(self):
+        db = DB.replace('cx.lvl\n', 'cx.lvl [00 00 10 00 00 01]\n')
+        rows = join(db, '\n'.join([msg('sleep', '0x30100', '0x2'),
+                                  msg('wake', '0x30100', '0x3'),
+                                  msg('wake', '0x30100', '0').replace('apps_rsc', 'other_rsc')]))['messages']
+        self.assertEqual(rows[0]['rpmhpd_arc'], {'corner_index': 2, 'raw_aux_level': 256})
+        self.assertEqual(rows[1]['rpmhpd_arc'], {'corner_index': 3, 'raw_aux_level': None})
+        self.assertNotIn('rpmhpd_arc', rows[2])
+
+    def test_arc_unknown_alias_and_conflicting_metadata_are_not_decoded(self):
+        evt = msg('sleep', '0x30100', '0x1')
+        self.assertNotIn('rpmhpd_arc', join(DB + '0x30100: unknown\n', evt)['messages'][0])
+        db = DB.replace('cx.lvl\n', 'cx.lvl [00 00 10 00]\n0x30100: cx.lvl [00 00 20 00]\n')
+        self.assertIsNone(join(db, evt)['messages'][0]['rpmhpd_arc']['raw_aux_level'])
+        malformed = DB.replace('cx.lvl\n', 'cx.lvl [aa]\n')
+        self.assertIsNone(join(malformed, evt)['messages'][0]['rpmhpd_arc']['raw_aux_level'])
+
     def test_empty_trace_is_no_observation_not_zero_votes(self):
         self.assertEqual(join(DB, 'other event'), {'observed': 0, 'messages': []})
         with self.assertRaises(ValueError):
