@@ -22,7 +22,7 @@ let
   version = if mainline then upstreamVersion else "${upstreamVersion}-${tag}";
   # NixOS passes this release explicitly to depmod, which requires a numeric
   # major.minor prefix. Keep the RC version as well, without the FullIO suffix.
-  release = if mainline then "${upstreamVersion}-surface-mainline" else "${upstreamVersion}-surface-${tag}";
+  release = if mainline then "${upstreamVersion}-Surface" else "${upstreamVersion}-surface-${tag}";
 in
 linuxManualConfig {
   pname = if mainline then "surface-mainline" else "surface-next";
@@ -30,9 +30,9 @@ linuxManualConfig {
   # Keep the numeric upstream version for Nixpkgs' feature checks. Kbuild
   # uses KERNELRELEASE for uname and module vermagic/paths; rebuildImage
   # inherits these same make flags for the zboot image.
-  modDirVersion = if shortRelease then release else "${version}${localVersion}";
+  modDirVersion = if mainline || shortRelease then release else "${version}${localVersion}";
   extraMakeFlags =
-    if shortRelease then
+    if mainline || shortRelease then
       [ "KERNELRELEASE=${release}" ]
     else if localVersion == "" then
       [ ]

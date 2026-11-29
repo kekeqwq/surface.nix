@@ -27,7 +27,7 @@ let
     enabled = config.surface.devices.denali.keyboard.hhkb.enable;
     kernel = baseKernel.override {
       configfile = liveConfig;
-      localVersion = if useMainline then "-surface-mainline-live" else "-surface-live";
+      localVersion = "-surface-live";
     };
   };
   largeConsoleFont = pkgs.runCommand "denali-live-terminus-24x48.psf" {

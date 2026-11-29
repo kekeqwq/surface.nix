@@ -6,7 +6,7 @@ callback_result and callback_param, leaving the unused callback NULL.
 
 --- a/drivers/spi/spi-geni-qcom.c
 +++ b/drivers/spi/spi-geni-qcom.c
-@@ -506,7 +506,6 @@
+@@ -506,8 +506,7 @@
  		return -EIO;
  	}
  
