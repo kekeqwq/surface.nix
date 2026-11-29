@@ -1,6 +1,12 @@
 # Surface TODO
 
-当前无阻塞日用的待办。原生触屏（#1）和 Latte / Mocha 自动切换（#3）经机主确认通过，已从待办清单移除。
+原生触屏（#1）和 Latte / Mocha 自动切换（#3）经机主确认通过，已从待办清单移除。
+
+## TODO-#4：Minecraft 26.3 无法启动
+
+- [x] 定位首次崩溃：Prism Launcher 11.1.1、Java 25 与 LWJGL 3.4.3 使用原生 ARM64，但是 `NativeLibrariesBootstrap.loadFreeType()` 在图形初始化前找不到 `libfreetype.so`。Surface 本地崩溃报告 `crash-2026-11-29_00.53.00-client.txt`；不是已证实的 Adreno/Mesa 问题。
+- [x] 在 `flakes` 的 Linux 桌面层补入 Prism 的 FreeType 运行库，不修改 Java、GPU 驱动或全局库路径。
+- [ ] 在 Surface 上构建并验证 Prism 的运行库路径，启动现有 26.3 实例到主菜单，再验证实际游戏渲染。若出现后续错误，按新的崩溃日志另行定位。
 
 ## Denali 电池与挂起（#2）：日用可用，疑点留档
 
