@@ -61,6 +61,17 @@ import the Deck pools or write the installed Surface disk. If compile, load
 or basic pool tests fail, record the first failure and keep the ordinary
 Live/LUKS path, rather than downgrading the Surface kernel.
 
+**Next24 result:** the AArch64 Live kernel built. After adapting the older
+nixpkgs substitutions to this OpenZFS source layout, `configure` completed
+but its `proc_ops` probe returned `no`. Next24 has `struct proc_ops`, but
+not the `.proc_read`/`.proc_write` members used by the probe. The fallback
+passes `struct file_operations` to `proc_create_data()`, which expects
+`struct proc_ops`, and compilation stops at `spl-kstat.c:694`. Other SPL
+users also still initialize `.proc_read`. This is distinct from the
+packaging errors and is not fixed by forcing the probe result. PR #19507
+was still open at the same revision. No ZFS module, experiment ISO, or
+scratch-USB test was produced by that run.
+
 ## Baseline selection (2026-11-25)
 
 Both official kernel.org tag queries succeeded. The latest reported mainline
