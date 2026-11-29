@@ -153,7 +153,7 @@ def ddr_lpm_rows(lines):
     return rows or None
 
 
-def compare_ddr_lpm(before, after):
+def compare_ddr_lpm(before, after, aggregate):
     if not all('ddr_lpm' in s for s in (before, after)):
         return {'status': 'missing'}
     old, new = (ddr_lpm_rows(s['ddr_lpm']) for s in (before, after))
@@ -167,7 +167,18 @@ def compare_ddr_lpm(before, after):
         status = ('counter_reset_or_wrap' if dc < 0 or dt < 0 else
                   'advanced' if dc or dt else 'unchanged')
         modes[mode] = {'status': status, 'count_delta': dc, 'duration_ticks_delta': dt}
-    return {'status': 'compared', 'modes': modes}
+    result = {'status': 'compared', 'modes': modes}
+    if (aggregate['status'] == 'advanced' and aggregate.get('source') == 'qcom_stats' and
+            all(m['status'] != 'counter_reset_or_wrap' for m in modes.values())):
+        exit_delta = aggregate['after']['Last Exited At'] - aggregate['before']['Last Exited At']
+        if exit_delta > 0:
+            # Firmware can commit the preceding interval on transition. This
+            # reconciliation is not a rate or a current suspend-window total.
+            total = sum(m['duration_ticks_delta'] for m in modes.values())
+            result['aggregate_exit_window'] = {'exit_delta_ticks': exit_delta,
+                                               'sum_detail_delta_ticks': total,
+                                               'difference_ticks': exit_delta - total}
+    return result
 
 
 def compare(before, after):
@@ -195,7 +206,7 @@ def compare(before, after):
         'residency': result, 'modes': modes,
         # Preserve the opaque firmware IDs and keep this auxiliary table
         # outside the established CXSD/AOSD/DDR acceptance gate.
-        'ddr_lpm_detail': compare_ddr_lpm(before, after),
+        'ddr_lpm_detail': compare_ddr_lpm(before, after, modes['ddr']),
         # Subsystem entries span the full sampling interval, including awake
         # edges. Do not promote them to SoC residency or infer a wake rate.
         'subsystems': {name: probe_mode(before, after, name) for name in SUBSYSTEMS},

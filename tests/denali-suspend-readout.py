@@ -94,6 +94,23 @@ Accumulated Duration: {}
         self.assertEqual(compare(before, end)['ddr_lpm_detail']['modes']['0xd4']['status'],
                          'counter_reset_or_wrap')
 
+    def test_ddr_transition_window_is_not_os_suspend_interval(self):
+        detail = '''--- /sys/kernel/debug/qcom_stats/ddr_stats ---
+DDR LPM Stat Name:0xd4 count:{} Duration (ticks):{}
+DDR LPM Stat Name:0xd0 count:{} Duration (ticks):{}
+'''
+        old = snapshots(sample(0) + detail.format(7, 30, 7, 60))[0]
+        new = snapshots(sample(1) + detail.format(8, 50, 8, 140))[0]
+        for shot, count, exit_at, duration in ((old, 7, 1000, 30), (new, 8, 1100, 50)):
+            shot['counters']['qcom_stats', 'ddr'].update({
+                'Count': count, 'Accumulated Duration': duration, 'Last Exited At': exit_at})
+        report = compare(old, new)
+        self.assertEqual(report['ddr_lpm_detail']['aggregate_exit_window'], {
+            'exit_delta_ticks': 100, 'sum_detail_delta_ticks': 100, 'difference_ticks': 0})
+        self.assertEqual(report['os_suspended_ns'], 10_000_000_000)
+        new['ddr_lpm'][1] = 'DDR LPM Stat Name:0xd0 count:8 Duration (ticks):10'
+        self.assertNotIn('aggregate_exit_window', compare(old, new)['ddr_lpm_detail'])
+
     def test_counter_advance(self):
         entry = self.after['counters']['qcom_stats', 'cxsd']
         entry.update({'Count': 1, 'Accumulated Duration': 100})
