@@ -1,0 +1,18 @@
+Subject: [PATCH] spi: geni-qcom: use the DMA descriptor callback helper
+
+Normalize the existing TX callback setup before applying the shared Denali
+QSPI patch. The helper is already present in v7.4-rc4 and sets the same
+callback_result and callback_param, leaving the unused callback NULL.
+
+--- a/drivers/spi/spi-geni-qcom.c
++++ b/drivers/spi/spi-geni-qcom.c
+@@ -506,7 +506,6 @@
+ 		return -EIO;
+ 	}
+ 
+-	tx_desc->callback_result = spi_gsi_callback_result;
+-	tx_desc->callback_param = spi;
++	dmaengine_desc_set_callback(tx_desc, NULL, spi_gsi_callback_result, spi);
+ 
+ 	if (peripheral.cmd & SPI_RX)
+ 		dmaengine_submit(rx_desc);

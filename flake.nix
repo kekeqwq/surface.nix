@@ -17,9 +17,11 @@
       };
       kernel = pkgs.surfacePackages.surfaceNext;
       live = nixpkgs.lib.nixosSystem {
+        specialArgs.useMainline = false;
         modules = [ ./live/default.nix ];
       };
-      liveZfs = live.extendModules { modules = [ ./live/zfs-experiment.nix ]; };
+      liveMainline = live.extendModules { specialArgs.useMainline = true; };
+      liveZfs = liveMainline.extendModules { modules = [ ./live/zfs-experiment.nix ]; };
       fullioPackages = pkgs: rec {
         kernel = pkgs.surfacePackages.surfaceNext;
         fullio-reference-topology = pkgs.callPackage ./pkgs/fullio-topology.nix { };
@@ -52,6 +54,9 @@
       };
       packages = (removeAttrs (fullioPackages pkgs) [ "kernel" ]) // {
         default = kernel;
+        surface-next = kernel;
+        surface-mainline = pkgs.surfacePackages.surfaceMainline;
+        surface-mainline-live-kernel = liveMainline.config.boot.kernelPackages.kernel;
         surface-live-iso = live.config.system.build.surfaceLiveIso;
         surface-live-zfs-iso = liveZfs.config.system.build.surfaceLiveIso;
         surface-live-zfs-module = pkgs.lib.findFirst (p: p.pname == "zfs")
@@ -258,6 +263,7 @@
       nixosModules.fullio-reference-render = import ./modules/denali/fullio-reference-render.nix packages;
       nixosModules.fullio-reference-clock-audit = import ./modules/denali/fullio-reference-clock-audit.nix packages;
       nixosConfigurations.surface-live = live;
+      nixosConfigurations.surface-mainline-live = liveMainline;
       nixosConfigurations.surface-live-zfs = liveZfs;
       packages.${system} = packages // {
         # Neither the installed host nor the Live image selects these by default.

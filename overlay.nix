@@ -1,12 +1,22 @@
 final: prev: {
   surfacePackages = final.lib.makeScope final.newScope (self: {
-    surfaceNext = self.callPackage ./pkgs/surface-next.nix {
-      kernelPatches = self.callPackage ./pkgs/touch-patches.nix { } ++ [
+    denaliKernelPatches = self.callPackage ./pkgs/touch-patches.nix { } ++ [
         {
           name = "edp-stream-depth-after-training";
           patch = ./pkgs/patches/edp-stream-depth-after-training.patch;
         }
-      ];
+    ];
+    surfaceNext = self.callPackage ./pkgs/surface-next.nix {
+      kernelPatches = self.denaliKernelPatches;
+    };
+    surfaceMainline = self.callPackage ./pkgs/surface-next.nix {
+      mainline = true;
+      kernelPatches = [
+        {
+          name = "spi-geni-mainline-dma-callback";
+          patch = ./pkgs/patches/spi-geni-mainline-dma-callback.patch;
+        }
+      ] ++ self.denaliKernelPatches;
     };
     kernelPackages = final.linuxPackagesFor self.surfaceNext;
     wifiBoard = self.callPackage ./pkgs/wifi-board.nix { };

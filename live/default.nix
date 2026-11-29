@@ -9,6 +9,7 @@
   lib,
   pkgs,
   modulesPath,
+  useMainline ? false,
   ...
 }:
 let
@@ -21,11 +22,12 @@ let
       baseConfig
   );
   withHhkb = import ../modules/denali/with-hhkb.nix;
+  baseKernel = if useMainline then pkgs.surfacePackages.surfaceMainline else pkgs.surfacePackages.surfaceNext;
   liveKernel = withHhkb {
     enabled = config.surface.devices.denali.keyboard.hhkb.enable;
-    kernel = pkgs.surfacePackages.surfaceNext.override {
+    kernel = baseKernel.override {
       configfile = liveConfig;
-      localVersion = "-surface-live";
+      localVersion = if useMainline then "-surface-mainline-live" else "-surface-live";
     };
   };
   largeConsoleFont = pkgs.runCommand "denali-live-terminus-24x48.psf" {
