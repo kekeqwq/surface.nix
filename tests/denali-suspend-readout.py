@@ -81,6 +81,36 @@ Accumulated Duration: {}
         self.assertEqual(result['residency'], 'inconclusive')
         self.assertEqual(result['modes']['aosd']['status'], 'ambiguous_source')
 
+    def test_genpd_counts_not_physical_residency(self):
+        raw = '''--- /sys/kernel/debug/pm_genpd/gpu_cx_gdsc/idle_states ---
+State  Time(ms)       Usage      Rejected   Above      Below      S2idle
+S0 {} {} 0 0 0 0
+--- /sys/kernel/debug/pm_genpd/gpu_cx_gdsc/current_state ---
+on
+--- /sys/kernel/debug/pm_genpd/gpu_cx_gdsc/devices ---
+'''
+        b, a = snapshots(sample(0) + raw.format(100, 5) + sample(1) + raw.format(4000, 7))
+        result = api['compare_genpd'](b, a)
+        self.assertEqual(result['gpu_cx_gdsc']['state_counter_delta']['S0']['Usage'], 2)
+        self.assertEqual(result['gpu_cx_gdsc']['current_state'], [['on'], ['on']])
+        self.assertEqual(result['gpu_cx_gdsc']['devices'], [[], []])
+        self.assertEqual(result['gpu_gx_gdsc']['status'], 'missing')
+        self.assertEqual(compare(b, a)['residency'], 'no_counter_advance')
+
+    def test_genpd_catches_reset_truncation_and_different_state(self):
+        raw = '''--- /sys/kernel/debug/pm_genpd/power-domain-system/idle_states ---
+State Time(ms) Usage Rejected Above Below S2idle
+'''
+        b = snapshots(sample(0) + raw + 'S0 0 5 0 0 0 10\n')[0]
+        for row, expected in [('S0 0 4 0 0 0 10', 'counter_reset_or_wrap'),
+                              ('S0 0 5 0 0 0', 'unreadable'),
+                              ('S1 0 5 0 0 0 10', 'different_states'),
+                              ('S0 0 5 0 0 0 10', 'unchanged')]:
+            with self.subTest(row=row):
+                a = snapshots(sample(1) + raw + row + '\n')[0]
+                observed = api['compare_genpd'](b, a)['power-domain-system']
+                self.assertEqual(observed['status'], expected)
+
     def test_wrong_boot_or_cycle(self):
         for key, val in [('boot_id', 'new-boot'), (STATS+'success', '2'), (STATS+'fail', '1'), (OFFSET, '0')]:
             with self.subTest(key=key):

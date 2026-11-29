@@ -13,17 +13,24 @@ MODES = ('cxsd', 'aosd', 'ddr')
 SUBSYSTEMS = ('adsp', 'adsp_island')
 FIELD = re.compile(r'^(Count|Last Entered At|Last Exited At|Accumulated Duration):\s*(\d+)\s*$')
 HEADER = re.compile(r'^--- /sys/kernel/debug/(qcom_stats|rpmh_stats)/(\w+) ---$')
+GENPD_HEADER = re.compile(r'^--- /sys/kernel/debug/pm_genpd/([^/]+)/([^/]+) ---$')
+DOMAINS = ('power-domain-system', 'power-domain-cpu-cluster0', 'power-domain-cpu-cluster1',
+           'power-domain-cpu-cluster2', 'gpu_cx_gdsc', 'gpu_gx_gdsc', 'gcc_ufs_phy_gdsc',
+           'gcc_ufs_mem_phy_gdsc')
+STATE_COLUMNS = ('State', 'Time(ms)', 'Usage', 'Rejected', 'Above', 'Below', 'S2idle')
 
 
 def snapshots(text):
     captures = []
     capture = None
     source = None
+    domain_section = None
     for line in text.splitlines():
         if line.startswith('utc='):
-            capture = {'values': {'utc': line[4:]}, 'counters': {}}
+            capture = {'values': {'utc': line[4:]}, 'counters': {}, 'genpd': {}}
             captures.append(capture)
             source = None
+            domain_section = None
         if capture is None:
             continue
         if line.startswith('--- '):
@@ -33,6 +40,15 @@ def snapshots(text):
                 if source in capture['counters']:
                     raise ValueError(f'duplicate residency section: {source}')
                 capture['counters'][source] = {}
+            domain_section = None
+            if m := GENPD_HEADER.fullmatch(line):
+                domain_section = m.groups()
+                if domain_section in capture['genpd']:
+                    raise ValueError(f'duplicate genpd section: {domain_section}')
+                capture['genpd'][domain_section] = []
+        elif domain_section is not None and '=' not in line:
+            if line.strip():
+                capture['genpd'][domain_section].append(line)
         elif source is not None and (match := FIELD.fullmatch(line)):
             field, value = match.groups()
             counters = capture['counters'][source]
@@ -73,6 +89,47 @@ def probe_mode(before, after, mode):
             'before': b, 'after': a}
 
 
+def state_rows(lines):
+    if not lines or tuple(lines[0].split()) != STATE_COLUMNS:
+        return None
+    rows = {}
+    for line in lines[1:]:
+        label, *tokens = line.split()
+        if (not re.fullmatch(r'S[0-9]+', label) or label in rows or
+                len(tokens) != 6 or not all(re.fullmatch(r'[0-9]+', token) for token in tokens)):
+            return None
+        # Report counter deltas only; idle time uses a different clock and
+        # per-state Time(ms) formatting is not a hardware measurement.
+        rows[label] = dict(zip(STATE_COLUMNS[2:], map(int, tokens[1:])))
+    return rows or None
+
+
+def compare_genpd(before, after):
+    domains = {}
+    for domain in DOMAINS:
+        b, a = (s['genpd'] for s in (before, after))
+        key = (domain, 'idle_states')
+        old, new = state_rows(b.get(key)), state_rows(a.get(key))
+        if key not in b or key not in a:
+            result = {'status': 'missing'}
+        elif not old or not new:
+            result = {'status': 'unreadable'}
+        elif old.keys() != new.keys():
+            result = {'status': 'different_states'}
+        else:
+            delta = {state: {field: new[state][field] - value for field, value in row.items()}
+                     for state, row in old.items()}
+            values = [v for row in delta.values() for v in row.values()]
+            status = ('counter_reset_or_wrap' if any(v < 0 for v in values) else
+                      'advanced' if any(values) else 'unchanged')
+            result = {'status': status, 'state_counter_delta': delta}
+        for prop in ('current_state', 'devices'):
+            if (domain, prop) in b or (domain, prop) in a:
+                result[prop] = [sample.get((domain, prop)) for sample in (b, a)]
+        domains[domain] = result
+    return domains
+
+
 def compare(before, after):
     b, a = (s['values'] for s in (before, after))
     boot = b.get('boot_id')
@@ -109,12 +166,17 @@ def compare(before, after):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('files', type=Path, nargs='+', help='one log with two snapshots, or one file per snapshot (before, then after)')
+    parser.add_argument('--genpd', action='store_true', help='also report Linux genpd state counter deltas (not hardware residency)')
     args = parser.parse_args()
     try:
         captures = [snapshots(path.read_text()) for path in args.files]
         if [len(items) for items in captures] not in ([2], [1, 1]):
             raise ValueError('expected exactly two snapshots; use one log or two single-snapshot files')
-        print(json.dumps(compare(*(item for group in captures for item in group)), indent=2))
+        before, after = (item for group in captures for item in group)
+        report = compare(before, after)
+        if args.genpd:
+            report['linux_genpd_accounting'] = compare_genpd(before, after)
+        print(json.dumps(report, indent=2))
     except (ValueError, OSError) as exc:
         parser.exit(2, f'invalid suspend comparison: {exc}\n')
 
