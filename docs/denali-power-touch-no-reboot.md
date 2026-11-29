@@ -45,6 +45,8 @@ A later owner-attended unplug/replug on 2026-11-28 verified actual charge and di
 
 `flakes` commit `0955e85` formally activated via `nixos-rebuild switch --flake .#surface` (exit 0, unchanged boot ID, Niri/Ghostty/Emacs/Fcitx PIDs and kernel/initrd/modules). The running Waybar inotify descriptors watch `BAT1/uevent`, not `qcom-battmgr-bat/uevent`. The installed `screen-lock` exports `KEKE_SWAYLOCK_BATTERY=BAT1`; ordinary lock-screen rendering is a separate owner check.
 
+**Full-charge reference, 2026-11-29 21:36:47 UTC+08 (`7.4.0-rc4-Surface`).** `ADP1/online=1`. SAM `BAT1` and `qcom-battmgr-bat` both reported `capacity=100`, `energy_now=47690000`, `energy_full=47690000`, `energy_full_design=51480000` (µWh): **47.690 Wh** current and reported full, **51.480 Wh** design. Status differed (`BAT1=Discharging`, Qualcomm `Full`); keep the raw status separate from the agreed energy readings. Qualcomm exposed raw start/end threshold values `0/0`; that does not establish the firmware policy. The owner reported a previous low-battery episode. This is a read-only reference for a later plugged-in comparison, not evidence of a particular smart-charging trigger or controller.
+
 ## First attended `deep` attempt (2026-11-28)
 
 Read-only EFI preflight found only generations 9–16 (all short-release Next24, not cold-boot validated); the running accepted Gen 1 is marked selected/absent. The owner confirmed the validated r4 Live rescue USB was at hand and a power-cycle recovery was allowed. No boot entries, lid policy, sleep mode or drivers were changed.
