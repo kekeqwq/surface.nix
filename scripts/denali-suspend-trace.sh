@@ -9,7 +9,7 @@ instance=$root/instances/$name
 registered=()
 created=0
 
-usage() { echo "usage: sudo $0 {deep|s2idle} NEW_OUTPUT_DIRECTORY [--request|--request-after-auth] [--wsa-votes|--psci-system|--psci-result|--adsp-glink|--rpmh-votes|--gpu-stop]" >&2; exit 2; }
+usage() { echo "usage: sudo $0 {deep|s2idle} NEW_OUTPUT_DIRECTORY [--request|--request-after-auth|--arm-check] [--wsa-votes|--psci-system|--psci-result|--adsp-glink|--rpmh-votes|--gpu-stop|--xo-votes]" >&2; exit 2; }
 [[ $# -ge 2 && ( $1 == deep || $1 == s2idle ) ]] || usage
 mode=$1
 output=$2
@@ -21,11 +21,12 @@ psci_result=0
 adsp_glink=0
 rpmh_votes=0
 gpu_stop=0
+xo_votes=0
 for opt; do
     case $opt in
-        --request|--request-after-auth) [[ -z $request ]] || usage; request=$opt ;;
-        --wsa-votes|--psci-system|--psci-result|--adsp-glink|--rpmh-votes|--gpu-stop)
-            (( ! wsa_votes && ! psci_system && ! adsp_glink && ! rpmh_votes && ! gpu_stop )) || usage
+        --request|--request-after-auth|--arm-check) [[ -z $request ]] || usage; request=$opt ;;
+        --wsa-votes|--psci-system|--psci-result|--adsp-glink|--rpmh-votes|--gpu-stop|--xo-votes)
+            (( ! wsa_votes && ! psci_system && ! adsp_glink && ! rpmh_votes && ! gpu_stop && ! xo_votes )) || usage
             case $opt in
                 --wsa-votes) wsa_votes=1 ;;
                 --psci-system|--psci-result)
@@ -35,6 +36,7 @@ for opt; do
                 --adsp-glink) [[ $mode == s2idle ]] || usage; adsp_glink=1 ;;
                 --rpmh-votes) rpmh_votes=1 ;;
                 --gpu-stop) gpu_stop=1; [[ $mode != s2idle ]] || psci_system=1 ;;
+                --xo-votes) [[ $mode == deep ]] || usage; xo_votes=1 ;;
             esac ;;
         *) usage ;;
     esac
@@ -49,9 +51,9 @@ if [[ $mode == deep ]]; then
         echo 'No psci_system_suspend_enter symbol; cannot distinguish firmware return.' >&2; exit 2;
     }
 fi
-wsa_counts() {
+clock_counts() {
     local clk file path value
-    for clk in LPASS_HW_MACRO LPASS_HW_DCODEC; do
+    for clk; do
         for file in clk_prepare_count clk_enable_count; do
             path=/sys/kernel/debug/clk/$clk/$file
             if [[ -r $path ]] && value=$(<"$path") && [[ $value =~ ^[0-9]+$ ]]; then
@@ -130,7 +132,7 @@ if (( wsa_votes )); then
         printf 'core == 1 || core == 2\n' >"$instance/events/$name/$entry/filter"
         add_probe r "wsa_${op}_return_$name" "$sym"' result=$retval:s32'
     done
-    wsa_counts >"$output/wsa-before.txt"
+    clock_counts LPASS_HW_MACRO LPASS_HW_DCODEC >"$output/wsa-before.txt"
 fi
 if (( psci_system )); then
     psci_param=$(python3 - <<'PY'
@@ -200,6 +202,27 @@ if (( rpmh_votes )); then
     add_probe r "rpmh_flush_return_$name" 'rpmh_flush result=$retval:s32'
     printf 'action == "machine_suspend"\n' >"$instance/events/power/suspend_resume/filter"
 fi
+if (( xo_votes )); then
+    xo_addr=$(awk '$2 == "xo.lvl" {sub(/:$/, "", $1); print $1}' /sys/kernel/debug/cmd-db)
+    [[ $xo_addr =~ ^0x[0-9a-fA-F]+$ ]] || { echo 'Cannot uniquely find xo.lvl; not arming.' >&2; exit 2; }
+    for action in prepare_complete unprepare_complete; do
+        event=$instance/events/clk/clk_$action
+        printf 'name == "bi_tcxo" || name == "bi_tcxo_ao"\n' >"$event/filter"
+        printf '1\n' >"$event/enable"
+    done
+    # Record TCS programming for the single resource, including active-only.
+    # No trace row is not an effective vote readback.
+    event=$instance/events/rpmh/rpmh_send_msg
+    printf 'addr == %s\n' "$((xo_addr))" >"$event/filter"
+    printf '1\n' >"$event/enable"
+    clock_counts bi_tcxo bi_tcxo_ao >"$output/xo-before.txt"
+fi
+if [[ $request == --arm-check ]]; then
+    # All opt-in event registrations and filters have succeeded; do not
+    # enable the instance, snapshot the machine, or request suspend.
+    printf 'Trace setup accepted for %s; no suspend requested.\n' "$mode"
+    exit 0
+fi
 cat /proc/interrupts >"$output/interrupts-before.txt"
 bash "$snapshot" >"$output/before.txt"
 {
@@ -213,6 +236,7 @@ bash "$snapshot" >"$output/before.txt"
     printf 'adsp_glink_irq=%s\n' "${glink_irq:-disabled}"
     printf 'rpmh_votes=%s\n' "$rpmh_votes"
     printf 'gpu_stop=%s\n' "$gpu_stop"
+    printf 'xo_addr=%s\n' "${xo_addr:-disabled}"
 } >"$output/session.txt"
 printf '1\n' >"$instance/tracing_on"
 if [[ $request == --request-after-auth ]]; then
@@ -263,12 +287,15 @@ fi
 printf '0\n' >"$instance/tracing_on"
 cat "$instance/trace" >"$output/trace.txt"
 if (( wsa_votes )); then
-    wsa_counts >"$output/wsa-after.txt"
+    clock_counts LPASS_HW_MACRO LPASS_HW_DCODEC >"$output/wsa-after.txt"
+fi
+if (( xo_votes )); then
+    clock_counts bi_tcxo bi_tcxo_ao >"$output/xo-after.txt"
 fi
 if (( rpmh_votes )); then
     cat /sys/kernel/debug/interconnect/interconnect_summary >"$output/icc-after.txt"
 fi
-if (( wsa_votes || psci_system || adsp_glink || rpmh_votes || gpu_stop )); then
+if (( wsa_votes || psci_system || adsp_glink || rpmh_votes || gpu_stop || xo_votes )); then
     for stats in "$instance"/per_cpu/cpu*/stats; do
         [[ -r $stats ]] || continue
         printf '\n--- %s ---\n' "$stats"
