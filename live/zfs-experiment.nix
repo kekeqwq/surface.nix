@@ -26,10 +26,13 @@ let
       in
       assert builtins.length before == 2 && lib.hasInfix "umount" (builtins.elemAt after 1)
         && lib.hasInfix "mount" (builtins.elemAt after 2);
-      builtins.head before + "\n" + lib.concatStringsSep "\n" (lib.drop 3 after) + ''
-        substituteInPlace ./module/os/linux/zfs/zfs_ctldir.c \
-          --replace-fail '"/bin/sh", "-c"' '"${pkgs.runtimeShell}", "-c"'
-      '';
+      lib.replaceStrings
+        [ "./lib/libshare/os/linux/nfs.c" "./lib/libshare/smb.h" ]
+        [ "./lib/libzfs/os/linux/libzfs_share_nfs.c" "./lib/libzfs/libzfs_share.h" ]
+        (builtins.head before + "\n" + lib.concatStringsSep "\n" (lib.drop 3 after) + ''
+          substituteInPlace ./module/os/linux/zfs/zfs_ctldir.c \
+            --replace-fail '"/bin/sh", "-c"' '"${pkgs.runtimeShell}", "-c"'
+        '');
   });
 in
 {
