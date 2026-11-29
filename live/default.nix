@@ -9,7 +9,6 @@
   lib,
   pkgs,
   modulesPath,
-  useMainline ? false,
   ...
 }:
 let
@@ -22,10 +21,9 @@ let
       baseConfig
   );
   withHhkb = import ../modules/denali/with-hhkb.nix;
-  baseKernel = if useMainline then pkgs.surfacePackages.surfaceMainline else pkgs.surfacePackages.surfaceNext;
   liveKernel = withHhkb {
     enabled = config.surface.devices.denali.keyboard.hhkb.enable;
-    kernel = baseKernel.override {
+    kernel = pkgs.surfacePackages.surfaceNext.override {
       configfile = liveConfig;
       localVersion = "-surface-live";
     };

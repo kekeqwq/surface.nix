@@ -8,16 +8,11 @@ output image in the source tree or Nix store. No disk is written by `build.py`.
 
 ## Enrollment-only Live and isolated ZFS experiment (2026-11-29)
 
-The ordinary enrollment-only Live uses a separate kernel configuration and
-keeps the Next24 source and Denali patches. The mainline Live candidate
-uses the same media configuration and names its kernel `7.4.0-rc4-Surface`. The kernel.org tag
-recheck found mainline v7.4-rc4 (`a4d7daea…`) and next-20261127
-(`7922eb28…`, tag objects). Retain Next24 for the compatibility test: the PR
-reported testing mainline rc4, and changing the integration pin would add
-another variable without a demonstrated benefit for this test. The new Live
-requests full Denali OLED backlight and loads a 24×48 Terminus-derived TTY
-font after boot (16×32 stays in early fbcon). LVM utilities are available
-without adding LVM to the Live initrd.
+The existing enrollment-only Live is a recovery path, not a prerequisite
+for ZFS qualification. It uses the Next24 source and Denali patches,
+requests full OLED backlight, loads a 24×48 Terminus-derived TTY font after
+boot (16×32 in early fbcon), and includes LVM utilities. No new ZFS Live
+profile or private ISO is required.
 
 On the local root console, `kekedepoly --method luks --regkeys /dev/nvme0n1`
 adds a USB FIDO2 key to an **existing** LUKS2 header, without removing its
@@ -26,38 +21,25 @@ candidates. This command does not format, partition, mount, or install.
 For acceptance use only a disposable drive containing a test LUKS2 volume.
 The archived r4 and its old fresh-install script are unchanged.
 
-The ordinary `.#surface-live-iso` remains a Next24 fallback with no
-experimental ZFS. The private ZFS path now uses `surface-mainline`, pinned
-to the official v7.4-rc4 commit `b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f`
-with the source hash in `pkgs/surface-next.nix`. The mainline procfs API
-still has the callbacks required by the pinned OpenZFS PR. The Denali OLED
-DT exists, but its eDP HPD/panel bindings differ from Next24. The mainline
-Live patch stack applies without fuzz after normalizing the GENI TX DMA
-callback setup; that is not a hardware boot result.
-
-On native AArch64 Linux build in three gates:
+Build OpenZFS against the installed mainline kernel on native AArch64:
 
 ```sh
-nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-mainline-live-kernel
-nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-live-zfs-module
-nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-live-zfs-iso
+nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-mainline-zfs
 ```
 
-Pass the built `iso/nixos-surface-live-aarch64.iso` to `build.py --base-iso`
-with the official MSI (`--msi`) and a new private output path (`--out`). Do
-not publish the ISO or replace the r4 recovery medium. The experiment pins
+This uses the exact mainline daily derivation, pinned to official v7.4-rc4
+commit `b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f`, and
 [OpenZFS #19507](https://github.com/openzfs/zfs/pull/19507) at
 `0d51cb602628f56d28c2bf4518cfdd1b5799fa37` with the source hash in
-[`live/zfs-experiment.nix`](../live/zfs-experiment.nix). Its `META` still
-lists Linux 7.3 as maximum; the experimental configure flag is not a support
-claim. No ZFS service, automatic pool import, or automatic key loading is
-configured.
+[`pkgs/openzfs-mainline.nix`](../pkgs/openzfs-mainline.nix). Its `META` still
+lists Linux 7.3 as maximum. `nixosModules.denali-zfs-mainline` only provides
+the module and userspace for that exact kernel. No ZFS service, initrd or
+automatic pool import, or automatic key loading is configured.
 
-After booting the experimental Live (leave the boot stick connected),
-verify usable brightness/font, `modprobe zfs`, `zfs version`, and the loaded
-module's vermagic against `uname -r`. Identify a **second**, disposable USB
-by stable device ID and cross-check its parent against `/iso`, the internal
-NVMe, mounted devices and active holders. Explicitly confirm that exact
+On the installed mainline system verify `modprobe zfs`, `zfs version`, and
+module vermagic. Identify a **second**, disposable USB by stable device ID
+and cross-check its parent against the recovery stick, the internal NVMe,
+mounted devices and active holders. Explicitly confirm that exact
 local target before writing anything. Create one uniquely named test pool
 without a persistent import cache; restrict imports to the designated
 scratch device and that pool. Verify ordinary dataset write/read and

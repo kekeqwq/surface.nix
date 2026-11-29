@@ -17,10 +17,8 @@
       };
       kernel = pkgs.surfacePackages.surfaceNext;
       live = nixpkgs.lib.nixosSystem {
-        specialArgs.useMainline = false;
         modules = [ ./live/default.nix ];
       };
-      liveMainline = live.extendModules { specialArgs.useMainline = true; };
       fullioPackages = pkgs: rec {
         kernel = pkgs.surfacePackages.surfaceNext;
         fullio-reference-topology = pkgs.callPackage ./pkgs/fullio-topology.nix { };
@@ -55,7 +53,6 @@
         default = kernel;
         surface-next = kernel;
         surface-mainline = pkgs.surfacePackages.surfaceMainline;
-        surface-mainline-live-kernel = liveMainline.config.boot.kernelPackages.kernel;
         surface-live-iso = live.config.system.build.surfaceLiveIso;
       };
       dailyPkgs = import daily-kernel-nixpkgs {
@@ -322,7 +319,6 @@
       nixosModules.fullio-reference-render = import ./modules/denali/fullio-reference-render.nix packages;
       nixosModules.fullio-reference-clock-audit = import ./modules/denali/fullio-reference-clock-audit.nix packages;
       nixosConfigurations.surface-live = live;
-      nixosConfigurations.surface-mainline-live = liveMainline;
       # No filesystem service, initrd import, or auto-load of pools/keys.
       nixosModules.denali-zfs-mainline = { config, ... }: {
         assertions = [ {
