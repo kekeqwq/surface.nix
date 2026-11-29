@@ -64,6 +64,16 @@ packaging errors and is not fixed by forcing the probe result. PR #19507
 was still open at the same revision. No ZFS module, experiment ISO, or
 scratch-USB test was produced by that run.
 
+**Installed mainline result:** the signed SPL and ZFS modules built against
+and loaded on the running `7.4.0-rc4-Surface`. `zfs version` reported matching
+`2.4.99-1` kernel and userspace. The RAM-only pool check
+[`tests/denali-zfs-ram-smoke.sh`](../tests/denali-zfs-ram-smoke.sh) passed
+ordinary data readback after export/import, default encryption lock, bad
+password rejection, independent password unlock, encrypted data readback,
+and unmount/relock. The test passed without using the recovery or system
+disk. Physical scratch-USB qualification is still separate: enumeration
+showed only the already-known recovery stick; nothing was written to it.
+
 **Daily mainline migration:** retain the deployed Next24 kernel and recovery
 medium until the candidate passes. The existing daily kernel patch queue was
 checked in order on v7.4-rc4 (zero fuzz): the one remaining conflict was
