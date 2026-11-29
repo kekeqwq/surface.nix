@@ -28,6 +28,18 @@ let
       localVersion = "-surface-live";
     };
   };
+  largeConsoleFont = pkgs.runCommand "denali-live-terminus-24x48.psf" {
+    nativeBuildInputs = [ pkgs.python3 ];
+  } ''
+    set -- ${pkgs.terminus_font}/share/consolefonts/ter-v32n.psf*
+    test "$#" = 1 && test -f "$1"
+    python3 ${./scale-console-font.py} "$1" "$out"
+  '';
+  kekedepoly = pkgs.writeShellApplication {
+    name = "kekedepoly";
+    runtimeInputs = with pkgs; [ python3 util-linux cryptsetup libfido2 systemd ];
+    text = ''exec python3 ${./kekedepoly.py} "$@"'';
+  };
   isoInspector = pkgs.runCommand "surface-live-inspector" { } ''
     mkdir -p "$out"
     cp ${../scripts/inspect-live-iso.py} "$out/inspect-live-iso.py"
@@ -107,6 +119,13 @@ in
   nixpkgs.hostPlatform = "aarch64-linux";
   surface.devices.denali.enable = true;
   surface.devices.denali.keyboard.hhkb.enable = true;
+  surface.devices.denali.boot = {
+    earlyDisplay = true;
+    earlyBrightnessPercent = 100;
+  };
+  services.udev.extraRules = ''
+    ACTION=="add", SUBSYSTEM=="backlight", KERNEL=="dp_aux_backlight", KERNELS=="aea0000.displayport-controller", ATTR{max_brightness}=="4095", ATTR{brightness}="4095"
+  '';
   hardware.enableAllHardware = lib.mkForce false;
   networking.hostName = "surface-live";
   # A new, stateless Live environment; not the installed host's compatibility baseline.
@@ -119,8 +138,8 @@ in
   documentation.doc.enable = false;
   boot.loader.grub.memtest86.enable = lib.mkForce false;
 
-  # The installed host remains ext4. The installer itself must be able to
-  # create the secret-lab layout: LUKS2 plus compressed Btrfs.
+  # Keep the Live-only kernel/media profile isolated from the daily kernel.
+  # Expose LVM tooling after boot; do not enable LVM activation in the Live initrd.
   boot.kernelPackages = lib.mkForce (pkgs.linuxPackagesFor liveKernel);
   boot.swraid.enable = lib.mkForce false;
   boot.initrd.services.lvm.enable = lib.mkForce false;
@@ -158,9 +177,9 @@ in
     "console=tty0"
     "rd.systemd.show_status=yes"
     "systemd.show_status=yes"
+    "systemd.restore_state=0"
   ];
-  console.font = "ter-v32n";
-  console.packages = [ pkgs.terminus_font ];
+  console.font = "${largeConsoleFont}";
   services.getty.autologinUser = lib.mkForce "root";
 
   # Public installer access. Anyone who can reach this SSH port becomes root.
@@ -188,6 +207,8 @@ in
     dosfstools
     btrfs-progs
     cryptsetup
+    lvm2
+    kekedepoly
     libfido2
     python3
     iw

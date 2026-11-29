@@ -13,9 +13,9 @@
 ## TODO-#5：私有 Live CD、通用安装入口与 ZFS 验证
 
 - [ ] **私有介质更新。** 以实施时 `flakes/master` 和对应 `surface.nix/main` 的明确提交及锁文件为准，继承现有改进与官方 MSI 离线固件流程。Live 与目标系统分别固定输入；不覆盖已验收的恢复介质，不发布私有 ISO/UKI。Live TTY 优先走内屏驱动最大亮度；现有 Terminus 32 像素字体已较大，实测更大的可读方案，分别检查早期控制台和正式 TTY，不改日用字体。
-- [ ] **方法 1：LUKS2 → LVM → Btrfs。** 计划把 `kekedepoly --method 1 --finaldepoly /dev/nvme0n1` 放到 Live `bin`，保留机主指定的命令拼写。固定项目仓库、安装 profile 和可复现锁；磁盘只取用户指定的整盘参数。目标为 ESP + 外层 LUKS2 + LVM 日用 Btrfs LV，保留明确的 VG 空闲空间给未来私密 LV。现在不创建私密文件系统或收集其密码；将来另建 LV，其上内层 LUKS2 只设独立口令，不登记 Key、不自动解锁/挂载。目标主机配置放 `flakes/hosts/surface/`，不把新磁盘布局覆盖到现有实例；安装前记录锁定 nixpkgs 提交与新实例 `stateVersion` 选择。
-- [ ] **通用登记与破坏性操作门槛。** 使用 `systemd-cryptenroll --fido2-device=auto`，提示先只插一把支持 FIDO2 的 USB Key；零把、多把或 USB 身份无法唯一核实则停止，不使用旧脚本的设备型号、硬盘型号、容量或 Key 序列号假定。外层保留独立恢复口令，Key 采用触摸式登记。显示解析后的目标与擦除范围、拒绝 Live 本身和仍挂载或使用中的目标，实际擦盘前在本机 TTY 明确确认目标；不记录口令。默认原生 AArch64 `--max-jobs 1 --cores 4`（已验收安装配置），不跑满核。
-- [ ] **Live 的 LVM 与 ZFS 分开验收。** 加入并实测 LVM；方法 1 首启要证实 `LUKS → LVM → Btrfs` 及 FIDO/备用密码分流。ZFS 工具和**精确匹配 Live 内核的模块**都就绪才算可测；OpenZFS 2.4.4 仍只正式支持到 Linux 7.2，7.4 兼容 [PR #19507](https://github.com/openzfs/zfs/pull/19507) 尚未合并，不把有工具或一次成功编译当作支持。先检查上游与实际 Live ABI，不因此更换正常内核；如需不同内核或兼容补丁，仅做单独的私有实验镜像。在明确的空白测试介质验证模块加载、建池/导出/导入、明文 dataset 自动挂载及加密 dataset 在启动/导入后保持锁定、独立口令加载与重新卸载密钥；不导入或更改 Deck/Surface 的既有盘。镜像结构、实机 Live 测试和空白盘首启分开记，不重装当前 Surface 来做试验。
+- [ ] **方案 1 保留已稳定的 LUKS；安装与分盘暂不做。** 新 Live 只增加 LVM 工具，不自动激活 LVM，不要求为未知大小的私密区预留固定空间。先比较 ZFS 同池共享空间的可行性，不更改现有 Surface 或 Deck 存储。
+- [ ] **通用 LUKS2 FIDO 登记。** 在 Live `bin` 提供 `kekedepoly --method luks --regkeys /dev/nvme0n1`。允许指定现有 LUKS2 分区，或仅有一个现成 LUKS 候选的整盘；拒绝歧义与 Live 启动盘，不分区、不格式化、不挂载或安装。提示只插一把 USB FIDO2 Key，零把或多把均停止；使用既有恢复密码授权，再触摸任意适用的 Key，不写死身份、不删现有槽。实机登记只对另一块测试介质。构建默认 `--max-jobs 1 --cores 4`，不跑满核。
+- [ ] **Live 的 LVM 与 ZFS 分开验收。** 加入并实测 LVM；方法 1 首启要证实 `LUKS → LVM → Btrfs` 及 FIDO/备用密码分流。ZFS 工具和**精确匹配 Live 内核的模块**都就绪才算可测；OpenZFS 2.4.4 仍只正式支持到 Linux 7.2，7.4 兼容 [PR #19507](https://github.com/openzfs/zfs/pull/19507) 尚未合并，不把有工具或一次成功编译当作支持。先检查上游与实际 Live ABI，不因此更换正常内核；现先锁定 PR 的已知提交，原样尝试现有独立 Live 内核，在单独的私有实验输出验证，不降级内核。在明确的空白测试介质验证模块加载、建池/导出/导入、明文 dataset 自动挂载及加密 dataset 在启动/导入后保持锁定、独立口令加载与重新卸载密钥；不导入或更改 Deck/Surface 的既有盘。镜像结构、实机 Live 测试和空白盘首启分开记，不重装当前 Surface 来做试验。
 
 ## Denali 电池与挂起（#2）：日用可用，疑点留档
 

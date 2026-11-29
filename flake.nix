@@ -19,6 +19,7 @@
       live = nixpkgs.lib.nixosSystem {
         modules = [ ./live/default.nix ];
       };
+      liveZfs = live.extendModules { modules = [ ./live/zfs-experiment.nix ]; };
       fullioPackages = pkgs: rec {
         kernel = pkgs.surfacePackages.surfaceNext;
         fullio-reference-topology = pkgs.callPackage ./pkgs/fullio-topology.nix { };
@@ -52,6 +53,9 @@
       packages = (removeAttrs (fullioPackages pkgs) [ "kernel" ]) // {
         default = kernel;
         surface-live-iso = live.config.system.build.surfaceLiveIso;
+        surface-live-zfs-iso = liveZfs.config.system.build.surfaceLiveIso;
+        surface-live-zfs-module = pkgs.lib.findFirst (p: p.pname == "zfs")
+          (throw "Live ZFS experiment is missing its kernel module") liveZfs.config.boot.extraModulePackages;
       };
       dailyPkgs = import daily-kernel-nixpkgs {
         inherit system;
@@ -254,6 +258,7 @@
       nixosModules.fullio-reference-render = import ./modules/denali/fullio-reference-render.nix packages;
       nixosModules.fullio-reference-clock-audit = import ./modules/denali/fullio-reference-clock-audit.nix packages;
       nixosConfigurations.surface-live = live;
+      nixosConfigurations.surface-live-zfs = liveZfs;
       packages.${system} = packages // {
         # Neither the installed host nor the Live image selects these by default.
         denali-touch-candidate = touchModule;
@@ -392,7 +397,7 @@
         denali-fsgen-order-payload =
           let
             dtb = "qcom/x1e80100-microsoft-denali-oled.dtb";
-            ordered = evaluateDaily true true true false false false;
+            ordered = evaluateDaily true true true false false;
           in
           pkgs.runCommand "denali-fsgen-order-payload" { } ''
             cmp ${dailyKernel}/dtbs/${dtb} ${fsgenOrderKernel}/dtbs/${dtb}
@@ -415,6 +420,8 @@
                 empty = live.config.services.openssh.settings.PermitEmptyPasswords;
                 cmdline = live.config.boot.kernelParams;
                 hhkb = live.config.surface.devices.denali.keyboard.hhkb.enable;
+                brightness = live.config.surface.devices.denali.boot.earlyBrightnessPercent;
+                ttyFont = live.config.console.font;
                 kernelPatches = map (patch: patch.name) live.config.boot.kernelPackages.kernel.kernelPatches;
                 media = live.config.fileSystems."/iso".device;
                 squashfsOptions = live.config.fileSystems."/nix/.ro-store".options;
@@ -438,7 +445,9 @@
               grep -Fq '"surface_hid_core.denali_hhkb=1"' "$out"
               grep -Fq '"media":"/dev/disk/by-label/SURFACE_LIVE"' "$out"
               grep -Fq '"squashfsOptions":["x-initrd.mount","loop"]' "$out"
-              for tool in git util-linux gptfdisk dosfstools btrfs-progs cryptsetup libfido2 python3 iw usbutils; do
+              grep -Fq '"brightness":100' "$out"
+              grep -Fq 'denali-live-terminus-24x48.psf' "$out"
+              for tool in git util-linux gptfdisk dosfstools btrfs-progs cryptsetup lvm2 kekedepoly libfido2 python3 iw usbutils; do
                 grep -q "\"$tool\"" "$out"
               done
             '';
