@@ -49,7 +49,8 @@ def main():
     parser.add_argument('--method', required=True, choices=['luks'])
     parser.add_argument('--regkeys', required=True, metavar='DEVICE')
     args = parser.parse_args()
-    if os.geteuid() != 0 or not all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)):
+    if (os.geteuid() != 0 or not all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr))
+            or not re.fullmatch(r'/dev/tty[0-9]+', os.ttyname(sys.stdin.fileno()))):
         parser.error('run as root on the local Live console')
     try:
         medium, fstype = run('findmnt', '-nro', 'SOURCE,FSTYPE', '--mountpoint', '/iso').strip().split()
@@ -74,12 +75,14 @@ def main():
             raise ValueError('refusing to enroll on the Live boot disk')
         subprocess.run(['cryptsetup', 'isLuks', '--type', 'luks2', volume], check=True)
         print(f'Existing LUKS2 volume: {volume}. No formatting or installation.', flush=True)
+        if input('To add a keyslot, type the displayed volume path: ') != volume:
+            raise ValueError('target not confirmed')
         print('Leave only one intended USB FIDO2 key connected. Enter the existing recovery passphrase when prompted, then touch the key.', flush=True)
         unique_usb_token(run('fido2-token', '-L'), is_usb_hidraw)
         subprocess.run(['systemd-cryptenroll', '--fido2-device=auto', '--fido2-with-client-pin=no',
                         '--fido2-with-user-presence=yes', '--fido2-with-user-verification=no', volume], check=True)
         print('FIDO2 key enrolled; existing slots and partitions were not removed.')
-    except (ValueError, OSError, KeyError, subprocess.CalledProcessError) as exc:
+    except (ValueError, OSError, KeyError, EOFError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f'Enrollment stopped: {exc}\n')
 
 

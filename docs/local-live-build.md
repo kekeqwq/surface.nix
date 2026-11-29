@@ -6,6 +6,61 @@ machine; the final remaster can also run on a Mac using `--base-iso`. Provide
 one official MSI explicitly. Do not place the MSI, extracted firmware, or
 output image in the source tree or Nix store. No disk is written by `build.py`.
 
+## Enrollment-only Live and isolated ZFS experiment (2026-11-29)
+
+The new Live image uses a separate kernel configuration and release suffix,
+while retaining the Next24 source and Denali patches. The kernel.org tag
+recheck found mainline v7.4-rc4 (`a4d7daea…`) and next-20261127
+(`7922eb28…`, tag objects). Retain Next24 for the compatibility test: the PR
+reported testing mainline rc4, and changing the integration pin would add
+another variable without a demonstrated benefit for this test. The new Live
+requests full Denali OLED backlight and loads a 24×48 Terminus-derived TTY
+font after boot (16×32 stays in early fbcon). LVM utilities are available
+without adding LVM to the Live initrd.
+
+On the local root console, `kekedepoly --method luks --regkeys /dev/nvme0n1`
+adds a USB FIDO2 key to an **existing** LUKS2 header, without removing its
+recovery slot. Pass a partition explicitly if the disk has multiple LUKS
+candidates. This command does not format, partition, mount, or install.
+For acceptance use only a disposable drive containing a test LUKS2 volume.
+The archived r4 and its old fresh-install script are unchanged.
+
+The ordinary `.#surface-live-iso` has no experimental ZFS. On native AArch64
+Linux the private experiment can be built in two gates:
+
+```sh
+nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-live-zfs-module
+nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-live-zfs-iso
+```
+
+Pass the built `iso/nixos-surface-live-aarch64.iso` to `build.py --base-iso`
+with the official MSI (`--msi`) and a new private output path (`--out`). Do
+not publish the ISO or replace the r4 recovery medium. The experiment pins
+[OpenZFS #19507](https://github.com/openzfs/zfs/pull/19507) at
+`0d51cb602628f56d28c2bf4518cfdd1b5799fa37` with the source hash in
+[`live/zfs-experiment.nix`](../live/zfs-experiment.nix). Its `META` still
+lists Linux 7.3 as maximum; the experimental configure flag is not a support
+claim. No ZFS service, automatic pool import, or automatic key loading is
+configured.
+
+After booting the experimental Live (leave the boot stick connected),
+verify usable brightness/font, `modprobe zfs`, `zfs version`, and the loaded
+module's vermagic against `uname -r`. Identify a **second**, disposable USB
+by stable device ID and cross-check its parent against `/iso`, the internal
+NVMe, mounted devices and active holders. Explicitly confirm that exact
+local target before writing anything. Create one uniquely named test pool
+without a persistent import cache; restrict imports to the designated
+scratch device and that pool. Verify ordinary dataset write/read and
+export/import first. Only after that passes, test a password-only encrypted
+dataset in the same pool: export/reimport without loading keys, confirm the
+ordinary dataset works and the private dataset stays locked, reject an
+incorrect password, unlock manually with the correct password, verify the
+data, then unmount, unload the key and confirm access is denied again.
+The plain USB test does not qualify outer LUKS or a bootable ZFS root. Do not
+import the Deck pools or write the installed Surface disk. If compile, load
+or basic pool tests fail, record the first failure and keep the ordinary
+Live/LUKS path, rather than downgrading the Surface kernel.
+
 ## Baseline selection (2026-11-25)
 
 Both official kernel.org tag queries succeeded. The latest reported mainline
