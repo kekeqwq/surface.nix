@@ -6,6 +6,36 @@ machine; the final remaster can also run on a Mac using `--base-iso`. Provide
 one official MSI explicitly. Do not place the MSI, extracted firmware, or
 output image in the source tree or Nix store. No disk is written by `build.py`.
 
+## ZFS-capable installation and rescue Live (2026-11-29)
+
+Use the explicit `.#surface-live-zfs-recovery-iso` output when the job needs
+ZFS. It keeps the normal `kekedepoly` flow and includes `tmux`, but changes
+only the media kernel to `7.4.0-rc4-Surface-Live`, with the ISO9660 and
+SquashFS modules. The installed kernel and enrollment-only output are
+unchanged. The mainline pin is still `b6a9fa34…`: the official tag recheck
+returned `v7.3`, `v7.4-rc4` and `next-20261127` (`7922eb28…`). Retain the
+RC that compiled the OpenZFS PR; the tested Next24 integration snapshot
+failed the SPL `proc_ops` probe. OpenZFS is not auto-imported and does not
+ask for dataset keys in Live.
+
+```sh
+nix build --no-link --max-jobs 1 --cores 4 .#checks.aarch64-linux.surface-live-zfs-recovery
+base=$(nix build --no-link --print-out-paths --max-jobs 1 --cores 4 .#surface-live-zfs-recovery-iso)
+nix develop .#surface-live -c python3 build.py \
+  --base-iso "$base/iso/nixos-surface-live-aarch64.iso" \
+  --msi /private/path/to/official.msi --out /private/path/to/surface-live-zfs.iso
+```
+
+The native build at `7c70be7` verified the SPL/ZFS signature sidecars and
+module dependency, and the private remaster preserved the checked UKI and
+Live squashfs. The official MSI was the same `26.094.41119.0` input below.
+The verified output was 1,777,205,248 bytes, SHA-256
+`5b8cd91c44ada828e0205281ac3a27f5b7ca9cf889d3f20272eee743e7160b62`.
+Before formatting any target, boot this USB and run `modprobe zfs` and
+`zfs version` on the hardware. Use `tmux new-session -s surface-install` for
+long builds, with Bash `pipefail` if copying output to a log. Keep key
+registration and passphrase entry on the local console and out of logs.
+
 ## Enrollment-only Live and isolated ZFS experiment (2026-11-29)
 
 The existing enrollment-only Live is a recovery path, not a prerequisite
