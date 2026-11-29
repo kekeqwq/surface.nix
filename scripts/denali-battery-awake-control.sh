@@ -12,7 +12,8 @@ runtime=/run/user/$SUDO_UID
 base=/sys/class/power_supply
 status=/sys/power/suspend_stats
 as_user() {
-    runuser -u "$SUDO_USER" -- env XDG_RUNTIME_DIR="$runtime" "$@"
+    runuser -u "$SUDO_USER" -- env XDG_RUNTIME_DIR="$runtime" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" "$@"
 }
 manager_env=$(as_user systemctl --user show-environment)
 socket=$(printf '%s\n' "$manager_env" | awk -F= '$1 == "NIRI_SOCKET" {print substr($0, 13)}')
@@ -37,17 +38,32 @@ check_external() {
         if [[ $(<"$file") == connected ]]; then return 1; fi
     done
 }
-check_playback() {
+playback_streams() {
     as_user pw-dump | python3 -c '
 import json, sys
 nodes = [n.get("info", {}) for n in json.load(sys.stdin) if n.get("type") == "PipeWire:Interface:Node"]
-streams = [p.get("node.name") for n in nodes for p in [n.get("props", {})]
+streams = [p.get("node.name") or "(unnamed)" for n in nodes for p in [n.get("props", {})]
            if n.get("state") == "running" and (p.get("media.class") or "").startswith("Stream/")]
-if streams != ["fullio-graph-holder"]:
-    sys.exit(f"Restart the control with playback stopped: running streams {streams!r}")'
+for name in sorted(streams):
+    print(name)'
+}
+check_playback() { [[ $(playback_streams) == fullio-graph-holder ]]; }
+quiet_browser() {
+    if check_playback; then return 0; fi
+    [[ $(playback_streams) == $'Google Chrome\nfullio-graph-holder' ]] || return 1
+    local player attempt
+    player=$(as_user playerctl -l)
+    [[ $player =~ ^chromium\.instance[0-9]+$ ]] || return 1
+    [[ $(as_user playerctl --player "$player" status) == Playing ]] || return 1
+    as_user playerctl --player "$player" pause || return 1
+    echo 'Paused the existing Chromium player for the control; it will remain paused.'
+    for attempt in {1..10}; do
+        if check_playback; then return 0; fi
+        sleep 1
+    done
+    return 1
 }
 read_clock() { python3 -c 'import time; print(time.monotonic_ns(), time.clock_gettime_ns(time.CLOCK_BOOTTIME))'; }
-check_playback
 charge_ok 40 && check_external || { echo 'Battery/external-display preflight failed.' >&2; exit 2; }
 [[ ! -e $out ]]
 echo 'Unplug the USB key after authentication. The display turns off; leave the Surface untouched for 30 minutes. No further input needed.'
@@ -56,6 +72,7 @@ while ! usb_empty; do
     if (( SECONDS >= deadline )); then echo 'USB device still present; no measurement.' >&2; exit 2; fi
     sleep 1
 done
+quiet_browser || { echo 'Unexpected or still-running client audio; no measurement.' >&2; exit 2; }
 screens=(/sys/class/drm/card*-eDP-*/dpms)
 [[ ${#screens[@]} == 1 && $(<"${screens[0]}") == On ]]
 success=$(<"$status/success")
