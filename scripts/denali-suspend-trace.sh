@@ -9,7 +9,7 @@ instance=$root/instances/$name
 registered=()
 created=0
 
-usage() { echo "usage: sudo $0 {deep|s2idle} NEW_OUTPUT_DIRECTORY [--request|--request-after-auth] [--wsa-votes|--psci-system|--adsp-glink|--rpmh-votes|--gpu-stop]" >&2; exit 2; }
+usage() { echo "usage: sudo $0 {deep|s2idle} NEW_OUTPUT_DIRECTORY [--request|--request-after-auth] [--wsa-votes|--psci-system|--psci-result|--adsp-glink|--rpmh-votes|--gpu-stop]" >&2; exit 2; }
 [[ $# -ge 2 && ( $1 == deep || $1 == s2idle ) ]] || usage
 mode=$1
 output=$2
@@ -17,17 +17,21 @@ shift 2
 request=
 wsa_votes=0
 psci_system=0
+psci_result=0
 adsp_glink=0
 rpmh_votes=0
 gpu_stop=0
 for opt; do
     case $opt in
         --request|--request-after-auth) [[ -z $request ]] || usage; request=$opt ;;
-        --wsa-votes|--psci-system|--adsp-glink|--rpmh-votes|--gpu-stop)
+        --wsa-votes|--psci-system|--psci-result|--adsp-glink|--rpmh-votes|--gpu-stop)
             (( ! wsa_votes && ! psci_system && ! adsp_glink && ! rpmh_votes && ! gpu_stop )) || usage
             case $opt in
                 --wsa-votes) wsa_votes=1 ;;
-                --psci-system) [[ $mode == s2idle ]] || usage; psci_system=1 ;;
+                --psci-system|--psci-result)
+                    [[ $mode == s2idle ]] || usage
+                    psci_system=1
+                    if [[ $opt == --psci-result ]]; then psci_result=1; fi ;;
                 --adsp-glink) [[ $mode == s2idle ]] || usage; adsp_glink=1 ;;
                 --rpmh-votes) rpmh_votes=1 ;;
                 --gpu-stop) gpu_stop=1; [[ $mode != s2idle ]] || psci_system=1 ;;
@@ -141,6 +145,15 @@ if len(handle) != 4 or refs != handle or len(param) != 4 or not any(param):
 print(int.from_bytes(param, 'big'))
 PY
     )
+    if (( psci_result )); then
+        # Capture the C wrapper status with its original argument. The filter
+        # includes awake SS3 too; correlate with the s2idle enter/exit on CPU.
+        probe=psci_cpu_result_$name
+        printf '%s\n' "r128:$name/$probe psci_cpu_suspend_enter state=\$arg1:u32 result=\$retval:s32" >>"$root/kprobe_events"
+        registered+=("$probe")
+        printf 'state == %s\n' "$psci_param" >"$instance/events/$name/$probe/filter"
+        printf '1\n' >"$instance/events/$name/$probe/enable"
+    fi
     for phase in enter exit; do
         event=$instance/events/power/psci_domain_idle_$phase
         printf 's2idle == 1 && state == %s\n' "$psci_param" >"$event/filter"
@@ -196,6 +209,7 @@ bash "$snapshot" >"$output/before.txt"
     printf 'trace_group=%s\n' "$name"
     printf 'wsa_votes=%s\n' "$wsa_votes"
     printf 'psci_system_param=%s\n' "${psci_param:-disabled}"
+    printf 'psci_result=%s\n' "$psci_result"
     printf 'adsp_glink_irq=%s\n' "${glink_irq:-disabled}"
     printf 'rpmh_votes=%s\n' "$rpmh_votes"
     printf 'gpu_stop=%s\n' "$gpu_stop"
@@ -260,7 +274,7 @@ if (( wsa_votes || psci_system || adsp_glink || rpmh_votes || gpu_stop )); then
         printf '\n--- %s ---\n' "$stats"
         cat "$stats"
     done >"$output/trace-buffer-stats.txt"
-    if (( wsa_votes || rpmh_votes || gpu_stop )) && [[ -r $root/kprobe_profile ]]; then
+    if (( wsa_votes || rpmh_votes || gpu_stop || psci_result )) && [[ -r $root/kprobe_profile ]]; then
         awk -v suffix="_$name" '$1 ~ (suffix "$")' "$root/kprobe_profile" >"$output/kprobe-profile.txt"
     fi
 fi
