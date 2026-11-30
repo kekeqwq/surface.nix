@@ -80,6 +80,20 @@ let
       EOF
     '';
   });
+  # PipeWire's RT module gives up on RTKit when the daemon is not on the
+  # system bus yet and never retries, leaving data-loop.0 on normal
+  # scheduling; deadline misses then drive the FullIO graph close/reopen
+  # path behind playback. Gate the daemon on the RTKit name instead.
+  waitRtkit = pkgs.writeShellScript "denali-wait-for-rtkit" ''
+    for _ in $(seq 1 100); do
+      if ${pkgs.systemd}/bin/busctl --system status org.freedesktop.RealtimeKit1 >/dev/null 2>&1; then
+        exit 0
+      fi
+      ${pkgs.coreutils}/bin/sleep 0.1
+    done
+    echo "RealtimeKit1 not on the system bus; starting without realtime scheduling" >&2
+    exit 0
+  '';
   audioTools = pkgs.runCommand "fullio-audio-session-tools" { } ''
     install -Dm755 ${../../scripts/fullio-graph-holder.sh} "$out/bin/fullio-graph-holder"
     install -Dm755 ${../../scripts/fullio-endpoint-keeper.sh} "$out/bin/fullio-endpoint-keeper"
@@ -148,6 +162,7 @@ in
         ];
       in
       {
+        pipewire.serviceConfig.ExecStartPre = [ "${waitRtkit}" ];
         fullio-graph-holder = {
           description = "Hold the FullIO render graph alive with a silent stream";
           wantedBy = [ "default.target" ];

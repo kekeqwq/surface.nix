@@ -193,6 +193,57 @@ crack, and cannot explain the clock-audit replay's XRUN-free level sag.
 With RT verified, the 180 s 0 dB replay still failed by 10.75 dB, without
 an XRUN. Both symptoms remain open.
 
+### Mainline live-stream glitch observation (2026-11-30)
+
+On `7.4.0-rc4-Surface`, the owner reported correct loudness but recurrent
+crackle and occasional roughly one-second silence during Chrome live
+streaming. No change was made to gain, PA protection, or PipeWire settings.
+From 19:12:37 through 19:42:35 local, 1,800 one-second samples showed the
+speaker `pw-top` ERR counter `450→466` (13 positive increments), silent
+FullIO holder `3101→3183`, and Chrome `0→29`. The ALSA playback
+`trigger_time` changed seven times even though each sampled state was
+`RUNNING`. For example, the speaker and holder errors rose at 19:35:10
+without a new Chrome ERR or a changed trigger in that sample. At 19:39:21
+ALSA had only 64 frames queued, the holder counter rose, and the speaker
+and Chrome counters rose in the next sample. These are local graph/PCM
+observations; they do not attribute a specific audible event or rule out
+an interaction with the stream. PipeWire `data-loop.0` was `TS` despite
+active RTKit. Next contrast: local playback alone with the same protected
+endpoint and aligned kernel/keeper logs, before changing scheduling or
+buffers. Raw samples on Surface: `/tmp/denali-live-audio.X0JmrAWf/samples.log`.
+
+The privileged kernel journal aligned all seven trigger changes with
+`GRAPH_CLOSE` and ring/page release after CLOSE and UNMAP ACKs, followed
+by FullIO prepare in the same wall-clock second (the 19:39:21 speaker
+ERR increment was seen in the next sample). This establishes real
+playback graph replacement, but not what initiated it or the audible gap
+length. With only the silent holder active, at 19:58:08 speaker ERR rose
+`472→474` and holder ERR `3222→3252` without a trigger change. Thus not
+all local graph errors coincide with a graph rebuild, even without a
+live stream. Kernel extract: `/tmp/denali-audio-journal.ctoxmrLY/kernel.log`;
+offline comparison: `/tmp/denali-local-audio.xQ6Z6Vcy/`.
+
+The five-minute local-only low-level WAV ran 20:00:03–20:05:03 and
+exited 0. Speaker ERR rose `474→476`, the local player `0→1`, and the
+holder `3252→3254`; the ALSA playback trigger stayed unchanged throughout.
+This reproduces local errors without network playback, not the reported
+one-second gap. Compare verified `TS` and `RR` audio data-loop scheduling
+on the same local input before considering persistent policy or buffers.
+
+**RT scheduling contrast.** The booted session had `data-loop.0` on `TS`
+nice 19 for 19 h even though RTKit was active: a restart put it on `RR`
+priority 20. Same input under both states: TS holder-only (120 s) had
+speaker `472→474` and holder `3222→3252` (+30); under RR the same phase
+had **0** increments on both. TS 300 s tone: speaker `+2`, holder `+2`,
+player `+1`; RR 300 s tone (20:15): speaker `+0`, holder `+10`, player
+`+4`; RR 180 s tone (20:31): speaker `+0`, holder `+8`, player `+8`.
+No local run, TS or RR, changed the ALSA `trigger_time`, so the ~1 s
+gap still needs its own attribution; the endpoint-level errors that
+accompanied it in live sessions never appeared under RR locally.
+PipeWire `module-rt` acquires RTKit once and never retries, so the
+first-login race is now gated in `fullio-reference-render.nix` by
+waiting for `org.freedesktop.RealtimeKit1` before starting `pipewire`.
+
 ## Silent initialization and PA cache replay
 
 Mac input became nonzero with the lid open. One shutdown/reopen run
