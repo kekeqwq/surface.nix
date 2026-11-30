@@ -329,6 +329,24 @@ Awake WLAN radio A/B (`/tmp/denali-xo-wlan-retry.terminal`), matched OLED-on sta
 
 Hibernation and changing the lid-close lock policy are excluded.
 
+## Overnight battery `deep` on mainline and ZFS (2026-11-30)
+
+On the installed `7.4.0-rc4-Surface` with `surfacepool/root`, one ordinary
+logind suspend showed the FullIO holder stop and PCM close, then kernel
+`PM: suspend entry (deep)` at 01:22:34 local. A short power-key press at
+08:07:37 preceded the resume at 08:07:38; wake IRQ was 216. The boot ID
+was unchanged and suspend counters went from success/fail `1/0` to `2/0`.
+BOOTTIME minus MONOTONIC advanced **24,300.862 s (6 h 45 min)**. AC was
+offline in both immediate snapshots; BAT1 went **100% → 65%** and
+**47.520 → 30.990 Wh**: **16.530 Wh** used, **2.448 W** average over the
+whole sampled interval (including awake edges). The later AC-connected
+reading was not used. This confirms overnight OS `deep` and wake, not
+firmware low-power residency, a matched comparison to Next24, or acoustic
+recovery. Treat this as a working overnight suspend/resume baseline, not
+as a power-efficiency target: 35 percentage points of battery drain still
+leaves room for improvement. Root-only raw evidence:
+`/tmp/denali-overnight-deep.7XfOSZgt`.
+
 ## What requires a local operator later
 
 1. Compare the next ordinary lock's label with SAM `BAT1`. Test actual energy change over a longer stable battery interval separately; do not infer charge policy from a short unplug/replug.
