@@ -187,7 +187,7 @@
         ];
       };
       mkTouchModule =
-        kernelPackages:
+        kernelPackages: extraPatches:
         kernelPackages.callPackage ./pkgs/denali-module-candidate.nix {
           repo = "SP11X1e-touchscreen";
           rev = "1cb0ce2b3cc95821433410081b6cbba634eddc41";
@@ -197,9 +197,12 @@
           patches = [
             ./pkgs/patches/denali-mshw0485-regulator.patch
             ./pkgs/patches/denali-mshw0485-transport.patch
-          ];
+          ] ++ extraPatches;
         };
-      touchModule = mkTouchModule mainlineDailyPackages;
+      touchModule = mkTouchModule mainlineDailyPackages [ ];
+      touchA1Diagnostic = mkTouchModule mainlineDailyPackages [
+        ./pkgs/patches/denali-mshw0485-a1-diagnostic.patch
+      ];
       touchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
         dtbs = dailyBoot.hardware.deviceTree.package;
       };
@@ -299,6 +302,7 @@
       packages.${system} = packages // {
         # Neither the installed host nor the Live image selects these by default.
         denali-touch-candidate = touchModule;
+        denali-touch-a1-diagnostic = touchA1Diagnostic;
         denali-touch-dtb-candidate = touchDtbs;
         denali-qce-disabled-dtb-candidate = stockQceDtbs;
         denali-native-touch-qce-disabled-dtb-candidate = nativeQceDtbs;

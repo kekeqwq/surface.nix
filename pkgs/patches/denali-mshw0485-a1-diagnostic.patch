@@ -1,0 +1,49 @@
+--- a/mshw0485_touch.c
++++ b/mshw0485_touch.c
+@@ -2625,13 +2625,18 @@
+ 	ret = g6ts_dma_hidspi_output(ts, OUTPUT_REPORT, 0x09, feedback,
+ 				     sizeof(feedback));
+ 	if (ret) {
++		dev_warn(&ts->spi->dev, "feedback A1: SPI send failed: %d\n", ret);
+ 		ts->fatal_transport_error = true;
+ 		return ret;
+ 	}
+ 	ret = g6ts_recovery_read_expected(ts, DATA, 0xa0, 1);
+-	if (ret || ts->last_content_len != 1 ||
+-	    ts->body[HIDSPI_INPUT_BODY_HEADER_SIZE] != 0x01)
+-		return ret ? ret : -EPROTO;
++	if (ret)
++		return ret;
++	if (ts->last_content_len != 1 ||
++	    ts->body[HIDSPI_INPUT_BODY_HEADER_SIZE] != 0x01) {
++		dev_warn(&ts->spi->dev, "feedback A1: invalid A0 acknowledgement\n");
++		return -EPROTO;
++	}
+ 
+ 	ts->initialization_stage = G6TS_INIT_FEEDBACK_A5;
+ 	g6ts_build_clean_feedback_a5(ts, feedback);
+@@ -2693,12 +2698,22 @@
+ 	     response_index < G6TS_FEATURE_RESPONSE_LIMIT;
+ 	     response_index++) {
+ 		ret = g6ts_wait_pending(ts, 1000);
+-		if (ret)
++		if (ret) {
++			if (ts->initialization_stage == G6TS_INIT_FEEDBACK_A1)
++				dev_warn(&ts->spi->dev,
++					 "feedback A1: wait for reply IRQ/pending failed: %d (response %u)\n",
++					 ret, response_index);
+ 			return ret;
++		}
+ 
+ 		ret = g6ts_dma_read_response(ts);
+-		if (ret)
++		if (ret) {
++			if (ts->initialization_stage == G6TS_INIT_FEEDBACK_A1)
++				dev_warn(&ts->spi->dev,
++					 "feedback A1: read reply failed: %d (response %u)\n",
++					 ret, response_index);
+ 			return ret;
++		}
+ 		if (ts->last_class == response_class &&
+ 		    ts->last_content_id == content_id &&
+ 		    ts->last_content_len >= min_content_len)
