@@ -207,7 +207,7 @@
         dtbs = dailyBoot.hardware.deviceTree.package;
       };
       nativeTouch = import ./modules/denali/native-touch.nix {
-        inherit touchModule touchDtbs;
+        inherit touchModule touchA1Diagnostic touchDtbs;
         kernel = mainlineDailyKernel;
       };
       mkQceDtbs = pkgs.callPackage ./pkgs/denali-qce-disabled-dtb-candidate.nix;
