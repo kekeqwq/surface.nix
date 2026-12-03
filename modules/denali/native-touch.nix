@@ -23,6 +23,10 @@ in
       the experimental Denali OLED kernel finger-touch driver (no iptsd; no pen support)
     '';
     a1Diagnostic = lib.mkEnableOption "failure-only touch Display-On A1 diagnostics on the mainline kernel";
+    retainAcrossSuspend = lib.mkEnableOption ''
+      the experimental native-touch HID-SPI SLEEP/ON path instead of powering off
+      the controller for every system suspend
+    '';
   };
 
   config = lib.mkIf cfg.touchscreen.native.enable {
@@ -53,6 +57,12 @@ in
       if cfg.touchscreen.native.a1Diagnostic && touchA1Diagnostic != null then touchA1Diagnostic
       else variant.touchModule
     );
+    # Keep the default cold path unchanged. In this test the driver requests
+    # SLEEP only for a live controller and falls back to its existing cold
+    # initialization if the SLEEP or ON transaction fails.
+    boot.extraModprobeConfig = lib.mkIf cfg.touchscreen.native.retainAcrossSuspend ''
+      options mshw0485_touch pm_sleep_mode=sleep
+    '';
     # Module selection happens via the new DT's OF modalias after reboot;
     # don't request a modules-load restart or bind/unbind the active controller.
     services.iptsd.enable = lib.mkForce false;

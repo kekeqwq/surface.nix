@@ -412,6 +412,18 @@
           let
             stock = evaluateDaily false false false false;
             native = evaluateDaily true false false false;
+            retained =
+              (dailySystem.extendModules {
+                modules = [
+                  nativeTouch
+                  {
+                    surface.devices.denali.touchscreen.native = {
+                      enable = true;
+                      retainAcrossSuspend = true;
+                    };
+                  }
+                ];
+              }).config;
             stockQce = evaluateDaily false true false false;
             nativeQce = evaluateDaily true true false false;
             iceDisabled = evaluateDaily true true true false;
@@ -427,6 +439,10 @@
           assert moduleInstalled native;
           assert native.boot.kernelPackages.kernel.drvPath == stock.boot.kernelPackages.kernel.drvPath;
           assert !(builtins.elem "mshw0485_touch" native.boot.kernelModules);
+          assert !pkgs.lib.hasInfix "pm_sleep_mode=sleep" native.boot.extraModprobeConfig;
+          assert pkgs.lib.hasInfix "options mshw0485_touch pm_sleep_mode=sleep" retained.boot.extraModprobeConfig;
+          assert retained.boot.extraModulePackages == native.boot.extraModulePackages;
+          assert retained.hardware.deviceTree.package.drvPath == native.hardware.deviceTree.package.drvPath;
           assert stockQce.hardware.deviceTree.package.drvPath == stockQceDtbs.drvPath;
           assert nativeQce.hardware.deviceTree.package.drvPath == nativeQceDtbs.drvPath;
           assert stockQce.services.iptsd.enable && !moduleInstalled stockQce;
