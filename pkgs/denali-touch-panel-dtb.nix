@@ -15,5 +15,7 @@ runCommand "denali-native-touch-oled-panel-link" { nativeBuildInputs = [ dtc ]; 
   test "$(fdtget -t x "$out/$name" "$touch" panel)" = "$h"
   cp "$out/$name" check.dtb
   fdtput -d check.dtb "$touch" panel
-  diff <(dtc -q -s -I dtb -O dts "$src") <(dtc -q -s -I dtb -O dts check.dtb)
+  dtc -q -s -I dtb -O dts "$src" > base.dts
+  dtc -q -s -I dtb -O dts check.dtb > check.dts
+  diff base.dts check.dts
 ''
