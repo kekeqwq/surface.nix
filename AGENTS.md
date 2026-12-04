@@ -10,7 +10,7 @@
 - Surface 已有稳定的日用基线。此后日常部署和回归统一在 Surface 的 `~/Repos/flakes` 运行 `sudo nixos-rebuild switch --flake .#surface`，使用原生 AArch64。启用或关闭实验也用 Nix 表达式和锁定输入；不要另造临时消费 flake、测试目录、命令行 input override、手工 UKI 或一次性启动项。正常的私有固件 UKI 仍由普通部署流程生成。内核、设备树等启动期变更在普通重启后验收。
 - Surface 重启后 DHCP 可能更换 IP。先检查上次地址，必要时自行扫描 `192.168.2.0/24`；这只是发现范围，不限制 SSH 来源网段。使用已固定的 SSH 主机密钥验证 Surface 身份，以非交互方式连接 `keke@<IP>`，无需密码或客户端密钥。不要求用户查 IP，不关闭严格主机密钥校验，不改变路由器配置。
 
-- 通过 SSH 执行部署时，若远端 sudo 等待用户输入密码，并且用户要求用浮动窗格（float pane）接入，在用户**当前本机的 tmux client** 上用 `tmux display-popup`，弹窗内用 `ssh -t` 连接并 attach 已有的远端 tmux 会话。不要在远端 tmux client 上开弹窗，也不要另起一遍部署。保持 SSH 严格主机密钥校验；密码由用户直接在弹窗输入，不经聊天、命令参数或 `tmux send-keys`。
+- 通过 SSH 部署需要用户确认 sudo 时，在用户**当前 Rex 会话**用 `rex window new` 开认证标签页，以 `ssh -t` 严格校验已固定的主机密钥。若 `rex` 不在 PATH，优先用 `$REX_BIN_DIR/rex`。不要启动 macOS Terminal 或 tmux 弹窗；已有部署正在运行时先确认状态，不重复启动。用户直接在标签页输入密码或在目标机器上触摸 Key；密码不经聊天、命令参数或 `rex send`。
 
 ## 可复现性与本地安装介质
 
