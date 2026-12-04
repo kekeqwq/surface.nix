@@ -1,0 +1,187 @@
+--- a/mshw0485_touch.c
++++ b/mshw0485_touch.c
+@@ -21,6 +21,8 @@
+ #include <linux/pm.h>
+ #include <linux/property.h>
+ #include <linux/regulator/consumer.h>
++#include <drm/drm_panel.h>
++#include "denali-panel-retry.h"
+ #include <linux/slab.h>
+ #include <linux/spi/spi.h>
+ #include <linux/unaligned.h>
+@@ -318,6 +320,11 @@
+ 	u8 nsr_bin_count;
+ 	enum g6ts_initialization_stage initialization_stage;
+ 	u8 recovery_fail_streak;
++	struct drm_panel_follower follower;
++	spinlock_t panel_lock;
++	struct denali_panel_retry panel;
++	bool resume_before_heat;
++	bool a1_no_first_reply;
+ 	int last_host_fault;
+ 	bool nsr_valid;
+ 	bool awaiting_ready_heat;
+@@ -2187,6 +2194,7 @@
+ 	current_slots = g6ts_create_unmatched_tracks(ts, count, contact_slots,
+ 						     current_slots);
+ 	g6ts_collect_linux_contacts(ts, current_slots);
++	ts->resume_before_heat = false;
+ 	ts->heat_frames++;
+ 	started_ns = ktime_get_ns() - started_ns;
+ 	ts->processing_ns_total += started_ns;
+@@ -2699,6 +2707,9 @@
+ 	     response_index++) {
+ 		ret = g6ts_wait_pending(ts, 1000);
+ 		if (ret) {
++			if (ts->initialization_stage == G6TS_INIT_FEEDBACK_A1 &&
++			    ret == -ETIMEDOUT && response_index == 0)
++				ts->a1_no_first_reply = true;
+ 			if (ts->initialization_stage == G6TS_INIT_FEEDBACK_A1)
+ 				dev_warn(&ts->spi->dev,
+ 					 "feedback A1: wait for reply IRQ/pending failed: %d (response %u)\n",
+@@ -2809,21 +2820,65 @@
+ 	return ret;
+ }
+ 
++/* DRM holds its follower mutex here. Never wait for SPI or take io_lock. */
++static int g6ts_panel_enabled(struct drm_panel_follower *follower)
++{
++	struct g6ts *ts = container_of(follower, struct g6ts, follower);
++
++	spin_lock(&ts->panel_lock);
++	if (denali_panel_event(&ts->panel, true))
++		schedule_delayed_work(&ts->recovery_work,
++				      msecs_to_jiffies(G6TS_RECOVERY_RETRY_MS));
++	spin_unlock(&ts->panel_lock);
++	return 0;
++}
++
++static int g6ts_panel_disabling(struct drm_panel_follower *follower)
++{
++	struct g6ts *ts = container_of(follower, struct g6ts, follower);
++
++	spin_lock(&ts->panel_lock);
++	denali_panel_event(&ts->panel, false);
++	spin_unlock(&ts->panel_lock);
++	return 0;
++}
++
++static const struct drm_panel_follower_funcs g6ts_panel_ops = {
++	.panel_enabled = g6ts_panel_enabled,
++	.panel_disabling = g6ts_panel_disabling,
++};
++
++static void g6ts_panel_pause(struct g6ts *ts, bool paused)
++{
++	spin_lock(&ts->panel_lock);
++	denali_panel_pause(&ts->panel, paused);
++	spin_unlock(&ts->panel_lock);
++}
++
+ static void g6ts_recovery_work(struct work_struct *work)
+ {
+ 	struct g6ts *ts = container_of(to_delayed_work(work), struct g6ts,
+ 				      recovery_work);
+-	bool retry = false;
++	bool retry = false, gated, dispatch, parked = false;
+ 	int ret;
+ 
+ 	mutex_lock(&ts->io_lock);
+-	if (ts->stopping) {
++	spin_lock(&ts->panel_lock);
++	gated = ts->panel.pending;
++	dispatch = denali_panel_begin(&ts->panel);
++	spin_unlock(&ts->panel_lock);
++	if (ts->stopping || !dispatch) {
+ 		mutex_unlock(&ts->io_lock);
+ 		return;
+ 	}
+ 
+ 	ts->mode_enabled = false;
+ 	g6ts_release_contacts(ts);
++	if (gated)
++		dev_info(&ts->spi->dev,
++			 "dispatching post-resume A1 retry with OLED enabled (attempt %u/%u)\n",
++			 ts->recovery_fail_streak + 1, G6TS_RECOVERY_LIMIT);
++	ts->a1_no_first_reply = false;
+ 	ret = g6ts_full_reinitialize_locked(ts);
+ 	if (!ret) {
+ 		ts->recovery_fail_streak = 0;
+@@ -2836,17 +2891,23 @@
+ 		ts->recovery_fail_streak++;
+ 		retry = !ts->fatal_transport_error &&
+ 			ts->recovery_fail_streak < G6TS_RECOVERY_LIMIT;
++		if (retry) {
++			spin_lock(&ts->panel_lock);
++			retry = denali_panel_retry_now(&ts->panel,
++					ts->resume_before_heat && ts->a1_no_first_reply);
++			parked = ts->panel.pending && !retry;
++			if (retry)
++				schedule_delayed_work(&ts->recovery_work,
++					msecs_to_jiffies(G6TS_RECOVERY_RETRY_MS));
++			spin_unlock(&ts->panel_lock);
++		}
+ 		dev_warn(&ts->spi->dev,
+ 			 "touch controller initialization failed stage=%s ret=%d failures=%llu%s\n",
+ 			 g6ts_initialization_stage_name(ts->initialization_stage),
+ 			 ret, ts->recovery_failures,
+-			 retry ? "; retrying" : "");
++			 parked ? "; waiting for OLED enable" : retry ? "; retrying" : "");
+ 	}
+ 	mutex_unlock(&ts->io_lock);
+-
+-	if (retry && !READ_ONCE(ts->stopping))
+-		schedule_delayed_work(&ts->recovery_work,
+-				      msecs_to_jiffies(G6TS_RECOVERY_RETRY_MS));
+ }
+ 
+ static int g6ts_probe(struct spi_device *spi)
+@@ -2910,8 +2971,15 @@
+ 		return dev_err_probe(&spi->dev, -EINVAL,
+ 				     "power and reset GPIOs must be paired\n");
+ 
++	spin_lock_init(&ts->panel_lock);
+ 	mutex_init(&ts->io_lock);
+ 	INIT_DELAYED_WORK(&ts->recovery_work, g6ts_recovery_work);
++	if (!drm_is_panel_follower(&spi->dev))
++		return dev_err_probe(&spi->dev, -ENODEV, "missing OLED panel reference\n");
++	ts->follower.funcs = &g6ts_panel_ops;
++	ret = devm_drm_panel_add_follower(&spi->dev, &ts->follower);
++	if (ret)
++		return dev_err_probe(&spi->dev, ret, "registering OLED follower\n");
+ 	spi_set_drvdata(spi, ts);
+ 	ret = devm_device_add_group(&spi->dev, &g6ts_attribute_group);
+ 	if (ret)
+@@ -2977,6 +3045,7 @@
+ 	bool was_active = READ_ONCE(ts->mode_enabled);
+ 
+ 	WRITE_ONCE(ts->stopping, true);
++	g6ts_panel_pause(ts, true);
+ 	WRITE_ONCE(ts->mode_enabled, false);
+ 	disable_irq(ts->interrupt_irq);
+ 	cancel_delayed_work_sync(&ts->recovery_work);
+@@ -2996,6 +3065,7 @@
+ 	int ret = 0;
+ 
+ 	g6ts_parse_pm_mode(g6ts_pm_sleep_mode, &mode);
++	g6ts_panel_pause(ts, true);
+ 	WRITE_ONCE(ts->mode_enabled, false);
+ 	disable_irq(ts->interrupt_irq);
+ 	cancel_delayed_work_sync(&ts->recovery_work);
+@@ -3031,6 +3101,7 @@
+ 	mutex_unlock(&ts->io_lock);
+ 
+ 	if (ret) {
++		g6ts_panel_pause(ts, false);
+ 		enable_irq(ts->interrupt_irq);
+ 		schedule_delayed_work(&ts->recovery_work,
+ 				      msecs_to_jiffies(G6TS_RECOVERY_DELAY_MS));
+@@ -3051,6 +3122,8 @@
+ 	mutex_lock(&ts->io_lock);
+ 	ts->fatal_transport_error = false;
+ 	ts->recovery_fail_streak = 0;
++	ts->resume_before_heat = true;
++	g6ts_panel_pause(ts, false);
+ 
+ 	if (ts->suspended_in_sleep) {
+ 		ts->suspended_in_sleep = false;

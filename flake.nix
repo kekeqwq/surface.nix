@@ -203,11 +203,20 @@
       touchA1Diagnostic = mkTouchModule mainlineDailyPackages [
         ./pkgs/patches/denali-mshw0485-a1-diagnostic.patch
       ];
+      touchPanelRetry = (mkTouchModule mainlineDailyPackages [
+        ./pkgs/patches/denali-mshw0485-a1-diagnostic.patch
+        ./pkgs/patches/denali-mshw0485-panel-retry.patch
+      ]).overrideAttrs (old: {
+        postPatch = (old.postPatch or "") + ''
+          cp ${./pkgs/denali-panel-retry.h} denali-panel-retry.h
+        '';
+      });
+      mkPanelDtbs = dtbs: pkgs.callPackage ./pkgs/denali-touch-panel-dtb.nix { inherit dtbs; };
       touchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
         dtbs = dailyBoot.hardware.deviceTree.package;
       };
       nativeTouch = import ./modules/denali/native-touch.nix {
-        inherit touchModule touchA1Diagnostic touchDtbs;
+        inherit touchModule touchA1Diagnostic touchPanelRetry touchDtbs mkPanelDtbs;
         kernel = mainlineDailyKernel;
       };
       mkQceDtbs = pkgs.callPackage ./pkgs/denali-qce-disabled-dtb-candidate.nix;
@@ -223,6 +232,7 @@
         dtbs = nativeQceIceDtbs;
       };
       qceExperiment = import ./modules/denali/qce-experiment.nix {
+        inherit mkPanelDtbs;
         inherit
           stockQceDtbs
           nativeQceDtbs
@@ -303,6 +313,7 @@
         # Neither the installed host nor the Live image selects these by default.
         denali-touch-candidate = touchModule;
         denali-touch-a1-diagnostic = touchA1Diagnostic;
+        denali-touch-panel-retry = touchPanelRetry;
         denali-touch-dtb-candidate = touchDtbs;
         denali-qce-disabled-dtb-candidate = stockQceDtbs;
         denali-native-touch-qce-disabled-dtb-candidate = nativeQceDtbs;
@@ -408,6 +419,12 @@
             grep -Fx 'of:N*T*Cqcom,adreno-gmu' aliases
             touch "$out"
           '';
+        denali-panel-retry = pkgs.runCommandCC "denali-panel-retry-state" { } ''
+          $CC -std=c11 -Wall -Wextra -Werror -include stdbool.h \
+            -include ${./pkgs/denali-panel-retry.h} -o check ${./tests/denali-panel-retry.c}
+          ./check
+          touch "$out"
+        '';
         denali-native-touch-config =
           let
             stock = evaluateDaily false false false false;

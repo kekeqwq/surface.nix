@@ -1,6 +1,7 @@
 {
   kernel,
   stockQceDtbs,
+  mkPanelDtbs,
   nativeQceDtbs,
   nativeQceIceDtbs,
   nativeQceIceThermalDtbs,
@@ -54,14 +55,13 @@ in
     ];
     # Each derivative validates its device-tree changes against its own parent.
     hardware.deviceTree.package = lib.mkOverride 40 (
-      if cfg.power.cpuThermalGuard then
-        dtbs.nativeQceIceThermalDtbs
-      else if cfg.power.disableUnusedUfsIce then
-        dtbs.nativeQceIceDtbs
-      else if cfg.touchscreen.native.enable then
-        dtbs.nativeQceDtbs
-      else
-        dtbs.stockQceDtbs
+      let
+        base = if cfg.power.cpuThermalGuard then dtbs.nativeQceIceThermalDtbs
+          else if cfg.power.disableUnusedUfsIce then dtbs.nativeQceIceDtbs
+          else if cfg.touchscreen.native.enable then dtbs.nativeQceDtbs
+          else dtbs.stockQceDtbs;
+      in
+      if cfg.touchscreen.native.enable && cfg.touchscreen.native.panelRecovery then mkPanelDtbs base else base
     );
   };
 }
