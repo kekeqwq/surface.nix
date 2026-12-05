@@ -1,7 +1,12 @@
 # Denali: bounded touch recovery on internal OLED enable
 
-**Status (2026-12-04):** built, not activated or accepted. Scope: non-5G
-Denali OLED, hardware pin `dd678af`, host `flakes` `b6083eb`, kernel
+**Status (2026-12-05):** deployed with host `flakes` `a1b7a0c`. The owner
+confirmed working finger touch after the first overnight Gen 15 cycle, but
+reported an early wake and a red flash. At 03:18:17 local time the observer
+recorded a return after 15,351.646 s suspended with the lid closed, on AC
+and with DP-2 connected. This is not an uninterrupted 18-hour sleep pass.
+
+Original staged build: non-5G Denali OLED, hardware pin `dd678af`, host `flakes` `b6083eb`, kernel
 `7.4.0-rc4-Surface`. This addresses lost touch after a resume, **not** the
 source of the unwanted resume. No new suspend, reboot or device rebind was
 used to develop or qualify the build.
@@ -54,6 +59,46 @@ OLED DTB SHA-256 `60cfe536c353c3cf465f8c23368f8d5d390709521ffa61460b7fafc03bb576
 Kernel, EFI kernel image, stub, `etc`, `sw` and `systemd` resolve to the
 same store paths as the active Gen 13. Staging does not install a private
 UKI, select a generation or change the module loaded in the Gen 11 boot.
+
+## Gen 15 overnight evidence (Asia/Shanghai, December 4–5)
+
+The kernel entered `deep` at 23:02:22, returned at 03:18:17; logind did
+not report lid-open until 08:10:20. Only one sleep succeeded; none failed.
+The trace retained 192/192 entries with no reported overruns/drops. Its
+boot clock accounts for suspended time in `syscore_resume`; the repeated
+clock value at `machine_suspend` is not a zero-duration sleep. On CPU 0:
+
+| Boot seconds | Event |
+| --- | --- |
+| 29843.646589 | `syscore_resume` end |
+| 29843.646701 | GLINK battery notification `129` (`0x81`, `NOTIF_BAT_INFO`) |
+| 29843.646728 | `qcom-battmgr-bat` activation |
+| 29843.647333 | secondary CPU bring-up starts |
+| 29843.663829 | first recorded post-return battery status **reply** |
+| 29844.946475 | SAM `BAT1` activation |
+
+There was no `pm_system_irq_wakeup` event and `pm_wakeup_irq` had no data.
+In the pinned driver `0x81` invalidates cached battery info and signals
+`power_supply_changed()`; it is not `0x83` (charging-state change). This
+identifies the first observed notification, not the firmware wake cause.
+`ssam_wakeup` IRQ 168 increased by one between snapshots, which also span
+awake time on both sides. The count does not timestamp the IRQ. The next
+useful discriminator is a latched platform wake reason or the pending
+controller interrupt at platform return, not suppressing either battery
+provider. The owner saw a red flash; no corresponding DP/DPU error in the
+collected filtered log establishes a cause or ties it to the wake.
+
+At 03:18:18 the first post-reset A1 timed out with response 0 and logged
+`waiting for OLED enable`. The closed-lid snapshot had `mode_enabled=0` and
+1,074 HEAT frames / 507 contacts. At 08:10:21 the worker dispatched attempt
+2/3 with OLED enabled; initialization succeeded at 08:10:22 and the first
+valid HEAT was logged at 08:10:35. The owner confirmed finger input; the
+subsequent read had `mode_enabled=1`, 1,432 frames / 780 contacts. This
+qualifies the gated path for this failure case, independently of red flash
+and early wake. No retry limit or wake setting was changed after readback.
+Raw evidence stays on Surface: `gen15-oled.w0PhCY08/wake-read.D4lyhgJd/`
+under `~/.local/state/denali-sleep/`; original ring snapshot in
+`/var/log/denali-long-wake.2EfPNzWF/`.
 
 ## Deployment and acceptance boundary
 
