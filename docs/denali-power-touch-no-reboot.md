@@ -347,6 +347,207 @@ as a power-efficiency target: 35 percentage points of battery drain still
 leaves room for improvement. Root-only raw evidence:
 `/tmp/denali-overnight-deep.7XfOSZgt`.
 
+## Long AC `deep` wake failure (2026-12-01)
+
+Previous boot `89ffeb0d…`, installed `7.4.0-rc4-Surface`, Gen 6
+(`024gs51i…`). Owner reported AC connected throughout, delayed response to
+power key, a frozen red screen, then a forced power-off. Persistent journal
+shows two completed Linux sleep transitions (local UTC+8):
+
+| Suspend request handed to kernel | System sleep returned | Result |
+| --- | --- | --- |
+| Nov 30 23:22:45 | Dec 1 04:43:26 | Returned after ~5 h 21 min; a lid-close event was logged near the return. |
+| Dec 1 04:43:53 | Dec 1 14:29:56 | Returned after ~9 h 46 min, but device resume was degraded. |
+
+At the second return, Surface SAM `D0-entry` and `display-on` notifications,
+AC/battery resume and KIP/posture queries returned `-110`. Native touch
+initialization timed out, and MSM DP link training and DPU vblank/frame-done
+failed. Linux still emitted `PM: suspend exit` and thawed user sessions;
+this was not an uninterrupted sleep until the owner used the power key.
+No panic was retained in pstore, and the red screen alone does not identify
+a panic or the failing display output.
+
+logind immediately requested suspend again, then repeatedly retried after
+failure (169 kernel userspace freezer failures in this boot). Hung-task
+traces show the `ssam_cpltq` battery worker waiting for an SSAM request and
+Waybar, swaylock and later journald blocked in the `surface_battery`
+property path. Later `ssam_serial_hub_pm_prepare` itself returned `-110`.
+Journald's blocked stack was a power-supply sysfs read, not a ZFS write.
+There were no matching NVMe timeout/reset or ZFS I/O errors in the retained
+journal, and the pool reported healthy after reboot. Suspect the hardware
+resume path first; the initiating fault, wake source of the second cycle,
+and any common cause between SAM and display failures are not proven.
+Raw evidence: `/tmp/denali-wake-logs.1uAqEgeC` on Surface. Do not count this
+as long AC wake acceptance or attribute it to the separate Gen 6 boot stall.
+
+Contain the automatic AC/docked lid path without taking manual `deep`
+away (`flakes` `ebb9f3a`); undocked battery lid suspend remains enabled.
+Gen 9 switched successfully and `surface-boundaries` built on AArch64.
+The running logind retained the old policy after switch; after an explicit
+service reload, login1 D-Bus reported docked and AC lid actions `ignore`
+and the power-key action `suspend`. The kernel image was unchanged. This
+does not repair the underlying resume timeouts. On 2026-12-01 checked
+kernel.org mainline `v7.4-rc5` (`fe6ff8d5…`), stable `v7.3.7` and
+`next-20261130` (`253f8666…`). RC5 has no demonstrated SSAM/GENI UART or
+MSM DP/DPU fix for this wake; Next still has identical SSAM core/packet,
+battery, GENI UART and DP link-training source in the compared files.
+Next's Denali eDP HPD pinctrl change is a display-only lead; the OLED
+panel-enable GPIO moved into the OLED DTS, and the DP display code change
+was component binding, not link recovery. There is no proof the failing
+DP link was the internal panel; both eDP-1 and DP-2 were connected at the
+later inspection. Keep RC4 pinned for a supervised single AC `deep` test
+with no external display, then repeat with the original topology. Check
+SAM, OLED, touch, input and both audio directions after each wake before
+repeating at duration.
+
+## AC, external DP, lid closed: early wake and red flash (2026-12-02)
+
+Gen 9 policy active (AC/docked lid actions ignored, power key still deep).
+On AC with DP-2 connected, power key requested suspend at 22:53:12 on
+Dec 1; kernel entered `deep` at 22:53:18 and exited at 04:00:25 on Dec 2.
+BOOTTIME–MONOTONIC advanced 18,424.388 s; success `2→3`, failure `0→0`.
+logind reported `Lid closed` just as its journal resumed and before systemd
+reported completion. This may be queued or re-reported lid state, not proof
+that the lid caused the wake. `/sys/power/pm_wakeup_irq` had no data. GENI
+UART transmit drain and PCIe L2 entry warnings occur on the suspend side of
+the console-off sequence (journal wall times are buffered). Touch init
+`feedback-a1` timed out three times after resume, and Wi-Fi authenticated
+again from 04:00:42. No SAM D0/display-on timeout or DRM link-training,
+DPU timeout, or panic was logged in the wake extract. The heartbeat continued
+while closed until the owner returned; no resuspend loop occurred.
+
+The owner saw a brief red frame just before the lock screen on opening the
+lid at 18:34:06, ~14 h 34 min after actual resume. No new PM transition or
+DRM error was logged at opening. The owner then confirmed touchscreen input
+was still absent. The bound `mshw0485-touch` driver's `behavior_stats` still
+showed `initialization_stage=feedback-a1`, `mode_enabled=0`, and three
+recovery failures; opening the lid did not clear the failed touch resume.
+This is not the previous persistent resume
+freeze; its source (panel/display enable versus compositor/scanout) remains
+unidentified. Raw private trace and journal extracts on Surface:
+`~/.local/state/denali-sleep/overnight.Tqoq8w8C/`.
+
+Reviewed the exact production-v1 `1cb0ce2b…` source plus the regulator
+and transport patches. Default `pm_sleep_mode=off` acknowledges OFF and
+schedules cold recovery immediately on resume. Each failed attempt had
+already passed the reset response, descriptors, and Feature `0x06`; the
+retained response was the 119-byte `0x06` reply. The next stage sends the
+Display-On A1 output report and requires DATA `0xa0={0x01}` before A5 and
+HEAT enable. Existing logging does not separately identify a send timeout
+versus a missing next response; retain that distinction for the next trace.
+Check whether panel availability changes this cold-init stage before
+altering delay/retry policy or selecting the warm-sleep path. Do not
+bypass the acknowledgement or force the mode on.
+
+## Gen 10 reproduces closed-lid touch loss (2026-12-03)
+
+The A1 diagnostic module (`srcversion=4C9EDEDC…`) passed cold boot and
+one 207.758 s short `deep` cycle. With AC, DP-2 and the lid closed, the
+long cycle ended early at 03:36:59 after 19,631.520 s; success `1→2`,
+failure unchanged. Lid remained closed until 18:36; the owner reported no
+red flash but no working touch. All three cold attempts logged
+`feedback A1: wait for reply IRQ/pending failed: -110 (response 0)`.
+The SPI send returned success, but the host saw no ready signal for the
+first reply; this does not demonstrate that firmware processed A1.
+Initialization stayed disabled. MSM DP link training and DPU vblank
+errors began before `PM: suspend exit`, then vblank timeouts recurred.
+No evidence establishes a common cause between display and touch.
+
+With the trace clock set to `boot`, the first recorded wakeup source was
+`qcom-battmgr-bat` at 27830.082506, 54 µs after `syscore_resume` ended and
+before secondary CPUs or device resume. SAM `BAT1` activated later during
+`dpm_resume`. The battery GLINK path is a concrete lead, but Linux was
+already resuming and `pm_wakeup_irq` had no data; this is not proof of
+which firmware event triggered the wake. Preserve raw trace, journal and
+observer results on Surface under `~/.local/state/denali-sleep/gen10.7EAwAtEc/`.
+
+## Gen 11 warm-touch candidate fails long AC sleep without external DP (2026-12-04)
+
+With AC online, both external DP connectors disconnected and the lid
+closed, `deep` ended early at 03:55:13 after 16,913.306 s (4 h 42 min).
+No wake IRQ was reported; logind again logged `Lid closed` during the
+return, not proof of the wake cause. The lid was opened at 08:07:23.
+External DP is not required for either early wake or touch loss.
+
+The SLEEP/ON counters advanced with no cold **PM fallback**, but the
+journal shows a controller reset notification just before `PM: suspend
+exit`, followed by three cold reinitializations failing to see A1 reply
+IRQ/pending, leaving mode disabled. The earlier 149 s short test also
+received a reset notification and reinitialized successfully. Thus the
+warm-ON counter alone does not establish retained state or elimination
+of the cold attach path. Next isolate display/cover state at recovery
+and verify a new HEAT frame rather than treating ON acknowledgement as
+readiness. Evidence: `~/.local/state/denali-sleep/gen11-warm.nzcjjPSc/`.
+
+## Cross-night comparison and daytime discriminators (2026-12-04, no new suspend)
+
+Asia/Shanghai, first unrequested return of each AC night (not times of
+lid opening or of the first SSH connection):
+
+| Morning | Evening entry | First return | Approx. sleep |
+| --- | --- | --- | --- |
+| Dec 1 | 23:22 | 04:43 | 5 h 21 min |
+| Dec 2 | 22:53 | 04:00 | 5 h 07 min |
+| Dec 3 | 22:09 | 03:37 | 5 h 27 min |
+| Dec 4 | 23:13 | 03:55 | 4 h 42 min |
+
+Start times are also clustered, so these records do not separate a local
+clock window from an elapsed-time or AC-dependent event. An important
+negative control already exists: Nov 30, AC offline, 01:22→08:07,
+**crossed both 04:00 and five hours**, deliberate power-key wake. Lid state
+was not recorded. Gen 6's later 04:43→14:29 cycle is not a fifth overnight
+first return. Do not collect a fifth identical night to choose a timer.
+
+**What Linux can schedule here.** Gen 11 live DT on `rtc0` contains
+`qcom,no-alarm`; there is no `wakealarm` attribute, no alarmtimer device
+bound and no second RTC. At the exact [kernel pin](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/arch/arm64/boot/dts/qcom/hamoa-pmics.dtsi)
+that property is annotated “alarm owned by ADSP”; `drivers/rtc/rtc-pm8xxx.c`
+clears `RTC_FEATURE_ALARM`. This excludes the ordinary **Linux rtc0 alarm
+path**, not a remote firmware or EC event. All five loaded system and
+both user timers have `WakeSystem=no`; suspend-then-hibernate is disabled.
+[systemd.timer](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html)
+distinguishes waking from catch-up. The weekly zpool trim near 04:00 is
+not a daily wake timer. Microsoft's [Wake-on-Power](https://learn.microsoft.com/en-us/surface/wake-on-power-for-surface)
+describes power *reconnection*, not a nightly schedule for Linux `deep`.
+Do not change UEFI settings or disable charging, SAM, or network wake
+sources on these data.
+
+**Where to look for the first wake signal.** Re-reading the *same* Gen 10
+trace, the first recorded activation after `syscore_resume` on the short
+wake was `gpio-keys`, then `BAT1`; on the spontaneous wake it was
+`qcom-battmgr-bat`, then `BAT1`. There is only one `qcom-battmgr-bat`
+activation in the archived trace. In pinned `qcom_battmgr.c`, GLINK
+notification opcode `0x7`, subtype `0x30/0x80/0x81/0x83`, maps property,
+status, info and charge-state notifications to the **same** battery supply;
+`power_supply_changed()` calls `pm_stay_awake()` to finish notification
+work. The source name cannot distinguish the subtype, much less say
+which signal woke firmware. `PMIC_RTR_ADSP_APPS` is bound and the
+`qcom_battmgr_callback` symbol is present on this host. The next useful
+measurement is to decode just that notification type and timestamp at
+the receive callback against platform return / first Linux wake IRQ.
+Qualify decoding in ordinary awake use first. If only post-return
+messages are seen, attribution still needs a latched platform reason;
+more identical callback traces will not prove it.
+
+**Touch has a shorter experiment.** The Gen 11 short return had lid open;
+the failed return was closed throughout all three A1 attempts. The native
+driver handles a HID-SPI `RESET_RESPONSE` by clearing `mode_enabled` and
+scheduling full recovery. Its three-attempt budget can expire hours before
+lid-open; there is no panel-ready trigger for the exhausted A1 failure.
+`pm_sleep_acks` counts a successful SLEEP *write*, not a reply; only ON
+has a reply. No newer `production-v1` revision on upstream `main` at review.
+The live touch DT has no `panel` reference; the internal panel is bound
+on DP-AUX (`samsung_atana33xc20`). Linux already has a
+[DRM panel follower API](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/gpu/drm/drm_panel.c)
+and an I²C-HID user; neither demonstrates applicability to this HID-SPI
+firmware by itself. A deliberate **wake with lid still closed**, observing
+actual internal-panel prepare/enable through subsequent lid-open, changes
+the relevant condition in minutes. Only if A1 failure tracks panel-off,
+try deferring post-reset initialization until internal-panel readiness in
+an opt-in build. Verify that an already-on panel, power-only wake, cold
+boot and normal display blanking retain their existing behavior. Do not
+ignore RESET, replay A1 in a timer, or declare success without new input.
+
 ## What requires a local operator later
 
 1. Compare the next ordinary lock's label with SAM `BAT1`. Test actual energy change over a longer stable battery interval separately; do not infer charge policy from a short unplug/replug.
