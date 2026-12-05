@@ -41,6 +41,24 @@ Steam 从已登录的库安装 AppID `105600`、Linux x86-64 depot `105602`，bu
 
 FEX 使用官方 `ArchLinux/2026-08-11/ArchLinux.sqsh`，验证 XXH3 `23350f949fc1413d`，实测 SHA-256 `5d0c1a38590c68e5c2597c2c8a26d2f80170b1b738c857d63e1cdadada5f5f2a`。用 `unsquashfs` 解到用户私有目录，`FEX_ROOTFS` 指向该树；独立运行其中的 `vulkaninfo` / `glxinfo` 已分别测到 Turnip 和 Adreno 硬件 OpenGL。游戏本身日志明确记录 `FNA3D Driver: OpenGL`、`OpenGL Renderer: Adreno X1-85`、`SDL Audio Driver: pipewire`。初始黑帧之后，实际画面已经过主菜单、进入 `Select World`，随后用户开始生成世界。证据在 Surface 的 `~/.local/state/denali-steam/terraria.QzdHei0O/`；不提交截图和含账号标识的日志。只验收启动和可见界面，不将此结果当作帧率、长期稳定性、音频质量或 Proton 验收。
 
+## 12 月 6 日复查：声音与再次启动
+
+机主确认实际游玩流畅，但无声；从库里再次启动也失败，**不算完整验收**。两条故障分开取证：
+
+| 问题 | 实机证据 | 持久修复方向 |
+| --- | --- | --- |
+| Steam 库点「开始」后立即返回 | Steam 下载的 FEX-Emu AppID `3127680`、build `27157181` 自报 `FEX-2612` / `76adaa0f…`。五次 `fex-compat-tool` 日志均指明 `STEAM_COMPAT_GRAPHICS_PROVIDER=/run/fex-emu/rootfs/graphics_provider.json` 不存在；它生成的 `compatdata/105600/fex-emu/Config.json` 也确实写了这个空 rootfs。工具代码在解析游戏参数前就从环境读取 provider，再用其父目录重写 `RootFS`。这个失败不是 FEX 版本旧。 | **在 Steam 客户端启动时**把 provider 指到已固定并真实存在的 Arch rootfs，保证 pressure-vessel 也能读取 provider 和对应图形库。别把路径修在 Terraria 的游戏参数或手改正在使用的 `compatdata`，那里太晚或下次会被覆盖。 |
+| 游戏能运行但无声 | 游戏三个音量为 `1.0`。取同一份 Terraria 的 x86-64 `libSDL3.so.0`（SHA-256 `c7c192a674ce1baf39283614b62a1c414100f6c0ae4a9760c520ac88a630f4da`），同一个 FEX 2612 + Arch rootfs，选择 SDL 后端 A/B。`pipewire` 能枚举扬声器，但 `SDL_OpenAudioDeviceStream` 报 `Pipewire: Failed to connect stream`；`pulseaudio` 成功打开，PipeWire 图中出现 `running` 播放节点和至 `alsa_output.platform-sound.HiFi__Speaker__sink` 的两条 `active` 链接。零样本探针没证明可听声音，也没有定位 PipeWire 连接失败的底层原因。 | 先让 Terraria 单独使用 `SDL_AUDIO_DRIVER=pulseaudio`，通过本机现有的 **pipewire-pulse** 到保护扬声器。不换全局音频服务，不走直出 ALSA，不改默认输出、0 dB、GainStep 30、MicArray 或 FullIO 保护。 |
+
+### 推荐落地：固定宿主集成，保留 Steam 自更新
+
+1. **固定官方 rootfs，不依赖 `~/.local/state` 的实验目录。** 在 `flakes` 的 Surface 模块把上述官方 Arch `.sqsh` URL 与 SHA-256 固定；用 `unsquashfs -no-progress` 构建只读 Nix store 树，断言 `graphics_provider.json`、客体 x86 loader、Vulkan ICD 和关键图形库存在。宿主无需新增内核 SquashFS/EROFS 选项，不往宿主 `/usr/share` 手工建链接。干净机器可重建；若希望避免大闭包，再用同等固定哈希的显式安装器管理只读版本目录，而不能静默用 home 残留。
+2. **修正式 Nix 启动器，而不是改 Valve 客户端或工具目录。** 现有上游 `launcher.sh` 把 provider 导出为固定路径，单设会话环境会被覆盖。让 `hosts/surface/steam-arm64.nix` 把该点替换为包内绝对路径（用 `substituteInPlace --replace-fail` 或同等受检改动），缺文件即报错；另在启动时核验 x86-64 `~/.steam/sdk64/steamclient.so`。缺链接时仅当 Valve 的 `linux64/steamclient.so` 经核对是 x86-64 才建立，保留现有有效链接，对冲突显式报错。保持 `sdkarm64` 不变。需要验证容器侧，不把宿主 `test -f` 当作容器测试：看 FEX 日志和生成的 `RootFS`，在同一个 Soldier/pressure-vessel 中分别测 x86 ELF 和 GPU 枚举；只有确知容器看不到 provider 时才加同路径的只读导出，不打开写入权限或全局 binfmt。
+3. **每游戏配置独立。** Terraria 的第一版 Steam 启动选项为 `SDL_AUDIO_DRIVER=pulseaudio FNA3D_FORCE_DRIVER=OpenGL %command%`；只作用于 AppID `105600`，不把 OpenGL 或 PulseAudio 强制给其他游戏。OpenGL 实机用了 Adreno，SDL 的 PulseAudio 开流已过独立探针；这条完整命令尚未在正式库内跑。第一轮用已确认与上游同为 2612 的 Valve FEX 工具打通一键启动；要换更激进的上游构建时作为独立工具并排选择，不替换 Valve 的目录或 DLL。Proton 的 Windows 路径不用于掩盖这两个 Linux 原生路径问题。
+4. **验收以实际游戏为准。** 拿同一台机器在正常 Niri 会话里从库点「开始」，看到主菜单/世界并确认游戏流确实连到保护扬声器，再由机主听到菜单音乐和游戏音效；退出游戏，再启动至少一次；退出 Steam 后重开再从库启动。最后确认普通重启后同样可用，保留既有存档。若只有节点没有可听音频，继续查游戏混音/静音和输出路由，别调放大器增益来试。回退时去掉该游戏选项、切回上一系统代；不要删除游戏、账号、prefix 或存档。
+
+音频探针记录保存在同一实机目录的 `audio-probe.bhYbuvPk/`。复查时，在现有 Niri 用户会话保留实际 `XDG_RUNTIME_DIR`，分别用 `SDL_AUDIO_DRIVER=pipewire` 与 `pulseaudio` 执行 `FEX /usr/bin/python /绝对路径/tests/denali-sdl-audio-probe.py /绝对路径/libSDL3.so.0 /新的私有探针目录/<后端>.ready`，其中 FEX 是前述版本，`FEX_ROOTFS` 为解开的 Arch 树。成功时在约 3 秒内用 `pw-dump` 查询应用名 `Denali FEX SDL Audio Probe` 的节点与链接。探针只提交零 PCM，没有改变任何系统音频配置或启动游戏。正式持久化配置尚未部署。
+
 ## 怎么验收（不要把系统 FEX 当成 Steam FEX）
 
 1. **只验客户端。** 实机先核对 `getconf PAGESIZE` 为 `4096`，在本地 Niri 会话以普通用户运行 `steam-arm64`，不加禁用沙箱参数。核对日志选择 host，以及 `readelf -h ~/.local/share/Steam/steamrtarm64/steam` 的 `Machine: AArch64`；还要看运行中的进程、商店/库页面能渲染、退出后能再开。上游启动器会维护 `~/.steam/{root,steam,bin64,sdkarm64}`；已有安装先核对目标，不覆盖现有库或链接。账号认证只由机主在客户端完成。

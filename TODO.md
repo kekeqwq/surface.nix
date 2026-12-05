@@ -17,7 +17,7 @@
 - [x] [调研记录与 NixOS 接入方案](docs/denali-steam-arm64.md)：已从 Valve CDN 核对 AArch64 ELF；原生 FHS 启动器已构建并部署到 Surface Gen 21。
 - [x] **原生客户端进入登录画面。** Gen 22 启用 System V IPC 后，`semget()` 实测通过；Niri 已显示并聚焦 `Sign in to Steam`。未引入 x86 客户端、Box 或微型虚拟机。
 - [ ] **登录后验收。** Steam 已能从账号库安装《泰拉瑞亚》；商店和退出重开仍单独验收。
-- [x] **《泰拉瑞亚》1.4.6.2 实机。** Steam Linux x86-64 build `27049944` 用上游 FEX 2612 启动，确认 `Adreno X1-85` 硬件 OpenGL，已到选世界并实际开始生成世界。此为显式 FEX 启动，不是 Steam 库内一键启动或 Proton 的验收。
+- [ ] **《泰拉瑞亚》完整验收：库内可重复启动且有声。** 手工 FEX 2612 已进世界、机主确认流畅，但没有声音；第二次从 Steam 点启动失败。已定位库内失败的 rootfs 路径，并用游戏自带 SDL3 复现 PipeWire 后端开流失败、确认 PulseAudio 后端经 `pipewire-pulse` 链到 FullIO 扬声器。参见[持久化及验收方案](docs/denali-steam-arm64.md#12-月-6-日复查声音与再次启动)；两项均待游戏实测，不把零音量探针视为听到声音。
 - [ ] **直接取上游。** 已校验并解包项目官方 FEX 2612 ARM64；单独实测 Linux x86 与 Adreno 渲染。Valve 最新 Proton GitHub 发布没有 ARM64 redist，走官方 Experimental 源码/SteamRT SDK 构建完整 ARM64 工具，并另外验证匹配 2612；不用 nixpkgs 版 FEX，不以 Steam 库里当前版本限制实验。
 - [ ] 用 `compatibilitytools.d` 并存一个独立 ARM64 测试版本，验证逐游戏切换与退回，不覆盖 Steam 管理的官方工具。
 
