@@ -40,10 +40,13 @@ Gen 19 was installed on December 5 at 18:52 (`surface.nix` `7f77421`,
 are in `~/.local/state/denali-sleep/unlock-cover.JPukcEkj/` on the Surface.
 Verified the installed Gen 19 initrd has the `MODALIAS` kmod udev rule and
 resolves the live SAM serial controller, platform registry, KIP hub and
-HID leaf aliases. At 18:55 Gen 18 was still booted: the desktop keyboard
-is not evidence of pre-unlock input in Gen 19. For a low-risk first boot,
-use the normal Key path and check the Type Cover's kernel registration
-against the initrd switch-root boundary before testing a no-Key boot.
+HID leaf aliases. The owner then rebooted directly to test the magnetic
+keyboard at the recovery-passphrase prompt and confirmed it worked. At
+18:58, authenticated SSH confirmed `/run/booted-system` and the system
+profile both point to Gen 19, boot ID `434e2a73-78b5-411c-8ce5-231b128df0e0`,
+and the same initrd check passed on the booted closure. This qualifies
+pre-unlock keyboard input without a long wait; it does not qualify FIDO2
+missed-touch timeout handling or the unrelated early `deep` return.
 
 - Physical Right is Fn, and standalone Fn has no evdev output. Physical
   Left/Up/Down and left Ctrl do not emit. Caps becomes real left Ctrl;
