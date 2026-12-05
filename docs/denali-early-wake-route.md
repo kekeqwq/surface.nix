@@ -113,6 +113,48 @@ comparison is whether `3:0` is present in the very first interrupt
 delivery before secondary CPUs return or only later, and which other
 paths and notification types were visible in that same window.
 
+### December 5 readiness for the next ordinary sleep
+
+- `denali-ipcc-next-deep.service` reported `ActiveState=active` after both
+  trace triggers were read back. Start **09:57:52 CST**, with an 18-hour
+  awake window (until approximately **03:57:52** if it never enters
+  sleep). Root archive: `/var/log/denali-wake-route.HCweSHCf/`. The old
+  ring (`denali-early-wake-ring.service`) and user lid/timeline observer
+  remained active; the earlier archive was not overwritten.
+- On this same boot, `s2idle [deep]`, `pm_test=[none]`, suspend counters
+  `1/0`, and touch srcversion `14CC1D320746866E0B22AEC` were unchanged.
+  No RTC wakealarm file or `WakeSystem=yes` among the listed timers;
+  that neither measures nor rules out firmware wake mechanisms. `/var/log`
+  and `/run` have space for the bounded capture. The first arm/stop across
+  real sleep is still unexercised; the kernel config has no synthetic
+  trace event injection, and no test suspend or new boot was requested.
+- After return, first confirm the same boot ID, the suspend counter
+  advanced, and the unit reported a successful snapshot (not a timeout,
+  abort, or reboot). In the attended root readback, preserve the exact
+  `baseline`, `triggers`, `events`, `losses`, `irq-map`, the original ring
+  snapshot for the new counter, and the corresponding PM/lid journal.
+  Keep the raw files private and unedited. Use the user timeline for
+  elapsed sleep and lid state; boot-clock timestamps can repeat across
+  `machine_suspend` before timekeeping resumes. No daytime test of the
+  trigger is counted as a measured overnight result.
+- `python3 scripts/denali-wake-route-readout.py <private-copy>` parses the
+  saved `events` and `losses`. It rejects missing or repeated boundaries,
+  malformed/partial records and nonzero/incomplete loss counters. It
+  preserves the event order and marks which were before the first
+  secondary CPU return. The parser was checked on the historical 192/192
+  real trace and fixtures for early IPCC, a competing wake IRQ, missing
+  boundaries and record loss. Silence in a qualified trace only means
+  *not recorded* in the traced Linux window.
+
+Read the two traces together: if a different identifiable IRQ appears
+before the LPASS route, take that path to source rather than treating
+`0x81` as the trigger. If the LPASS route is first and carries `0x81`
+before secondary CPUs resume, it is an earlier lead, not a reason to
+mask a shared controller. If nothing is attributable, list the visibility
+limit; do not request another identical night or call normal duration a
+fix after one run. The lid observation, physical touch check, and any red
+flash stay separate from IRQ attribution.
+
 Do not equate the first Linux IRQ with the latched platform reason. An
 LPASS message can be queued behind a different actual wake. If the
 hardware offers no cause latch, a future targeted intervention must be
