@@ -37,8 +37,13 @@ in
       # Early display for Plymouth.
       msm = true;
       panel-samsung-atna33xc20 = true;
-      # Surface keyboard/HID (Surface Aggregator) and USB storage for rescue.
+      # The magnetic keyboard is a child of the platform registry and KIP
+      # subsystem hub. Neither enumerator is a dependency of surface_hid;
+      # without both, the LUKS prompt has no Type Cover until switch-root.
+      surface_aggregator_registry = true;
+      surface_aggregator_hub = true;
       surface_hid = true;
+      # USB storage for rescue.
       usb_storage = true;
       uas = true;
       sr_mod = true;

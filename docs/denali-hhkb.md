@@ -20,6 +20,21 @@ synthetic array has room for all translated usages without displacing other
 held keys. Eject uses a separate added Consumer HID report. The touchpad,
 generic USB/BT keyboards, and xremap configuration are unchanged.
 
+**Input before root unlock (Denali OLED).** On December 5 the owner confirmed
+that the recovery-passphrase prompt did not accept keyboard input even without
+the long wait. The Gen 15 and Gen 18 compressed initrds contained
+`surface_aggregator`, `surface_hid_core` and `surface_hid`, but neither
+`surface_aggregator_registry` nor `surface_aggregator_hub`. In the booted
+system, the keyboard's sysfs ancestors are the platform hub (registry),
+`00:00:01:0e:00` (subsystem hub), and `01:15:02:01:00` (HID leaf).
+`modinfo -F depends surface_hid` does **not** pull in either parent driver.
+Include both enumerators in the initrd so normal udev modalias probing can
+construct the same hierarchy before the root disk opens, independently of
+HHKB mode. This changes initrd contents, not the kernel, credential flow or
+key mapping. Check the built initrd payload/aliases before deployment; only
+actual local password entry on the new boot qualifies the repair. Do not log
+keystrokes, and do not use a long suspend to test this path.
+
 - Physical Right is Fn, and standalone Fn has no evdev output. Physical
   Left/Up/Down and left Ctrl do not emit. Caps becomes real left Ctrl;
   Fn+Tab is Caps Lock. The two left Alt/Super positions are exchanged.
