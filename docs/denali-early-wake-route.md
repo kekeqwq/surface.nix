@@ -1,0 +1,90 @@
+# Denali premature `deep` return: distinguish the interrupt route from the cause
+
+Scope: non-5G OLED Surface Pro 11, Gen 15 runtime, kernel
+`b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f` (`7.4.0-rc4-Surface`),
+UEFI `175.449.235`. This is an observation tool, **not** a wake-policy
+change. Keep the OLED-gated touch recovery; red flash is separate.
+
+## What changed the diagnosis
+
+- The December 5 ring reports `0x81` (battery *information* changed) on
+  CPU 0, 112 µs after `syscore_resume` ends, then the first battery wakeup
+  source 27 µs later. This is not a charging transition (`0x83`). No early
+  Linux wake IRQ was latched. See [the exact trace](denali-oled-resume-candidate.md#gen-15-overnight-evidence-asiashanghai-december-45).
+- The LPASS receiver routes through `408000.mailbox` (Linux IRQ 13 on this
+  boot, GIC INTID 261) to `glink-smem` (Linux IRQ 246, IPCC `0x00030000`).
+  The live LPASS `glink-edge` DT property specifies client 3, signal 0.
+  `IRQF_NO_SUSPEND` on the IPCC and GLINK actions permits delivery during
+  resume independently of `pm_system_irq_wakeup`. The existing IPCC
+  `resume_noirq` callback can see only **still-pending** messages. Normal
+  IRQ delivery already resumed after `syscore_resume`; a sentinel there
+  cannot exclude a signal that was already cleared in the IRQ handler.
+- The SAM EC GPIO handler does not retrieve the EC event reason. The live
+  wake policy for `surface_serial_hub` was `disabled`; its driver enables
+  the ordinary IRQ across suspend unconditionally, but only calls
+  `enable_irq_wake()` if `device_may_wakeup()`. A one-count delta does not
+  establish which event woke firmware. Wi-Fi device wake and `iw ...
+  wowlan show` were both disabled when checked awake; no Wi-Fi wake was
+  established. The RTC constraint is unchanged. The live APPS RSC has
+  zero CONTROL TCS, so the pinned `rpmh_rsc_write_next_wakeup()` exits
+  without programming its next-wakeup register. None of these checks
+  excludes a firmware-originated wake invisible to Linux.
+- [January 2025 upstream discussion](https://lists.openwall.net/linux-kernel/2025/01/30/338)
+  describes some chargers producing a `0x283` notification and a wake.
+  That is a different notification and is not evidence about hours-long
+  steady AC. The [November 29 proposed series](https://lore.kernel.org/all/20261129134442.579-1-tvlad744@gmail.com/)
+  changes when Linux dispatches PMIC GLINK messages; the charger policy
+  explicitly does not enable the X1E variant. Evaluation on SM8750 in
+  `s2idle` is not a fix for Denali PSCI `SYSTEM_SUSPEND`.
+
+## Candidate selection (2026-12-05)
+
+Official kernel.org tag checks returned `v7.4-rc5`
+(`c8cbaa094f4f7cc4e4d5a1e3ea7be5dfb362dcbb` tag object) and
+`next-20261204` (`43e43ba26bd6085bf63c91fb6ea07fb4195b43ce` tag object).
+Compared the file contents with the pinned rc4 tree, not just tag dates:
+IPCC, PDC, RPMh RSC, PMIC GLINK, GLINK-SMEM, battmgr, Hamoa and Denali
+DTS are byte-identical in rc5. In linux-next, the PDC change maps GIC
+ESPIs, the RSC change selects read request length for newer controllers,
+and the battery diff includes additional supply properties/variants and
+lifecycle handling, not selective `0x81` suppression. IPCC and the two
+GLINK files remain unchanged. No demonstrated early-wake fix here; retain
+rc4 rather than interrupt the current candidate. Microsoft lists the
+installed UEFI version in the October 30 Surface update (“idle low-power
+state” and Windows sleep/hibernate/restart notes); that wording doesn't
+establish applicability or a newer firmware fix for this Linux case.
+
+## Reproduce the read-only diagnostic
+
+`scripts/denali-wake-route.sh` uses checked, narrow tracefs kprobes. A
+mismatched running kernel or battery ELF fails before any probe is added;
+verify against the `.notes` of the exact kernel package's `dev/vmlinux`
+and the loaded battery module's build-ID note. Kbuild GNU build ID
+`e00e5fc32ba9545ee4af8ae5b180f86bdbe7ce09` matches the recorded section.
+On this ELF, `qcom_ipcc_irq_fn+0x2c` is reached after the regular read of
+`RECV_ID`, with non-sentinel ID in `w19`, before the write at `+0x54`.
+`qcom_ipcc_pm_resume+0x48` observes `w4` including `0xffffffff` (no pending
+event). No extra MMIO read, acknowledge, or message interception.
+
+First qualify `--awake-check` as root in an attended terminal: one native
+`status` read must record the parent action, IPCC `3:0` **before the
+clear**, GLINK action, then a battery status reply on the same CPU. No
+suspend is requested. The `--next-deep` mode (not a required standalone
+night) arms collection on `machine_suspend[3] begin` and stops by
+`dpm_resume_early` after `resume_noirq`. If subsequently used for the
+owner's ordinary sleep, run it in a private system unit with
+`RuntimeMaxSec=36h` and `PATH=/run/current-system/sw/bin`; the awake arming
+budget is ten minutes. Verify return markers and buffer loss, not just an
+empty IRQ field. Both modes save output under root-only
+`/var/log/denali-wake-route.*` and remove their own trace instance/probes.
+
+Do not equate the first Linux IRQ with the latched platform reason. An
+LPASS message can be queued behind a different actual wake. If the
+hardware offers no cause latch, a future targeted intervention must be
+supported by a firmware contract or a matched comparison; do not drop
+`0x81` in the callback (too late for `deep`), disable a shared IRQ or
+invent values for `BATTMGR_REQUEST_NOTIFICATION`. Its published Linux
+caller passes zeroed filter fields during service setup; that does not
+specify a safe per-notification mask. An old battery-only negative
+control is a lead, not an accepted fix or a reason to require overnight
+battery operation with the observed drain.
