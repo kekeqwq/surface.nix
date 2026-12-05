@@ -15,7 +15,8 @@
 ## TODO-#2：Surface 上的原生 ARM64 Steam 与 FEX
 
 - [x] [调研记录与 NixOS 接入方案](docs/denali-steam-arm64.md)：已从 Valve CDN 核对 AArch64 ELF；原生 FHS 启动器已构建并部署到 Surface Gen 21。
-- [ ] **先登录。** 已抓到原生客户端 `semget()` 返回 `ENOSYS`；用仅补 System V IPC 的候选内核，启动后在 Niri 中实测登录、商店/库、退出重开。不引入 x86 客户端、Box 或微型虚拟机。
+- [x] **原生客户端进入登录画面。** Gen 22 启用 System V IPC 后，`semget()` 实测通过；Niri 已显示并聚焦 `Sign in to Steam`。未引入 x86 客户端、Box 或微型虚拟机。
+- [ ] **登录后验收。** 机主本地登录，再验证商店/库及退出重开。
 - [ ] **直接取上游。** 已校验并解包项目官方 FEX 2612 ARM64；单独实测 Linux x86 与 Adreno 渲染。Valve 最新 Proton GitHub 发布没有 ARM64 redist，走官方 Experimental 源码/SteamRT SDK 构建完整 ARM64 工具，并另外验证匹配 2612；不用 nixpkgs 版 FEX，不以 Steam 库里当前版本限制实验。
 - [ ] 用 `compatibilitytools.d` 并存一个独立 ARM64 测试版本，验证逐游戏切换与退回，不覆盖 Steam 管理的官方工具。
 

@@ -26,7 +26,7 @@
 
 ### 12 月 6 日：已定位登录前卡住的原因
 
-原生客户端尚未起 webhelper 就报 semaphore creation failed。只追踪 IPC 系统调用，捕捉到两次 `semget(..., IPC_CREAT|IPC_EXCL, ...) = -1 ENOSYS`；运行中的 `/proc/config.gz` 有 `# CONFIG_SYSVIPC is not set`。这不是 POSIX mqueue、图形、账号或 FEX 故障。`surface.nix` `6b8e6c1` 补 `CONFIG_SYSVIPC=y` 与 `SYSVIPC_SYSCTL`，不启用 AArch32 compat，不模拟信号量；`flakes` `62ad71e` 固定硬件输入，Surface 已开始构建候选，尚未部署候选或重启。启动新内核后核对 `/proc/config.gz` 并观察登录；登录必须由机主在 Steam 本地完成。旧 `deep` 追踪绑定精确内核/模块 ELF，新内核不能直接使用旧指令偏移。原始诊断保留在目标机 `~/.local/state/denali-steam/host-launch.QVRS638i/`，不入 Git。
+原生客户端尚未起 webhelper 就报 semaphore creation failed。只追踪 IPC 系统调用，捕捉到两次 `semget(..., IPC_CREAT|IPC_EXCL, ...) = -1 ENOSYS`；运行中的 `/proc/config.gz` 有 `# CONFIG_SYSVIPC is not set`。这不是 POSIX mqueue、图形、账号或 FEX 故障。`surface.nix` `6b8e6c1` 补 `CONFIG_SYSVIPC=y` 与 `SYSVIPC_SYSCTL`，不启用 AArch32 compat，不模拟信号量；`flakes` `62ad71e` 固定硬件输入，Surface 原生构建后正常部署为 Gen 22，保留 Gen 19，机主随后重启。实机确认 `/proc/config.gz` 启用 SYSVIPC，`semget(IPC_PRIVATE)` 与 `IPC_RMID` 实测成功。首次 updater 约 335 MB；缓存仅补齐 Valve 同一清单核对过 SHA-256 的资源，没有伪造 installed manifest。Steam 自行完成更新到公测 `1796257707`。12 月 6 日 00:43，Niri 实际枚举出聚焦的 `app_id=steam`、标题 `Sign in to Steam`，webhelper 运行，客户端 GPU 查询的默认设备为 Adreno X1-85 / Mesa Turnip 26.3.1。已验收到可见登录画面；未代填凭据或验证登录后游戏库，账号登录由机主在本地完成。旧 `deep` 追踪绑定精确内核/模块 ELF，新内核不能直接使用旧指令偏移。原始诊断保留在目标机 `~/.local/state/denali-steam/host-launch.QVRS638i/`，不入 Git。
 
 构建前查 kernel.org 两条树：mainline `v7.4-rc5`（`fe6ff8d5…`），`next-20261204`（`29beb21c…`）。部分文件重查 HTTP 429，不当作无更新。结合 12 月 5 日已记录的唤醒路径筛查，本次因现有内核早已实现 SysV IPC、仅因关闭配置导致失败，保留 `v7.4-rc4`，不混入内核版本升级。
 
