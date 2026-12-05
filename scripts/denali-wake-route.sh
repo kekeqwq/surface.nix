@@ -4,9 +4,16 @@
 set -euo pipefail
 umask 077
 mode=${1:-}
-[[ $# == 1 && ( $mode == --awake-check || $mode == --next-deep ) ]] || {
-    echo "Usage: $0 --awake-check|--next-deep" >&2; exit 2;
-}
+usage() { echo "Usage: $0 --awake-check | --next-deep [awake-seconds: 60..64800]" >&2; exit 2; }
+case $mode in
+    --awake-check) [[ $# == 1 ]] || usage ;;
+    --next-deep)
+        [[ $# -le 2 ]] || usage
+        budget=${2-600}
+        [[ $budget =~ ^[1-9][0-9]{1,4}$ ]] && (( budget >= 60 && budget <= 64800 )) || usage
+        ;;
+    *) usage ;;
+esac
 [[ $EUID == 0 && $(uname -rm) == '7.4.0-rc4-Surface aarch64' ]] || exit 2
 check_id() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --status; }
 check_id 50cc2d9d8486d9adba28388768d775fcb0a65e98e0890ad2492c27712d9bee92 /sys/kernel/notes || { echo 'Unreviewed kernel ELF.' >&2; exit 2; }
@@ -88,20 +95,31 @@ if [[ $mode == --awake-check ]]; then
     ' "$i/trace"
     echo 'Awake check passed: parent -> IPCC 3:0 before clear -> GLINK -> status reply.'
 else
-    # Start shortly before a normal sleep, not as a permanent all-day probe.
-    # CLOCK_MONOTONIC excludes deep sleep; no wake-capable timer is used.
-    echo 'Armed for the next ordinary deep sleep (10 min awake budget); no sleep requested.'
-    python3 - "$n" <<'PY'
+    # Recheck both one-shot triggers just before advertising readiness.
+    grep -q 'traceon:count=1 if action == "machine_suspend" && val == 3 && start == 1' "$arm"
+    grep -q '^traceoff:count=1$' "$stop"
+    [[ $(<"$i/tracing_on") == 0 ]]
+    status="Armed for ordinary deep sleep (${budget}s awake budget): $out"
+    printf '%s\n' "$status"
+    if [[ -n ${NOTIFY_SOCKET:-} ]]; then
+        systemd-notify --ready --status="$status"
+    fi
+    # CLOCK_MONOTONIC excludes deep sleep; this isn't a wake-capable timer.
+    # Kernel triggers, not the polling interval, determine the trace window.
+    python3 - "$n" "$budget" <<'PY'
 import sys, time
 from pathlib import Path
 p = Path('/sys/power/suspend_stats/success')
-deadline = time.monotonic() + 600
+deadline = time.monotonic() + int(sys.argv[2])
 while p.read_text().strip() == sys.argv[1]:
-    if time.monotonic() >= deadline:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
         sys.exit('Arm window expired.')
-    time.sleep(1)
+    time.sleep(min(30, remaining))
 PY
-    [[ $(<"$i/tracing_on") == 0 ]] || { echo 'PM stop trigger not observed.' >&2; exit 1; }
+    [[ $(<"$i/tracing_on") == 0 ]] && grep -q '^traceoff:count=0$' "$stop" || {
+        echo 'PM stop trigger not observed.' >&2; exit 1;
+    }
     awk '/suspend_resume: machine_suspend\[3\] end/ { deep=1 }
          deep && /suspend_resume: syscore_resume\[0\] end/ { core=1 }
          END { exit !core }' "$i/trace" || { echo 'No deep return boundary retained.' >&2; exit 1; }

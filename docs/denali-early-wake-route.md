@@ -36,6 +36,13 @@ change. Keep the OLED-gated touch recovery; red flash is separate.
   changes when Linux dispatches PMIC GLINK messages; the charger policy
   explicitly does not enable the X1E variant. Evaluation on SM8750 in
   `s2idle` is not a fix for Denali PSCI `SYSTEM_SUSPEND`.
+- December 5 awake power snapshot: `ADP1` and Qualcomm `ac` online, Qualcomm
+  USB and both UCSI inputs offline, `BAT1/alarm=0`. `BAT1` reported 80%
+  (38.216/47.770 Wh) and Qualcomm 100% (47.770/47.770 Wh) at nearly
+  identical voltage. The [November 28 AC transition checks](denali-power-touch-no-reboot.md)
+  already showed the same discrepancy before, during and after an AC edge.
+  A gauge offset in these two awake reads does not show a new overnight
+  charge transition. No charge threshold or AC configuration was changed.
 
 ## Candidate selection (2026-12-05)
 
@@ -53,6 +60,9 @@ rc4 rather than interrupt the current candidate. Microsoft lists the
 installed UEFI version in the October 30 Surface update (“idle low-power
 state” and Windows sleep/hibernate/restart notes); that wording doesn't
 establish applicability or a newer firmware fix for this Linux case.
+The local `fwupdmgr get-updates` check against the available LVFS and
+vendor-directory metadata did not offer a system or device firmware
+update. It does not cover every Microsoft distribution channel.
 
 ## Reproduce the read-only diagnostic
 
@@ -69,14 +79,39 @@ event). No extra MMIO read, acknowledge, or message interception.
 First qualify `--awake-check` as root in an attended terminal: one native
 `status` read must record the parent action, IPCC `3:0` **before the
 clear**, GLINK action, then a battery status reply on the same CPU. No
-suspend is requested. The `--next-deep` mode (not a required standalone
-night) arms collection on `machine_suspend[3] begin` and stops by
-`dpm_resume_early` after `resume_noirq`. If subsequently used for the
-owner's ordinary sleep, run it in a private system unit with
-`RuntimeMaxSec=36h` and `PATH=/run/current-system/sw/bin`; the awake arming
-budget is ten minutes. Verify return markers and buffer loss, not just an
-empty IRQ field. Both modes save output under root-only
-`/var/log/denali-wake-route.*` and remove their own trace instance/probes.
+suspend is requested. This passed at **09:45:56 on December 5**: CPU0 at
+53105.872960 (GIC parent IRQ 13), .872961 (ID `0x00030000`), .872963
+(GLINK IRQ 246), and .872972 (battery status reply). The trace contained
+46/46 records, all overrun/drop counters zero, and sleep counts stayed at
+1 success / 0 failure. Evidence: `~/.local/state/denali-sleep/route-check.5uBb24OJ/`
+(root original `/var/log/denali-wake-route.DxlHv5SH/`). This validates
+probe offsets and the awake route only; neither one-shot PM trigger
+fired in this test.
+
+For the owner's next **ordinary** sleep, `--next-deep` arms collection on
+`machine_suspend[3] begin` and stops at `dpm_resume_early`, after noirq
+resume. Use the exact tested kernel/module and a checksum-verified,
+root-owned copy of the script (the running service must not use writable
+user files). Example, from the attended root shell:
+
+```sh
+systemd-run --unit=denali-ipcc-next-deep.service --service-type=notify \
+  --property=NotifyAccess=all --property=TimeoutStartSec=30s \
+  --property=RuntimeMaxSec=36h --setenv=PATH=/run/current-system/sw/bin \
+  /run/current-system/sw/bin/bash "$rootdir/route.sh" --next-deep 64800
+systemctl show denali-ipcc-next-deep.service -p ActiveState -p StatusText
+```
+
+The awake budget is 600 seconds by default, or up to 64800 (18 hours)
+when explicitly supplied. Awake polling uses monotonic time with a
+30-second interval, not a wake alarm. The actual trace window is set
+by kernel events, not polling. The transient service neither changes
+wake settings nor initiates sleep. Both modes save root-only evidence
+under `/var/log/denali-wake-route.*` and clean up their probes. Verify
+return markers, the stop-trigger count, and buffer loss. The intended
+comparison is whether `3:0` is present in the very first interrupt
+delivery before secondary CPUs return or only later, and which other
+paths and notification types were visible in that same window.
 
 Do not equate the first Linux IRQ with the latched platform reason. An
 LPASS message can be queued behind a different actual wake. If the
@@ -85,6 +120,10 @@ supported by a firmware contract or a matched comparison; do not drop
 `0x81` in the callback (too late for `deep`), disable a shared IRQ or
 invent values for `BATTMGR_REQUEST_NOTIFICATION`. Its published Linux
 caller passes zeroed filter fields during service setup; that does not
-specify a safe per-notification mask. An old battery-only negative
+specify a safe per-notification mask. A downstream Qualcomm Android
+`battery_chg_notify_disable()` uses opcode `0x05` to turn off notifications
+as a group on a different client variant. It is not a selective `0x81`
+mask, does not establish Denali firmware support, and is not a safe
+substitute. An old battery-only negative
 control is a lead, not an accepted fix or a reason to require overnight
 battery operation with the observed drain.
