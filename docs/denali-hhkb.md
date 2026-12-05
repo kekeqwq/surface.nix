@@ -35,6 +35,16 @@ key mapping. Check the built initrd payload/aliases before deployment; only
 actual local password entry on the new boot qualifies the repair. Do not log
 keystrokes, and do not use a long suspend to test this path.
 
+Gen 19 was installed on December 5 at 18:52 (`surface.nix` `7f77421`,
+`flakes` `fde3cbc`); the deployment receipt and retained Gen 18 UKI entry
+are in `~/.local/state/denali-sleep/unlock-cover.JPukcEkj/` on the Surface.
+Verified the installed Gen 19 initrd has the `MODALIAS` kmod udev rule and
+resolves the live SAM serial controller, platform registry, KIP hub and
+HID leaf aliases. At 18:55 Gen 18 was still booted: the desktop keyboard
+is not evidence of pre-unlock input in Gen 19. For a low-risk first boot,
+use the normal Key path and check the Type Cover's kernel registration
+against the initrd switch-root boundary before testing a no-Key boot.
+
 - Physical Right is Fn, and standalone Fn has no evdev output. Physical
   Left/Up/Down and left Ctrl do not emit. Caps becomes real left Ctrl;
   Fn+Tab is Caps Lock. The two left Alt/Super positions are exchanged.
