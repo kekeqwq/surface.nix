@@ -35,6 +35,12 @@
 - [FEX 2612](https://github.com/FEX-Emu/FEX/releases/tag/FEX-2612) 源码 `76adaa0f…`；GitHub tag 只有源码，但项目的 [Launchpad PPA](https://launchpad.net/~fex-emu/+archive/ubuntu/fex) 提供 `fex-emu-armv8.2_2612-1~n_arm64.deb`。在 Surface 验证 PPA `InRelease` 签名（键 `EDB98BFE8A2310DC9C4A376E76DBFEBEA206F5AC`）、索引与包 SHA-256 `97c0e90981172502073cc2c5050bc0d22d80f9f6a6e1f9ea29cc480a92aa22fa`。只在私有测试目录解包，以 `patchelf` 给 `FEX`/`FEXServer` 的临时副本设置宿主 AArch64 glibc loader 与 `libstdc++` 路径。显式调用 `./FEX <guest-ELF>`，静态 x86-64 测试输出 `DENALI_FEX_2612_X86_64_OK`、退出码 42。可用 `python3 tests/denali-fex-x86-probe.py <guest-ELF>` 生成同一测试文件。只验证 CPU 转译；不证明 rootfs、GPU 或实际游戏通过。这个 Linux FEX 不是 Proton 的 Windows DLL/UnixLib，不能拿来替换它。
 - [Valve Proton 11.0-3](https://github.com/ValveSoftware/Proton/releases/tag/proton-11.0-3) 是当时最新编号版，GitHub 没有可直接安装的 ARM64 redist。[Experimental 11 源码](https://github.com/ValveSoftware/Proton/tree/9b2d233cff80aa4070bcd0b75eb784bee7d691e4) 的 FEX gitlink `efe2bb7c…`、Wine `9e1b158b…`。官方路线是原生 ARM64 用它指定的 SteamRT4 SDK 容器，`configure.sh --target-arch=arm64` 后 `make redist`，完整工具再放进 `compatibilitytools.d`。先建立无改动的 Experimental 基线，再另做 2612 子模块组合验证，不能把它称作 Valve 官方二进制。Surface 有 rootless UID/GID 映射，但还没有 Podman/Docker 命令，尚未开始 Proton 构建。
 
+## 12 月 6 日实机：Terraria 1.4.6.2
+
+Steam 从已登录的库安装 AppID `105600`、Linux x86-64 depot `105602`，build `27049944`。默认库内启动下载了 FEX 工具和 soldier，但本轮正常启动只创建短暂跟踪进程后退出，未验收到菜单。改用上游签名包中的 FEX 2612 显式运行原始 `Terraria.bin.x86_64`，不改游戏文件、不绕过账号、不注册全局 binfmt；保留 Steam 客户端运行。会话中设置 `MONO_IOMAP=all`（发行版原启动脚本所用）、`FNA3D_FORCE_DRIVER=OpenGL`、`SteamAppId=105600` / `SteamGameId=105600`，并为缺失的 `~/.steam/sdk64` 建到 Valve 客户端 `linux64` 的链接（实际载入的 `steamclient.so` 是 Valve 提供的 x86-64 ELF）。没有覆盖现有链接。
+
+FEX 使用官方 `ArchLinux/2026-08-11/ArchLinux.sqsh`，验证 XXH3 `23350f949fc1413d`，实测 SHA-256 `5d0c1a38590c68e5c2597c2c8a26d2f80170b1b738c857d63e1cdadada5f5f2a`。用 `unsquashfs` 解到用户私有目录，`FEX_ROOTFS` 指向该树；独立运行其中的 `vulkaninfo` / `glxinfo` 已分别测到 Turnip 和 Adreno 硬件 OpenGL。游戏本身日志明确记录 `FNA3D Driver: OpenGL`、`OpenGL Renderer: Adreno X1-85`、`SDL Audio Driver: pipewire`。初始黑帧之后，实际画面已经过主菜单、进入 `Select World`，随后用户开始生成世界。证据在 Surface 的 `~/.local/state/denali-steam/terraria.QzdHei0O/`；不提交截图和含账号标识的日志。只验收启动和可见界面，不将此结果当作帧率、长期稳定性、音频质量或 Proton 验收。
+
 ## 怎么验收（不要把系统 FEX 当成 Steam FEX）
 
 1. **只验客户端。** 实机先核对 `getconf PAGESIZE` 为 `4096`，在本地 Niri 会话以普通用户运行 `steam-arm64`，不加禁用沙箱参数。核对日志选择 host，以及 `readelf -h ~/.local/share/Steam/steamrtarm64/steam` 的 `Machine: AArch64`；还要看运行中的进程、商店/库页面能渲染、退出后能再开。上游启动器会维护 `~/.steam/{root,steam,bin64,sdkarm64}`；已有安装先核对目标，不覆盖现有库或链接。账号认证只由机主在客户端完成。
