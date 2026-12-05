@@ -146,6 +146,12 @@ paths and notification types were visible in that same window.
   boundaries and record loss. Silence in a qualified trace only means
   *not recorded* in the traced Linux window.
 
+### December 6 preflight on Gen 22
+
+The SysV IPC rebuild kept `7.4.0-rc4-Surface` but changed the kernel notes SHA-256 to `658eecba16fdf325c4cde697650044035b89d6885f1fca2eccbce512e7722568`. For booted package `kdali8nvw1p50qml365rk2z7wpmpgrg7-surface-mainline-7.4.0-rc4`, use its raw ARM64 `Image` with offsets from `_text` in its own `System.map`. The bytes spanning `__start_notes` to `__stop_notes` match `/sys/kernel/notes` exactly. Compare with the previous reviewed Image, identified the same way: both IPCC routines moved; in `irq_fn` (192 bytes) and `pm_resume` (128 bytes) only the relative `bl` encodings differ, targeting the same mapping, dispatch and stack-check routines. Disassembly confirms `irq_fn+0x2c` still reads the already-loaded `w19` before the `+0x54` ACK, and `pm_resume+0x48` still sees `w4` including the sentinel. Loaded `qcom_battmgr` note hash is unchanged. The recorder explicitly accepts those two known kernel note hashes, not the release string alone.
+
+Preflight observed `s2idle [deep]`, suspend success/fail `0/0`, external power and DP-2 connected, and the existing docked/AC lid actions both `ignore`. The independent user observer (`denali-gen22-lid-timeline.service`) recorded an initial snapshot under `~/.local/state/denali-sleep/gen22-bedtime.*` and is capped at 36 hours. The attended arm then passed the live awake IRQ-chain check (`/var/log/denali-wake-route.WYnyOoB7/`) and reported both root services ready at **02:23:34–35 CST**, still `pm_test=[none]`, success/fail `0/0`. The one-shot trace is `/var/log/denali-wake-route.4ea5Lpa9/`, the independent ring `/var/log/denali-long-wake.y3cvbKUj/`, and the user lid/timeline is `~/.local/state/denali-sleep/gen22-bedtime.fWp0IaFz/`, boot `d06310d5-85f5-4bde-b96c-fecdd07c5b82`. This verifies readiness only. No suspend was requested by the tools and no previously collected archive was replaced.
+
 Read the two traces together: if a different identifiable IRQ appears
 before the LPASS route, take that path to source rather than treating
 `0x81` as the trigger. If the LPASS route is first and carries `0x81`

@@ -16,7 +16,13 @@ case $mode in
 esac
 [[ $EUID == 0 && $(uname -rm) == '7.4.0-rc4-Surface aarch64' ]] || exit 2
 check_id() { printf '%s  %s\n' "$1" "$2" | sha256sum --check --status; }
-check_id 50cc2d9d8486d9adba28388768d775fcb0a65e98e0890ad2492c27712d9bee92 /sys/kernel/notes || { echo 'Unreviewed kernel ELF.' >&2; exit 2; }
+# Gen 22's SysV IPC rebuild relocated the IPCC routines but kept the
+# reviewed instruction offsets and registers (checked against Image/System.map).
+if ! check_id 50cc2d9d8486d9adba28388768d775fcb0a65e98e0890ad2492c27712d9bee92 /sys/kernel/notes &&
+   ! check_id 658eecba16fdf325c4cde697650044035b89d6885f1fca2eccbce512e7722568 /sys/kernel/notes; then
+    echo 'Unreviewed kernel ELF.' >&2
+    exit 2
+fi
 check_id 8a609e4cc30791c9425bfe63b83889f063d43b1519289216d5e8a97f99e56793 /sys/module/qcom_battmgr/notes/.note.gnu.build-id || { echo 'Unreviewed battery module.' >&2; exit 2; }
 root=/sys/kernel/tracing
 name=denali_route_$$
