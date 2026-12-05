@@ -20,29 +20,20 @@
 | [publicbeta manifest](https://client-update.fastly.steamstatic.com/steam_client_publicbeta_linuxarm64) | build `1796257707`，manifest SHA-256 `4724efa3087ce88caf35da8dd22ba593d31763a92b19660911a999b4da134576` |
 | publicbeta `bins_linuxarm64_linuxarm64` | 实际下载 ZIP，SHA-256 `3facfd9bd9f046bdeb3e0765e031df4cc7d2b1237dba9d807e443cdb1bde6634` 与清单一致。`steamrtarm64/steam` 为 10,222,920 字节，ELF `e_machine=183`（AArch64），程序头 `PT_INTERP` 就是上述 loader 路径。别误拿只有 shell 和协议文本的 `steam_linuxarm64` ZIP。 |
 
-下面是**待实施**的最小接法，两段分别放在消费方 `flakes` 的 inputs 和仅 Surface 启用的配置，不改硬件 flake 的日用依赖，也不把 overlay 加到 Deck/macOS 等其他包集：
+实际接法在 `flakes` `34a5165`：上面提交作为 `steam-arm64-src`，设置 `flake = false`。`hosts/surface/steam-arm64.nix` 只用 `callPackage` 组装原生 beta 客户端、Valve Runtime/FHS 和 `guest = false` 的启动器。未导入上游 overlay/module 或启用全局 binfmt、挂载、微型虚拟机或防火墙规则。不使用原本只在 x86-64 开启的 `programs.steam.enable`。稳定/公测是客户端频道，和逐游戏的 Proton 选择无关。
 
-```nix
-# flakes/flake.nix 的 inputs
-steam-arm64-nix = {
-  url = "github:Daaboulex/steam-arm64-nix/919d4c9170f9211793fa05854aedf8ffbd233c6f";
-  inputs.nixpkgs.follows = "nixpkgs";
-};
-```
+在 Surface 上原生构建并按普通 `nixos-rebuild switch --flake .#surface --max-jobs 1 --cores 4` 部署到 Gen 21，未重启。客户端在 Niri 会话走 4 KiB host 启动；**没到登录页**。
 
-```nix
-# Surface-only opt-in；在现有 hosts/surface 模块（有 inputs 参数）中
-# 仅取包，不导入开启系统级 binfmt、挂载或防火墙的配置。
-environment.systemPackages = [
-  (inputs.steam-arm64-nix.packages.aarch64-linux.steam-arm64-beta.override {
-    guest = false;
-  })
-];
-```
+### 12 月 6 日：已定位登录前卡住的原因
 
-稳定版对照可取同一输入的 `packages.aarch64-linux.steam-arm64-host`。**不需要 `programs.steam.enable = true`**：本机的共享 desktop 配置只在 x86_64 开这个选项，`flakes/tests/surface.nix` 也明确排除传统 Steam。前述包在独立包集内提供，不安装 x86 fallback 或系统 FEX。`stable`/`publicbeta` 是客户端频道，和 Proton 的游戏级选择无关；已初始化的 Steam root 由客户端自己的设置决定频道。
+原生客户端尚未起 webhelper 就报 semaphore creation failed。只追踪 IPC 系统调用，捕捉到两次 `semget(..., IPC_CREAT|IPC_EXCL, ...) = -1 ENOSYS`；运行中的 `/proc/config.gz` 有 `# CONFIG_SYSVIPC is not set`。这不是 POSIX mqueue、图形、账号或 FEX 故障。`surface.nix` `6b8e6c1` 补 `CONFIG_SYSVIPC=y` 与 `SYSVIPC_SYSCTL`，不启用 AArch32 compat，不模拟信号量；`flakes` `62ad71e` 固定硬件输入，Surface 已开始构建候选，尚未部署候选或重启。启动新内核后核对 `/proc/config.gz` 并观察登录；登录必须由机主在 Steam 本地完成。旧 `deep` 追踪绑定精确内核/模块 ELF，新内核不能直接使用旧指令偏移。原始诊断保留在目标机 `~/.local/state/denali-steam/host-launch.QVRS638i/`，不入 Git。
 
-本地在消费方锁定的 nixpkgs `085af13c…` 上，用所审阅提交的 `overlay.nix` 构造独立 aarch64-linux 包集。求值成功：beta 种子为 `lh7d0jv50s482agqp4mm9ih2jbi9gj3r-steam-arm64-client-beta-1796257707.drv`，`pkgs.steam-arm64-beta.override { guest = false; }` 为 `1a5jjsri8g1vv7p4z538i34h1npa0l1f-steam-arm64-beta-host.drv`，目标 `aarch64-linux`。这不是完整 Surface 系统求值，也**尚未在 Surface 原生构建或运行**。 实施时先锁 input，在 Surface 构建候选系统并检查闭包（无 muvm、无 x86 客户端、无新增全局 binfmt），再按常规 `nixos-rebuild switch --flake .#surface --max-jobs 1 --cores 4`。无需为 Steam 重启或打开端口。
+构建前查 kernel.org 两条树：mainline `v7.4-rc5`（`fe6ff8d5…`），`next-20261204`（`29beb21c…`）。部分文件重查 HTTP 429，不当作无更新。结合 12 月 5 日已记录的唤醒路径筛查，本次因现有内核早已实现 SysV IPC、仅因关闭配置导致失败，保留 `v7.4-rc4`，不混入内核版本升级。
+
+### 直接取上游的 FEX 和 Proton
+
+- [FEX 2612](https://github.com/FEX-Emu/FEX/releases/tag/FEX-2612) 源码 `76adaa0f…`；GitHub tag 只有源码，但项目的 [Launchpad PPA](https://launchpad.net/~fex-emu/+archive/ubuntu/fex) 提供 `fex-emu-armv8.2_2612-1~n_arm64.deb`。在 Surface 验证 PPA `InRelease` 签名（键 `EDB98BFE8A2310DC9C4A376E76DBFEBEA206F5AC`）、索引与包 SHA-256 `97c0e90981172502073cc2c5050bc0d22d80f9f6a6e1f9ea29cc480a92aa22fa`。只在私有测试目录解包，以 `patchelf` 给 `FEX`/`FEXServer` 的临时副本设置宿主 AArch64 glibc loader 与 `libstdc++` 路径。显式调用 `./FEX <guest-ELF>`，静态 x86-64 测试输出 `DENALI_FEX_2612_X86_64_OK`、退出码 42。可用 `python3 tests/denali-fex-x86-probe.py <guest-ELF>` 生成同一测试文件。只验证 CPU 转译；不证明 rootfs、GPU 或实际游戏通过。这个 Linux FEX 不是 Proton 的 Windows DLL/UnixLib，不能拿来替换它。
+- [Valve Proton 11.0-3](https://github.com/ValveSoftware/Proton/releases/tag/proton-11.0-3) 是当时最新编号版，GitHub 没有可直接安装的 ARM64 redist。[Experimental 11 源码](https://github.com/ValveSoftware/Proton/tree/9b2d233cff80aa4070bcd0b75eb784bee7d691e4) 的 FEX gitlink `efe2bb7c…`、Wine `9e1b158b…`。官方路线是原生 ARM64 用它指定的 SteamRT4 SDK 容器，`configure.sh --target-arch=arm64` 后 `make redist`，完整工具再放进 `compatibilitytools.d`。先建立无改动的 Experimental 基线，再另做 2612 子模块组合验证，不能把它称作 Valve 官方二进制。Surface 有 rootless UID/GID 映射，但还没有 Podman/Docker 命令，尚未开始 Proton 构建。
 
 ## 怎么验收（不要把系统 FEX 当成 Steam FEX）
 

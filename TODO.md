@@ -14,9 +14,9 @@
 
 ## TODO-#2：Surface 上的原生 ARM64 Steam 与 FEX
 
-- [x] [调研记录与 NixOS 接入方案](docs/denali-steam-arm64.md)：已从 Valve CDN 核对原生 AArch64 客户端，并审阅现有 NixOS 4 KiB host 启动器；尚未在 Surface 安装或实测。
-- [ ] 在 `flakes` 仅为 Surface 启用原生客户端：锁定启动器、原生构建，在 Niri 中验收商店/库和重新启动。不引入 x86 Steam 客户端、Box 路线或微型虚拟机。
-- [ ] 由 Steam 管理工具，分开实测 **Windows x64 → ARM64 Proton 内置 FEX** 与 **Linux x86-64 → Steam FEX 工具**；后一条单独验证客体 rootfs 和图形驱动。两条均要确认真机 Adreno 渲染，不以 nixpkgs 的 FEX 版本限制实验。
+- [x] [调研记录与 NixOS 接入方案](docs/denali-steam-arm64.md)：已从 Valve CDN 核对 AArch64 ELF；原生 FHS 启动器已构建并部署到 Surface Gen 21。
+- [ ] **先登录。** 已抓到原生客户端 `semget()` 返回 `ENOSYS`；用仅补 System V IPC 的候选内核，启动后在 Niri 中实测登录、商店/库、退出重开。不引入 x86 客户端、Box 或微型虚拟机。
+- [ ] **直接取上游。** 已校验并解包项目官方 FEX 2612 ARM64；单独实测 Linux x86 与 Adreno 渲染。Valve 最新 Proton GitHub 发布没有 ARM64 redist，走官方 Experimental 源码/SteamRT SDK 构建完整 ARM64 工具，并另外验证匹配 2612；不用 nixpkgs 版 FEX，不以 Steam 库里当前版本限制实验。
 - [ ] 用 `compatibilitytools.d` 并存一个独立 ARM64 测试版本，验证逐游戏切换与退回，不覆盖 Steam 管理的官方工具。
 
 ## #4：Minecraft 26.3 无法启动（已修复）
