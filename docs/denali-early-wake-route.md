@@ -1,6 +1,6 @@
 # Denali premature `deep` return: distinguish the interrupt route from the cause
 
-Scope: non-5G OLED Surface Pro 11, Gen 15 runtime, kernel
+Scope: non-5G OLED Surface Pro 11, Gen 15 and Gen 22 runtimes, kernel
 `b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f` (`7.4.0-rc4-Surface`),
 UEFI `175.449.235`. This is an observation tool, **not** a wake-policy
 change. Keep the OLED-gated touch recovery; red flash is separate.
@@ -151,6 +151,25 @@ paths and notification types were visible in that same window.
 The SysV IPC rebuild kept `7.4.0-rc4-Surface` but changed the kernel notes SHA-256 to `658eecba16fdf325c4cde697650044035b89d6885f1fca2eccbce512e7722568`. For booted package `kdali8nvw1p50qml365rk2z7wpmpgrg7-surface-mainline-7.4.0-rc4`, use its raw ARM64 `Image` with offsets from `_text` in its own `System.map`. The bytes spanning `__start_notes` to `__stop_notes` match `/sys/kernel/notes` exactly. Compare with the previous reviewed Image, identified the same way: both IPCC routines moved; in `irq_fn` (192 bytes) and `pm_resume` (128 bytes) only the relative `bl` encodings differ, targeting the same mapping, dispatch and stack-check routines. Disassembly confirms `irq_fn+0x2c` still reads the already-loaded `w19` before the `+0x54` ACK, and `pm_resume+0x48` still sees `w4` including the sentinel. Loaded `qcom_battmgr` note hash is unchanged. The recorder explicitly accepts those two known kernel note hashes, not the release string alone.
 
 Preflight observed `s2idle [deep]`, suspend success/fail `0/0`, external power and DP-2 connected, and the existing docked/AC lid actions both `ignore`. The independent user observer (`denali-gen22-lid-timeline.service`) recorded an initial snapshot under `~/.local/state/denali-sleep/gen22-bedtime.*` and is capped at 36 hours. The attended arm then passed the live awake IRQ-chain check (`/var/log/denali-wake-route.WYnyOoB7/`) and reported both root services ready at **02:23:34–35 CST**, still `pm_test=[none]`, success/fail `0/0`. The one-shot trace is `/var/log/denali-wake-route.4ea5Lpa9/`, the independent ring `/var/log/denali-long-wake.y3cvbKUj/`, and the user lid/timeline is `~/.local/state/denali-sleep/gen22-bedtime.fWp0IaFz/`, boot `d06310d5-85f5-4bde-b96c-fecdd07c5b82`. This verifies readiness only. No suspend was requested by the tools and no previously collected archive was replaced.
+
+### December 6 overnight result: first delivered IRQ, not a firmware cause
+
+Kernel journal: `PM: suspend entry (deep)` at **02:26:51**, `PM: suspend exit` at **07:31:56 CST**. The user timeline measured **18,301.728 s** asleep, one success, zero kernel failures. At return logind reported the lid closed, AC present, docked and DP-2 connected. `Lid opened` did not arrive until **12:51:14**. The three earlier `ExecStartPre` refusals at 02:25–02:26 were active client audio streams; `systemd-sleep` had not yet run and those are not extra sleep returns.
+
+The one-shot service saved successfully at 07:32:06. The parser accepted **748/748 records** with complete, zero per-CPU loss counters. On CPU 0, relative to `syscore_resume end` in this trace:
+
+| Offset | First records on return |
+| ---: | --- |
+| +17 µs | IRQ 13 `408000.mailbox` (GIC INTID 261) |
+| +34 µs | IPCC ID `0x00030000` (LPASS `3:0`), **before clear** |
+| +46 µs | IRQ **254** `glink-smem` (Linux IRQ numbering differs from Gen 15) |
+| +80 µs | battery information notification `0x81` |
+| +105 µs | IRQ 11 `arch_timer`, **after** the mailbox chain |
+| +464 µs | first secondary `CPU_ON` begins |
+
+The independent ring retained **618/618** records with zero losses. It recorded the same `0x81`, then `qcom-battmgr-bat` wakeup-source activation 12 µs later. Neither recorder saw `pm_system_irq_wakeup` in the return window. The later IPCC noirq read saw `0xffffffff` (empty), consistent with the earlier ACK. This answers whether the battery route arrived only late in Linux resume: **it was the first delivered IRQ we could see**. It does not establish what caused firmware to leave `deep`; a queued message can also be delivered first. The next useful evidence would be a documented X1E/Denali firmware wake-reason latch or a supported selective policy with a controlled comparison, not another identical trace or disabling the shared mailbox.
+
+Touch diagnosis is separate: first A1 timed out while closed, retry 2/3 initialized after opening at 12:51, and a valid HEAT frame arrived. This is not an owner finger-input or red-flash observation for this night. Raw records are private on Surface: `~/.local/state/denali-sleep/gen22-bedtime.fWp0IaFz/readback.f73n6O7r/` (`route/`, `ring/`, journal extracts and timeline). Both trace units and the timeline observer were inactive after readback; nothing was rearmed.
 
 Read the two traces together: if a different identifiable IRQ appears
 before the LPASS route, take that path to source rather than treating
