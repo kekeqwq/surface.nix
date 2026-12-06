@@ -19,7 +19,7 @@
 - [ ] **登录后验收。** Steam 已能从账号库安装《泰拉瑞亚》；商店和退出重开仍单独验收。
 - [ ] **《泰拉瑞亚》完整验收：库内可重复启动且有声。** 手工 FEX 2612 已进世界、机主确认流畅，但没有声音；第二次从 Steam 点启动失败。已定位库内失败的 rootfs 路径，并用游戏自带 SDL3 复现 PipeWire 后端开流失败、确认 PulseAudio 后端经 `pipewire-pulse` 链到 FullIO 扬声器。参见[持久化及验收方案](docs/denali-steam-arm64.md#12-月-6-日复查声音与再次启动)；两项均待游戏实测，不把零音量探针视为听到声音。
 - [ ] **Windows 样本：《辐射：新维加斯》**（Steam `22380`，Win32 / D3D9）。用原版验证 ARM64 Proton 的 32 位路径、Adreno 硬件 3D、声音和库内重启；只作验收，不进入 Nix 配置。
-- [ ] **复现环境，不打包游戏。** `flakes` 候选已原生构建固定的 FEX 2612、Arch rootfs 和 Steam 启动器，独立 FEX 及 Steam Soldier 容器均枚举到 Adreno/Turnip。Valve Experimental `9b2d233` 的 ARM64 构建入口和 SteamRT4 SDK digest 已固定；待完整 redist，以独立工具接入 Steam，不替换 Valve 工具。库内直接启动、实际声音和重启持久性仍待验收。
+- [ ] **复现环境，不打包游戏。** `flakes` 候选已原生构建固定的 FEX 2612、Arch rootfs 和 Steam 启动器，独立 FEX 及 Steam Soldier 容器均枚举到 Adreno/Turnip。Valve Experimental `9b2d233` 的 ARM64 构建入口和 SteamRT4 SDK digest 已固定；干净重建已产出校验通过的 redist；机主确认构建时 Chrome 听感、温度均正常。`flakes` `d7d05be` 已构建独立工具集成，不替换 Valve 工具；待安装并验收工具可见、库内直接启动、实际声音与重启持久性。
 - [ ] 用 `compatibilitytools.d` 并存一个独立 ARM64 测试版本，验证逐游戏切换与退回，不覆盖 Steam 管理的官方工具。
 
 ## #4：Minecraft 26.3 无法启动（已修复）
