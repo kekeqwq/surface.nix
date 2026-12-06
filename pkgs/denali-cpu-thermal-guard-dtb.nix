@@ -11,6 +11,16 @@ runCommand "denali-cpu-thermal-guard-dtb" { nativeBuildInputs = [ dtc ]; } ''
   thermal=/thermal-zones
   tripName=denali-passive-trip
   mapName=denali-passive-map
+  hardTripName=denali-minimum-frequency-trip
+  hardMapName=denali-minimum-frequency-map
+  # Millidegrees C. Throttle early, then select the lowest CPU frequency
+  # allowed by the cooling driver, without requesting a shutdown.
+  passive=70000
+  hardPassive=80000
+  hysteresis=5000
+  # Do not spend the first several step_wise iterations just below max.
+  # The three qualified cpufreq cooling devices have 12/13/13 states.
+  firstCoolingState=6
 
   dtc -q -s -I dtb -O dts "$src" >original.dts
   # Allocate new local references above all existing FDT phandles.
@@ -25,9 +35,9 @@ runCommand "denali-cpu-thermal-guard-dtb" { nativeBuildInputs = [ dtc ]; } ''
 
   for cluster in 0 1 2; do
     case $cluster in
-      0) cpu=/cpus/cpu@0 ;;
-      1) cpu=/cpus/cpu@10000 ;;
-      2) cpu=/cpus/cpu@20000 ;;
+      0) cpu=/cpus/cpu@0; maxCoolingState=12 ;;
+      1) cpu=/cpus/cpu@10000; maxCoolingState=13 ;;
+      2) cpu=/cpus/cpu@20000; maxCoolingState=13 ;;
     esac
     test "$(fdtget -t u "$src" "$cpu" '#cooling-cells')" = 2
     cpuPhandle=$(fdtget -t x "$src" "$cpu" phandle)
@@ -45,21 +55,38 @@ runCommand "denali-cpu-thermal-guard-dtb" { nativeBuildInputs = [ dtc ]; } ''
       ! fdtget -p "$src" "$maps" >/dev/null 2>&1
 
       point=$(printf '%x' "$next")
-      next=$((next + 1))
-      fdtput -t u "$outDtb" "$z" polling-delay-passive 200
+      hardPoint=$(printf '%x' "$((next + 1))")
+      hardState=$(printf '%x' "$maxCoolingState")
+      next=$((next + 2))
+      fdtput -t u "$outDtb" "$z" polling-delay-passive 100
       fdtput -c "$outDtb" "$trips/$tripName"
-      fdtput -t u "$outDtb" "$trips/$tripName" temperature 85000
-      fdtput -t u "$outDtb" "$trips/$tripName" hysteresis 2000
+      fdtput -t u "$outDtb" "$trips/$tripName" temperature "$passive"
+      fdtput -t u "$outDtb" "$trips/$tripName" hysteresis "$hysteresis"
       fdtput -t s "$outDtb" "$trips/$tripName" type passive
       fdtput -t x "$outDtb" "$trips/$tripName" phandle "$point"
       fdtput -cp "$outDtb" "$maps/$mapName"
       fdtput -t x "$outDtb" "$maps/$mapName" trip "$point"
-      fdtput -t x "$outDtb" "$maps/$mapName" cooling-device "$cpuPhandle" ffffffff ffffffff
+      fdtput -t x "$outDtb" "$maps/$mapName" cooling-device "$cpuPhandle" "$firstCoolingState" ffffffff
       test "$(fdtget -t s "$outDtb" "$trips/$tripName" type)" = passive
-      test "$(fdtget -t u "$outDtb" "$trips/$tripName" temperature)" = 85000
-      test "$(fdtget -t u "$outDtb" "$trips/$tripName" hysteresis)" = 2000
+      test "$(fdtget -t u "$outDtb" "$trips/$tripName" temperature)" = "$passive"
+      test "$(fdtget -t u "$outDtb" "$trips/$tripName" hysteresis)" = "$hysteresis"
+      test "$(fdtget -t u "$outDtb" "$trips/$critical" temperature)" = 115000
+      test "$(fdtget -t u "$outDtb" "$z" polling-delay-passive)" = 100
       test "$(fdtget -t x "$outDtb" "$maps/$mapName" trip)" = "$(fdtget -t x "$outDtb" "$trips/$tripName" phandle)"
-      test "$(fdtget -t x "$outDtb" "$maps/$mapName" cooling-device)" = "$cpuPhandle ffffffff ffffffff"
+      test "$(fdtget -t x "$outDtb" "$maps/$mapName" cooling-device)" = "$cpuPhandle $firstCoolingState ffffffff"
+      fdtput -c "$outDtb" "$trips/$hardTripName"
+      fdtput -t u "$outDtb" "$trips/$hardTripName" temperature "$hardPassive"
+      fdtput -t u "$outDtb" "$trips/$hardTripName" hysteresis "$hysteresis"
+      fdtput -t s "$outDtb" "$trips/$hardTripName" type passive
+      fdtput -t x "$outDtb" "$trips/$hardTripName" phandle "$hardPoint"
+      fdtput -cp "$outDtb" "$maps/$hardMapName"
+      fdtput -t x "$outDtb" "$maps/$hardMapName" trip "$hardPoint"
+      fdtput -t x "$outDtb" "$maps/$hardMapName" cooling-device "$cpuPhandle" "$hardState" "$hardState"
+      test "$(fdtget -t s "$outDtb" "$trips/$hardTripName" type)" = passive
+      test "$(fdtget -t u "$outDtb" "$trips/$hardTripName" temperature)" = "$hardPassive"
+      test "$(fdtget -t u "$outDtb" "$trips/$hardTripName" hysteresis)" = "$hysteresis"
+      test "$(fdtget -t x "$outDtb" "$maps/$hardMapName" trip)" = "$(fdtget -t x "$outDtb" "$trips/$hardTripName" phandle)"
+      test "$(fdtget -t x "$outDtb" "$maps/$hardMapName" cooling-device)" = "$cpuPhandle $hardState $hardState"
       printf '%s\n' "$z" >>zones
     done
   done
@@ -68,7 +95,7 @@ runCommand "denali-cpu-thermal-guard-dtb" { nativeBuildInputs = [ dtc ]; } ''
   cp "$outDtb" restored.dtb
   while read -r z; do
     fdtput -d restored.dtb "$z" polling-delay-passive
-    fdtput -r restored.dtb "$z/trips/$tripName" "$z/cooling-maps"
+    fdtput -r restored.dtb "$z/trips/$tripName" "$z/trips/$hardTripName" "$z/cooling-maps"
   done <zones
   dtc -q -s -I dtb -O dts restored.dtb >restored.dts
   cmp original.dts restored.dts

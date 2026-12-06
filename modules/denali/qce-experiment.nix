@@ -30,7 +30,7 @@ in
       the Denali OLED power experiment which disables the ICE used only by disabled UFS
     '';
     cpuThermalGuard = lib.mkEnableOption ''
-      the Denali OLED 85°C passive CPU frequency guard on the validated native-touch/QCE/ICE DTB
+      the Denali OLED kernel CPU thermal guard on the validated native-touch/QCE/ICE DTB
     '';
   };
 
