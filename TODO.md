@@ -12,15 +12,6 @@
 - [x] **12 月 6 日 Gen 22 睡前通知后的被动记录。** 核验新内核探针后，仅为机主这次正常睡眠布防。当天 07:31:56 用户时间线记录唯一一次 `deep` 返回，仍合盖、接外电、DP-2 已连接；实际睡了 18,301.728 秒（5 小时 5 分 2 秒），成功/失败 `0/0 → 1/0`。这又是一次提前醒，不是新的睡眠失败，也不是修复验收。12:51:14 才开盖。[双记录已读回](docs/denali-early-wake-route.md#december-6-overnight-result-first-delivered-irq-not-a-firmware-cause)，本轮监控已停止。
 - [ ] **红闪单独跟踪。** 同一次机主看到红闪，与提前醒是否同一原因未证实；不与唤醒修复一起改。
 
-## TODO-#2：Surface 上的原生 ARM64 Steam 与 FEX
-
-- [x] [调研记录与 NixOS 接入方案](docs/denali-steam-arm64.md)：已从 Valve CDN 核对 AArch64 ELF；原生 FHS 启动器已构建并部署到 Surface Gen 21。
-- [x] **原生客户端进入登录画面。** Gen 22 启用 System V IPC 后，`semget()` 实测通过；Niri 已显示并聚焦 `Sign in to Steam`。未引入 x86 客户端、Box 或微型虚拟机。
-- [ ] **登录后验收。** Steam 已能从账号库安装《泰拉瑞亚》；商店和退出重开仍单独验收。
-- [x] **原版游戏实测。** 机主验收《泰拉瑞亚》（Linux x86-64 / FEX）与《辐射：新维加斯》（Steam `22380`，Win32 / D3D9 / ARM64 Proton）均正常游玩；两款游戏均只从 Steam 安装，不进入 Nix。游戏实测与独立的退出重开、工具回退和重启持久性核验分别记录。
-- [ ] **复现环境，不打包游戏。** `flakes` 候选已原生构建固定的 FEX 2612、Arch rootfs 和 Steam 启动器，独立 FEX 及 Steam Soldier 容器均枚举到 Adreno/Turnip。Valve Experimental `9b2d233` 的 ARM64 构建入口和 SteamRT4 SDK digest 已固定；干净重建已产出校验通过的 redist；机主确认构建时 Chrome 听感、温度均正常。`flakes` `d7d05be` 的独立工具已安装，Steam 确认注册，两款游戏实测通过；重启后持久性另验。
-- [ ] 用 `compatibilitytools.d` 并存一个独立 ARM64 测试版本，验证逐游戏切换与退回，不覆盖 Steam 管理的官方工具。
-
 ## #4：Minecraft 26.3 无法启动（已修复）
 
 - [x] 定位首次崩溃：Prism Launcher 11.1.1、Java 25 与 LWJGL 3.4.3 使用原生 ARM64，但是 `NativeLibrariesBootstrap.loadFreeType()` 在图形初始化前找不到 `libfreetype.so`。Surface 本地崩溃报告 `crash-2026-11-29_00.53.00-client.txt`；不是已证实的 Adreno/Mesa 问题。
