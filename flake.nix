@@ -363,7 +363,11 @@
           experiment=$(modinfo -b ${candidate.system.modulesTree} -k ${release} -n qcom_battmgr)
           case "$stock" in */kernel/drivers/power/supply/qcom_battmgr.ko*) ;; *) exit 1;; esac
           case "$(readlink -f "$experiment")" in ${battmgrComparison}/lib/modules/${release}/updates/qcom_battmgr.ko*) ;; *) exit 1;; esac
-          test -n "$(modinfo -F signer "$experiment")"
+          # Kbuild's ephemeral signing cert need not have a printable CN.
+          test "$(modinfo -F sig_id "$experiment")" = 'PKCS#7'
+          ${dailyPkgs.python3}/bin/python3 -c 'from pathlib import Path; import sys; cert, ring = map(Path, sys.argv[1:]); assert cert.stat().st_size and cert.read_bytes() in ring.read_bytes()' \
+            ${battmgrComparison}/lib/modules/${release}/updates/qcom_battmgr.ko.cer \
+            ${candidate.system.modulesTree}/lib/modules/${release}/modules.cer
           printf '%s\n' "$stock" "$experiment" > "$out"
         '';
         denali-fullio-suspend =
