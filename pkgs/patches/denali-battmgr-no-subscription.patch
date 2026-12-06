@@ -1,14 +1,16 @@
 --- a/drivers/power/supply/qcom_battmgr.c
 +++ b/drivers/power/supply/qcom_battmgr.c
-@@ -10,6 +10,7 @@
+@@ -9,7 +9,9 @@
+ #include <linux/module.h>
  #include <linux/mutex.h>
  #include <linux/nvmem-consumer.h>
++#include <linux/of.h>
  #include <linux/of_device.h>
 +#include <linux/timekeeping.h>
  #include <linux/power_supply.h>
  #include <linux/property.h>
  #include <linux/soc/qcom/pdr.h>
-@@ -325,6 +326,8 @@
+@@ -325,6 +327,8 @@
  	struct completion ack;
  
  	bool service_up;
@@ -17,7 +19,7 @@
  
  	struct qcom_battmgr_info info;
  	struct qcom_battmgr_status status;
-@@ -477,10 +480,14 @@
+@@ -477,10 +481,14 @@
  
  	mutex_lock(&battmgr->lock);
  
@@ -33,7 +35,7 @@
  		battmgr->info.valid = true;
  	}
  
-@@ -1632,7 +1639,10 @@
+@@ -1632,7 +1640,10 @@
  
  	if (state == SERVREG_SERVICE_STATE_UP) {
  		battmgr->service_up = true;
@@ -45,7 +47,7 @@
  	} else {
  		battmgr->service_up = false;
  	}
-@@ -1685,6 +1695,10 @@
+@@ -1685,6 +1696,10 @@
  	else
  		battmgr->variant = QCOM_BATTMGR_SM8350;
  
