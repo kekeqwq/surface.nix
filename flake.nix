@@ -96,6 +96,15 @@
         ];
       };
       mainlineDailyPackages = dailyPkgs.linuxPackagesFor mainlineDailyKernel;
+      battmgrComparison = mainlineDailyPackages.callPackage ./pkgs/denali-battmgr-comparison.nix { };
+      battmgrComparisonModule = { config, ... }: {
+        assertions = [{
+          assertion = config.surface.devices.denali.enable &&
+            config.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath;
+          message = "The Denali battery subscription comparator requires the matching daily kernel.";
+        }];
+        boot.extraModulePackages = [ battmgrComparison ];
+      };
       mainlineDailyZfs = import ./pkgs/openzfs-mainline.nix {
         pkgs = dailyPkgs;
         lib = dailyPkgs.lib;
@@ -282,6 +291,8 @@
       overlays.default = overlay;
       nixosModules.default = ./modules/denali.nix;
       nixosModules.denali-native-touch = nativeTouch;
+      # Explicit import only; keep the stock driver in the daily and Live systems.
+      nixosModules.denali-battmgr-comparison = battmgrComparisonModule;
       nixosModules.denali-qce-experiment = {
         imports = [
           nativeTouch
@@ -311,6 +322,7 @@
       };
       packages.${system} = packages // {
         # Neither the installed host nor the Live image selects these by default.
+        denali-battmgr-comparison = battmgrComparison;
         denali-touch-candidate = touchModule;
         denali-touch-a1-diagnostic = touchA1Diagnostic;
         denali-touch-panel-retry = touchPanelRetry;
@@ -342,6 +354,18 @@
             };
       };
       checks.${system} = {
+        denali-battmgr-comparison = let
+          candidate = (dailySystem.extendModules { modules = [ battmgrComparisonModule ]; }).config;
+          release = mainlineDailyKernel.modDirVersion;
+        in dailyPkgs.runCommand "denali-battmgr-comparison-selection" { nativeBuildInputs = [ dailyPkgs.kmod ]; } ''
+          set -eu
+          stock=$(modinfo -b ${dailyBoot.system.modulesTree} -k ${release} -n qcom_battmgr)
+          experiment=$(modinfo -b ${candidate.system.modulesTree} -k ${release} -n qcom_battmgr)
+          case "$stock" in */kernel/drivers/power/supply/qcom_battmgr.ko*) ;; *) exit 1;; esac
+          case "$(readlink -f "$experiment")" in ${battmgrComparison}/lib/modules/${release}/updates/qcom_battmgr.ko*) ;; *) exit 1;; esac
+          test -n "$(modinfo -F signer "$experiment")"
+          printf '%s\n' "$stock" "$experiment" > "$out"
+        '';
         denali-fullio-suspend =
           let
             lib = dailyPkgs.lib;

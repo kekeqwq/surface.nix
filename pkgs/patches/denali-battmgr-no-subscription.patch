@@ -1,0 +1,58 @@
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -10,6 +10,7 @@
+ #include <linux/mutex.h>
+ #include <linux/nvmem-consumer.h>
+ #include <linux/of_device.h>
++#include <linux/timekeeping.h>
+ #include <linux/power_supply.h>
+ #include <linux/property.h>
+ #include <linux/soc/qcom/pdr.h>
+@@ -325,6 +326,8 @@
+ 	struct completion ack;
+ 
+ 	bool service_up;
++	bool denali_no_subscription;
++	time64_t info_expires;
+ 
+ 	struct qcom_battmgr_info info;
+ 	struct qcom_battmgr_status status;
+@@ -477,10 +480,14 @@
+ 
+ 	mutex_lock(&battmgr->lock);
+ 
+-	if (!battmgr->info.valid) {
++	/* Without push invalidation, refresh info on demand, not on a timer. */
++	if (!battmgr->info.valid || (battmgr->denali_no_subscription &&
++				     ktime_get_boottime_seconds() >= battmgr->info_expires)) {
+ 		ret = qcom_battmgr_update_info(battmgr);
+ 		if (ret < 0)
+ 			goto out_unlock;
++		if (battmgr->denali_no_subscription)
++			battmgr->info_expires = ktime_get_boottime_seconds() + 60;
+ 		battmgr->info.valid = true;
+ 	}
+ 
+@@ -1632,7 +1639,10 @@
+ 
+ 	if (state == SERVREG_SERVICE_STATE_UP) {
+ 		battmgr->service_up = true;
+-		schedule_work(&battmgr->enable_work);
++		if (battmgr->denali_no_subscription)
++			dev_info(battmgr->dev, "Denali comparator: not requesting battery push notifications\n");
++		else
++			schedule_work(&battmgr->enable_work);
+ 	} else {
+ 		battmgr->service_up = false;
+ 	}
+@@ -1685,6 +1695,10 @@
+ 	else
+ 		battmgr->variant = QCOM_BATTMGR_SM8350;
+ 
++	/* Only the explicitly packaged comparator, only Denali OLED. */
++	battmgr->denali_no_subscription = battmgr->variant == QCOM_BATTMGR_X1E80100 &&
++					  of_machine_is_compatible("microsoft,denali-oled");
++
+ 	ret = qcom_battmgr_charge_control_thresholds_init(battmgr);
+ 	if (ret < 0)
+ 		return dev_err_probe(dev, ret,
