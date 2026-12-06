@@ -11,7 +11,8 @@ stdenv.mkDerivation {
     cp ${kernel.src}/drivers/power/supply/qcom_battmgr.c drivers/power/supply/
     patch --fuzz=0 -p1 < ${./patches/denali-battmgr-no-subscription.patch}
     cd drivers/power/supply
-    printf 'obj-m := qcom_battmgr.o\n' > Makefile
+    mv qcom_battmgr.c denali_battmgr_compare.c
+    printf 'obj-m := denali_battmgr_compare.o\n' > Makefile
   '';
   nativeBuildInputs = kernel.moduleBuildDependencies ++ [ kmod ];
   dontConfigure = true;
@@ -19,15 +20,15 @@ stdenv.mkDerivation {
   dontPatchELF = true;
   buildPhase = ''
     make -C ${kdir} M="$PWD" ${lib.escapeShellArgs kernelModuleMakeFlags} W=1 -j"$NIX_BUILD_CORES" modules
-    test "$(modinfo -F name qcom_battmgr.ko)" = qcom_battmgr
-    modinfo -F alias qcom_battmgr.ko | grep -Fx 'auxiliary:pmic_glink.power-supply'
+    test "$(modinfo -F name denali_battmgr_compare.ko)" = denali_battmgr_compare
+    modinfo -F alias denali_battmgr_compare.ko | grep -Fx 'auxiliary:pmic_glink.power-supply'
   '';
   installPhase = ''
     make -C ${kdir} M="$PWD" ${lib.escapeShellArgs kernelModuleMakeFlags} INSTALL_MOD_DIR=updates \
       INSTALL_MOD_PATH="$out" DEPMOD=true modules_install
     dir="$out/lib/modules/${kernel.modDirVersion}"
     rm -f "$dir/build" "$dir/source"
-    test -s "$dir/updates/qcom_battmgr.ko.cer"
+    test -s "$dir/updates/denali_battmgr_compare.ko.cer"
   '';
   meta.platforms = [ "aarch64-linux" ];
 }

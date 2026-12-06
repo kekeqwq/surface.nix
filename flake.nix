@@ -103,7 +103,12 @@
             config.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath;
           message = "The Denali battery subscription comparator requires the matching daily kernel.";
         }];
+        # A distinct module name keeps NixOS's per-module certificate merge
+        # intact. Prevent the stock client from subscribing in early boot.
         boot.extraModulePackages = [ battmgrComparison ];
+        boot.kernelParams = [ "module_blacklist=qcom_battmgr" ];
+        boot.blacklistedKernelModules = [ "qcom_battmgr" ];
+        boot.kernelModules = [ "denali_battmgr_compare" ];
       };
       mainlineDailyZfs = import ./pkgs/openzfs-mainline.nix {
         pkgs = dailyPkgs;
@@ -357,16 +362,20 @@
         denali-battmgr-comparison = let
           candidate = (dailySystem.extendModules { modules = [ battmgrComparisonModule ]; }).config;
           release = mainlineDailyKernel.modDirVersion;
-        in dailyPkgs.runCommand "denali-battmgr-comparison-selection" { nativeBuildInputs = [ dailyPkgs.kmod ]; } ''
+        in assert builtins.elem "module_blacklist=qcom_battmgr" candidate.boot.kernelParams;
+        assert builtins.elem "denali_battmgr_compare" candidate.boot.kernelModules;
+        assert !(builtins.elem "module_blacklist=qcom_battmgr" dailyBoot.boot.kernelParams);
+        dailyPkgs.runCommand "denali-battmgr-comparison-selection" { nativeBuildInputs = [ dailyPkgs.kmod ]; } ''
           set -eu
           stock=$(modinfo -b ${dailyBoot.system.modulesTree} -k ${release} -n qcom_battmgr)
-          experiment=$(modinfo -b ${candidate.system.modulesTree} -k ${release} -n qcom_battmgr)
+          ! modinfo -b ${dailyBoot.system.modulesTree} -k ${release} denali_battmgr_compare >/dev/null 2>&1 || exit 1
+          experiment=$(modinfo -b ${candidate.system.modulesTree} -k ${release} -n denali_battmgr_compare)
           case "$stock" in */kernel/drivers/power/supply/qcom_battmgr.ko*) ;; *) exit 1;; esac
-          case "$(readlink -f "$experiment")" in ${battmgrComparison}/lib/modules/${release}/updates/qcom_battmgr.ko*) ;; *) exit 1;; esac
+          case "$(readlink -f "$experiment")" in ${battmgrComparison}/lib/modules/${release}/updates/denali_battmgr_compare.ko*) ;; *) exit 1;; esac
           # Kbuild's ephemeral signing cert need not have a printable CN.
           test "$(modinfo -F sig_id "$experiment")" = 'PKCS#7'
           ${dailyPkgs.python3}/bin/python3 -c 'from pathlib import Path; import sys; cert, ring = map(Path, sys.argv[1:]); assert cert.stat().st_size and cert.read_bytes() in ring.read_bytes()' \
-            ${battmgrComparison}/lib/modules/${release}/updates/qcom_battmgr.ko.cer \
+            ${battmgrComparison}/lib/modules/${release}/updates/denali_battmgr_compare.ko.cer \
             ${candidate.system.modulesTree}/lib/modules/${release}/modules.cer
           printf '%s\n' "$stock" "$experiment" > "$out"
         '';
