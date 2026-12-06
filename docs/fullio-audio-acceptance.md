@@ -244,6 +244,12 @@ PipeWire `module-rt` acquires RTKit once and never retries, so the
 first-login race is now gated in `fullio-reference-render.nix` by
 waiting for `org.freedesktop.RealtimeKit1` before starting `pipewire`.
 
+### Concurrent ARM64 build / Chrome (2026-12-06)
+
+Under the boot-verified two-stage thermal guard, the unmodified Proton build completed at 17:05; the highest one-second CPU sample was 72.4 °C and cooling states reached 9. Chrome nevertheless crackled and then went silent. At boot-relative 860.769 s, a FullIO GRAPH_CLOSE was acknowledged and its previous ring and GainStep page had acknowledged release by 860.770 s. The keeper's 0 dB / GainStep 30 transaction started at 860.802 s and returned `EAGAIN` at 860.813 s. The previous endpoint was not retried. After a separately verified fresh muted graph and a stable newer PCM trigger, one launch of the normal keeper acknowledged GainStep and unmute at 1040.343 s. This does not prove all `EAGAIN` results in this interface are safe to replay, or that every crackle has the same cause.
+
+RTKit was present and the boot-time wait hook passed, yet the running PipeWire `data-loop.0` was `TS`. A targeted same-user RTKit request on that exact thread (finite 200 ms realtime budget verified) changed it to `RR` priority 20 without restarting PipeWire or changing the protected endpoint. Candidate `denali-pipewire-rtkit.sh`: one bounded verification/acquisition after PipeWire starts, preserving RTKit limits and logging failure without blocking audio; no ongoing retries after watchdog demotion. A repeat with actual audible Chrome input during unchanged build load must confirm scheduling, speaker error deltas and graph/keeper stability before calling the issue fixed. If RR still drops audio, measure speaker scheduling/buffer headroom separately rather than increasing amplifier gain or replaying DSP commands.
+
 ## Silent initialization and PA cache replay
 
 Mac input became nonzero with the lid open. One shutdown/reopen run

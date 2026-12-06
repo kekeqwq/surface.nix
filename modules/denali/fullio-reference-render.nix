@@ -94,6 +94,14 @@ let
     echo "RealtimeKit1 not on the system bus; starting without realtime scheduling" >&2
     exit 0
   '';
+  # Seeing RTKit on the bus does not prove that PipeWire's data thread
+  # received realtime scheduling. Repair a missed acquisition once, for
+  # the current PipeWire service, through RTKit's existing policy/watchdog.
+  verifyRtkit = pkgs.writeShellApplication {
+    name = "denali-pipewire-rtkit";
+    runtimeInputs = with pkgs; [ systemd procps gawk coreutils ];
+    text = builtins.readFile ../../scripts/denali-pipewire-rtkit.sh;
+  };
   audioTools = pkgs.runCommand "fullio-audio-session-tools" { } ''
     install -Dm755 ${../../scripts/fullio-graph-holder.sh} "$out/bin/fullio-graph-holder"
     install -Dm755 ${../../scripts/fullio-endpoint-keeper.sh} "$out/bin/fullio-endpoint-keeper"
@@ -162,7 +170,11 @@ in
         ];
       in
       {
-        pipewire.serviceConfig.ExecStartPre = [ "${waitRtkit}" ];
+        pipewire.serviceConfig = {
+          ExecStartPre = [ "${waitRtkit}" ];
+          # A failed RTKit acquisition should be logged, not disable audio.
+          ExecStartPost = [ "-${lib.getExe verifyRtkit} $MAINPID" ];
+        };
         fullio-graph-holder = {
           description = "Hold the FullIO render graph alive with a silent stream";
           wantedBy = [ "default.target" ];
