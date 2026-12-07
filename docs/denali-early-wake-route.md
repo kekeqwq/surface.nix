@@ -199,6 +199,12 @@ The owner localized the transient **red flash to the internal OLED at lid-open/f
 
 `scripts/denali-pd-log-snapshot.sh --awake` makes an attended, bounded capture on AC with the stock debug reader, not a sleep hook. Use a hash-checked immutable script, a transient root unit with a runtime cap, and redirect stdout to a private file. It refuses an existing module/bound endpoint, registers only the ChargerPD event in a new trace instance before probe, then removes that instance, unloads only the module it loaded, and verifies endpoint release and unchanged sleep counters. Never leave the one-second poller active overnight. First check if the firmware actually returns useful PD/charger records and whether their *own* time base spans the return. Linux's timestamp on a newly requested page is the **read** time. A verified contract loss/reconnect **before** a wake would justify isolating the power source while preserving AC and the headless output; messages about normal initialization **after** resume, or no retained history, would not. This is not a fix and does not require another unchanged overnight run.
 
+### Why the failures look like a 04:00 wake
+
+Across the seven AC returns (Dec 1–7), elapsed sleep spans approximately **4 h 16 min to 5 h 27 min** (median about 5 h 05 min), not a fixed timeout. Six entries were between 22:09 and 23:22. The discriminating night is Dec 6: **02:26 → 07:31**, asleep through 04:00. Together with [the first four nights and the older battery-only control](denali-power-touch-no-reboot.md#cross-night-comparison-and-daytime-discriminators-2026-12-04-no-new-suspend), this favors an elapsed-time or evolving power-state condition on AC over an unconditional daily 04:00 alarm. Different software generations and limited battery controls preclude identifying a specific timer, EC, or charger transition from the timestamps alone.
+
+Dec 7 daytime ChargerPD check: the private capture `~/.local/state/denali-sleep/pd-log-daytime.Qoalx2fn/` contains a trace header with **0 entries written**, exit `1`; the module was no longer loaded, the endpoint unbound, and sleep counts remained `1/0`. This supplied **no firmware history** for the 03:42 return. It is not evidence that power was stable throughout sleep or that a PD event did occur.
+
 Read the two traces together: if a different identifiable IRQ appears
 before the LPASS route, take that path to source rather than treating
 `0x81` as the trigger. If the LPASS route is first and carries `0x81`
