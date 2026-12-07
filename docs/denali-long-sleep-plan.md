@@ -62,6 +62,14 @@
 
 机主确认两次随后开盖，内屏立即亮但都**不闪红**；双输出时另观察到鼠标从无头输出移入内屏发生非红闪烁。双输出是当前可控的显示触发条件，不等于已经定位到 DRM、硬件光标或合成器中的哪一层。显示另线：保持接电和清醒，用跨输出移动做短复现；先记录输出几何/刷新率/VRR 与光标平面、对照外拍与屏幕捕获，必要时评估采集本身是否抑制硬件光标路径；再按证据做单变量比较。不要为红闪重复拔电睡眠。W1 继续查平台电源唤醒，不用拔掉无头输出掩盖显示问题。
 
+### 候选审查：控制 IPCC 子线路，而不是丢弃电池消息
+
+查到 Omarchy 的 [2707 下游补丁（固定 Git blob `d8e7b96…`）](https://api.github.com/repos/omacom/omarchy-pkgs/git/blobs/d8e7b96e8e90c9d1d438f5c9df68d78cf8a9ae45)。作者在同 SoC 的 **Surface Laptop 7 romulus13、USB‑C PD、`deep`** 上报告：关闭 ADSP GLINK edge 的唤醒后，不再在一至三秒内醒，电源键和开盖仍能叫醒。它不是 Denali 磁吸验证，也不是 PMIC 专用开关。Gen 30 运行中没有该 edge 的 `power/wakeup`，而 `ADP1`／电池各自的 sysfs 开关来自 `power_supply_core` 的 wakeup source；`pmic_glink` 和 X1E battmgr 本身没有把它转成 `irq_set_irq_wake()`，不能拿这些开关替代。
+
+与本机源码对上的是：GLINK 的 `IRQF_NO_SUSPEND` 子 IRQ 本来不会被普通 suspend 屏蔽；该补丁使用 `IRQ_DISABLE_UNLAZY`，让 `disable_irq()` 实际到达 IPCC `RECV_SIGNAL_DISABLE`，对具体 `hwirq=0x30000`，**不关 GIC 父 mailbox**。因此存在一个可以在 PSCI 之前干预的候选层级，而不仅是恢复后过滤 `0x80`。但 `3:0` 仍由 PMIC、UCSI、音频和其他 ADSP 客户共享。补丁在 `resume_noirq` 解屏蔽并直接重放 RX，时点早于普通设备 resume；补丁自己的报告也描述了早期 Type-C retimer 访问问题。当前不能原样启用，更不能以唤醒消失为由接受事件丢失、充电状态滞后或音频恢复回归。
+
+下一步按两层处理：优先查源端是否有受支持的单独 AC wake 策略；如果只有 edge 粒度，先确认候选的共同客户在进入前已静止、退出/中止时必定恢复，并保留排队通知且按依赖有序交付，再考虑显式 opt-in 的 Denali 对照。不能证明这些就不部署。验收仍用原装磁吸拔下/接回，以及有意唤醒、输出/音频/充电复核，不重复现有无改变基线。
+
 ## 每轮一页回执
 
 - 记录日期、S/L 编号、唯一变量、内核/DT/固件和 boot ID、所选模式、外电（`ADP1` 与 Qualcomm AC）、`BAT1` 电量区间、盖子和外设。先确认能用实体电源键恢复。原始日志仅留本机私有目录。
