@@ -359,6 +359,8 @@
             };
       };
       checks.${system} = {
+        denali-deep-ac-wake-compile =
+          mainlineDailyPackages.callPackage ./pkgs/denali-deep-ac-wake-compile.nix { };
         denali-battmgr-comparison = let
           candidate = (dailySystem.extendModules { modules = [ battmgrComparisonModule ]; }).config;
           release = mainlineDailyKernel.modDirVersion;

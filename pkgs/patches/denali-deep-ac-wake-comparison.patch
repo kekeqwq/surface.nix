@@ -1,0 +1,521 @@
+Subject: [NOT FOR DEPLOYMENT] Denali OLED deep LPASS edge comparator
+
+Source-only candidate; not selected by any kernel package or host.
+Based on Vladyslav Tymoshchuk's PMIC GLINK v2 patches 1/5 and 2/5
+(2026-11-29, lists.openwall.net IDs 715 and 716), and Caleb E.'s
+Omarchy 2707 patch (blob d8e7b96e8e90c9d1d438f5c9df68d78cf8a9ae45).
+The local comparator restricts the interrupt change to the reviewed
+Denali OLED / X1E ADSP / IPCC 3:0 route, explicit boot opt-in and
+PM_SUSPEND_MEM. Preserve Denali battery synchronous opcode semantics.
+No support is claimed for deploying either half independently.
+
+diff --git a/drivers/rpmsg/qcom_glink_smem.c b/drivers/rpmsg/qcom_glink_smem.c
+index a35f41c..5d01b97 100644
+--- a/drivers/rpmsg/qcom_glink_smem.c
++++ b/drivers/rpmsg/qcom_glink_smem.c
+@@ -9,6 +9,9 @@
+ #include <linux/of_address.h>
+ #include <linux/of_irq.h>
+ #include <linux/interrupt.h>
++#include <linux/irq.h>
++#include <linux/pm.h>
++#include <linux/suspend.h>
+ #include <linux/platform_device.h>
+ #include <linux/mailbox_client.h>
+ #include <linux/mfd/syscon.h>
+@@ -35,10 +38,18 @@
+ #define SMEM_GLINK_NATIVE_XPRT_FIFO_0		479
+ #define SMEM_GLINK_NATIVE_XPRT_FIFO_1		480
+ 
++/* Explicit boot-time experiment, never selected by default. */
++static bool denali_deep_ac_wake_compare;
++module_param(denali_deep_ac_wake_compare, bool, 0444);
++MODULE_PARM_DESC(denali_deep_ac_wake_compare,
++		 "Denali OLED only: suppress LPASS GLINK wake during PSCI deep");
++
+ struct qcom_glink_smem {
+ 	struct device dev;
+ 
+ 	int irq;
++	bool compare;
++	bool irq_masked;
+ 	struct qcom_glink *glink;
+ 
+ 	struct mbox_client mbox_client;
+@@ -224,6 +235,67 @@ static void qcom_glink_smem_release(struct device *dev)
+ 	kfree(smem);
+ }
+ 
++/*
++ * The opt-in covers the single IPCC LPASS GLINK/QMP child, not its parent.
++ * Both abort and ordinary resume run the same inverse callback. Do not
++ * defer ACK transport until after device PM callbacks have completed.
++ */
++static int denali_glink_suspend_noirq(struct device *dev)
++{
++	struct qcom_glink_smem *smem = container_of(dev, struct qcom_glink_smem, dev);
++
++	if (pm_suspend_target_state != PM_SUSPEND_MEM || !smem->compare)
++		return 0;
++
++	disable_irq(smem->irq);
++	smem->irq_masked = true;
++	dev_info(dev, "Denali deep comparison: IPCC LPASS child masked\n");
++	return 0;
++}
++
++static int denali_glink_resume_noirq(struct device *dev)
++{
++	struct qcom_glink_smem *smem = container_of(dev, struct qcom_glink_smem, dev);
++	int ret;
++
++	if (!smem->irq_masked)
++		return 0;
++
++	smem->irq_masked = false;
++	enable_irq(smem->irq);
++	/* IPCC need not retain an edge while masked. Drain via the IRQ core. */
++	ret = generic_handle_irq_safe(smem->irq);
++	if (ret)
++		dev_warn(dev, "Denali deep comparison: RX replay failed: %d\n", ret);
++	else
++		dev_info(dev, "Denali deep comparison: child enabled, RX replay dispatched\n");
++	return 0;
++}
++
++static const struct dev_pm_ops denali_glink_pm = {
++	.suspend_noirq = denali_glink_suspend_noirq,
++	.resume_noirq = denali_glink_resume_noirq,
++};
++
++static const struct device_type denali_glink_type = {
++	.pm = &denali_glink_pm,
++};
++
++static bool denali_glink_compare_edge(struct device_node *node)
++{
++	struct device_node *parent;
++	bool adsp;
++
++	if (!denali_deep_ac_wake_compare ||
++	    !of_machine_is_compatible("microsoft,denali-oled"))
++		return false;
++
++	parent = of_get_parent(node);
++	adsp = of_device_is_compatible(parent, "qcom,x1e80100-adsp-pas");
++	of_node_put(parent);
++	return adsp;
++}
++
+ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
+ 						 struct device_node *node)
+ {
+@@ -246,6 +318,10 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
+ 	dev->parent = parent;
+ 	dev->of_node = node;
+ 	dev->release = qcom_glink_smem_release;
++	if (denali_glink_compare_edge(node)) {
++		smem->compare = true;
++		dev->type = &denali_glink_type;
++	}
+ 	dev_set_name(dev, "%s:%pOFn", dev_name(parent->parent), node);
+ 	ret = device_register(dev);
+ 	if (ret) {
+@@ -312,6 +388,20 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
+ 	}
+ 
+ 	smem->irq = of_irq_get(smem->dev.of_node, 0);
++	if (smem->irq < 0) {
++		ret = smem->irq;
++		goto err_put_dev;
++	}
++	if (smem->compare) {
++		struct irq_data *irqd = irq_get_irq_data(smem->irq);
++		struct irq_chip *chip = irqd ? irq_data_get_irq_chip(irqd) : NULL;
++
++		if (!chip || irqd_to_hwirq(irqd) != 0x30000 ||
++		    strcmp(chip->name, "ipcc")) {
++			dev_err(dev, "Denali comparison refused: unexpected IRQ route\n");
++			smem->compare = false;
++		}
++	}
+ 	ret = devm_request_irq(&smem->dev, smem->irq, qcom_glink_smem_intr,
+ 			       IRQF_NO_SUSPEND | IRQF_NO_AUTOEN,
+ 			       "glink-smem", smem);
+@@ -353,6 +443,8 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
+ 
+ 	smem->glink = glink;
+ 
++	if (smem->compare)
++		irq_set_status_flags(smem->irq, IRQ_DISABLE_UNLAZY);
+ 	enable_irq(smem->irq);
+ 
+ 	return smem;
+@@ -372,6 +464,8 @@ void qcom_glink_smem_unregister(struct qcom_glink_smem *smem)
+ 	struct qcom_glink *glink = smem->glink;
+ 
+ 	disable_irq(smem->irq);
++	if (smem->compare)
++		irq_clear_status_flags(smem->irq, IRQ_DISABLE_UNLAZY);
+ 
+ 	qcom_glink_native_remove(glink);
+ 
+diff --git a/drivers/soc/qcom/pmic_glink.c b/drivers/soc/qcom/pmic_glink.c
+index 0e354fc..95512b0 100644
+--- a/drivers/soc/qcom/pmic_glink.c
++++ b/drivers/soc/qcom/pmic_glink.c
+@@ -14,8 +14,11 @@
+ #include <linux/soc/qcom/pdr.h>
+ #include <linux/soc/qcom/pmic_glink.h>
+ #include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/workqueue.h>
+ 
+ #define PMIC_GLINK_SEND_TIMEOUT (5 * HZ)
++#define PMIC_GLINK_MAX_NOTIFICATIONS 64
+ 
+ enum {
+ 	PMIC_GLINK_CLIENT_BATT = 0,
+@@ -41,15 +44,24 @@ struct pmic_glink {
+ 	struct auxiliary_device ps_aux;
+ 	struct auxiliary_device ucsi_aux;
+ 
+-	/* serializing client_state and pdr_state updates */
++	/* serializing client_state, service_state and pdr_state updates */
+ 	struct mutex state_lock;
+-	unsigned int client_state;
++	unsigned int client_state;	/* last state passed on to the clients */
++	unsigned int service_state;	/* last state queued for the clients */
+ 	unsigned int pdr_state;
+ 	bool pdr_available;
+ 
+ 	/* serializing clients list updates */
+ 	spinlock_t client_lock;
+ 	struct list_head clients;
++
++	/* serializing the queue of events for the clients */
++	spinlock_t event_lock;
++	struct list_head events;
++	unsigned int num_notifications;
++	unsigned int num_dropped;
++	bool denali;
++	struct work_struct deliver_work;
+ };
+ 
+ static struct pmic_glink *__pmic_glink;
+@@ -66,6 +78,14 @@ struct pmic_glink_client {
+ 	void *priv;
+ };
+ 
++/* A notification, or a change of the service state if @len is 0 */
++struct pmic_glink_event {
++	struct list_head node;
++	unsigned int state;
++	size_t len;
++	u8 data[] __counted_by(len);
++};
++
+ static void _devm_pmic_glink_release_client(struct device *dev, void *res)
+ {
+ 	struct pmic_glink_client *client = (struct pmic_glink_client *)res;
+@@ -149,13 +169,74 @@ int pmic_glink_send(struct pmic_glink_client *client, void *data, size_t len)
+ }
+ EXPORT_SYMBOL_GPL(pmic_glink_send);
+ 
++static void pmic_glink_dispatch(struct pmic_glink *pg, const void *data, size_t len)
++{
++	const struct pmic_glink_hdr *hdr = data;
++	struct pmic_glink_client *client;
++	unsigned long flags;
++
++	spin_lock_irqsave(&pg->client_lock, flags);
++	list_for_each_entry(client, &pg->clients, node) {
++		if (client->id == le32_to_cpu(hdr->owner))
++			client->cb(data, len, client->priv);
++	}
++	spin_unlock_irqrestore(&pg->client_lock, flags);
++}
++
++static void pmic_glink_add_notification(struct pmic_glink *pg, const void *data, size_t len)
++{
++	struct pmic_glink_event *event;
++
++	lockdep_assert_held(&pg->event_lock);
++
++	/* An identical notification brings nothing new, keep the latest one */
++	list_for_each_entry(event, &pg->events, node) {
++		if (event->len == len && !memcmp(event->data, data, len)) {
++			list_move_tail(&event->node, &pg->events);
++			return;
++		}
++	}
++
++	if (pg->num_notifications == PMIC_GLINK_MAX_NOTIFICATIONS) {
++		list_for_each_entry(event, &pg->events, node) {
++			if (event->len)
++				break;
++		}
++		list_del(&event->node);
++		kfree(event);
++		pg->num_notifications--;
++		pg->num_dropped++;
++	}
++
++	event = kmalloc_flex(*event, data, len, GFP_ATOMIC);
++	if (!event) {
++		pg->num_dropped++;
++		return;
++	}
++
++	event->len = len;
++	memcpy(event->data, data, len);
++	list_add_tail(&event->node, &pg->events);
++	pg->num_notifications++;
++}
++
++static bool pmic_glink_is_response(bool denali, const struct pmic_glink_hdr *hdr)
++{
++	/* Match Denali qcom_battmgr_callback(): only opcode 0x7 is
++	 * asynchronous; 0x04 may complete the subscription transaction.
++	 * Do not gate an ACK based on the notification request's type.
++	 */
++	if (denali && le32_to_cpu(hdr->owner) == PMIC_GLINK_OWNER_BATTMGR)
++		return le32_to_cpu(hdr->opcode) != 0x7;
++
++	return le32_to_cpu(hdr->type) == PMIC_GLINK_REQ_RESP;
++}
++
+ static int pmic_glink_rpmsg_callback(struct rpmsg_device *rpdev, void *data,
+ 				     int len, void *priv, u32 addr)
+ {
+-	struct pmic_glink_client *client;
+ 	struct pmic_glink_hdr *hdr;
+ 	struct pmic_glink *pg = dev_get_drvdata(&rpdev->dev);
+-	unsigned long flags;
+ 
+ 	if (len < sizeof(*hdr)) {
+ 		dev_warn(pg->dev, "ignoring truncated message\n");
+@@ -164,12 +245,16 @@ static int pmic_glink_rpmsg_callback(struct rpmsg_device *rpdev, void *data,
+ 
+ 	hdr = data;
+ 
+-	spin_lock_irqsave(&pg->client_lock, flags);
+-	list_for_each_entry(client, &pg->clients, node) {
+-		if (client->id == le32_to_cpu(hdr->owner))
+-			client->cb(data, len, client->priv);
++	/* The sender of a request is waiting for the response */
++	if (pmic_glink_is_response(pg->denali, hdr)) {
++		pmic_glink_dispatch(pg, data, len);
++		return 0;
+ 	}
+-	spin_unlock_irqrestore(&pg->client_lock, flags);
++
++	guard(spinlock_irqsave)(&pg->event_lock);
++
++	pmic_glink_add_notification(pg, data, len);
++	queue_work(system_freezable_wq, &pg->deliver_work);
+ 
+ 	return 0;
+ }
+@@ -210,13 +295,14 @@ static void pmic_glink_del_aux_device(struct pmic_glink *pg,
+ 	auxiliary_device_uninit(aux);
+ }
+ 
+-static void pmic_glink_state_notify_clients(struct pmic_glink *pg)
++static void pmic_glink_update_state(struct pmic_glink *pg)
+ {
+-	struct pmic_glink_client *client;
+-	unsigned int new_state = pg->client_state;
+-	unsigned long flags;
++	unsigned int new_state = pg->service_state;
++	struct pmic_glink_event *event;
++
++	lockdep_assert_held(&pg->state_lock);
+ 
+-	if (pg->client_state != SERVREG_SERVICE_STATE_UP) {
++	if (pg->service_state != SERVREG_SERVICE_STATE_UP) {
+ 		if (pg->pdr_state == SERVREG_SERVICE_STATE_UP && pg->ept)
+ 			new_state = SERVREG_SERVICE_STATE_UP;
+ 	} else {
+@@ -224,13 +310,78 @@ static void pmic_glink_state_notify_clients(struct pmic_glink *pg)
+ 			new_state = SERVREG_SERVICE_STATE_DOWN;
+ 	}
+ 
+-	if (new_state != pg->client_state) {
+-		spin_lock_irqsave(&pg->client_lock, flags);
+-		list_for_each_entry(client, &pg->clients, node)
+-			client->pdr_notify(client->priv, new_state);
+-		spin_unlock_irqrestore(&pg->client_lock, flags);
+-		pg->client_state = new_state;
++	if (new_state == pg->service_state)
++		return;
++
++	event = kzalloc_obj(*event);
++	if (!event)
++		return;
++
++	event->state = new_state;
++	pg->service_state = new_state;
++
++	guard(spinlock_irqsave)(&pg->event_lock);
++
++	list_add_tail(&event->node, &pg->events);
++	queue_work(system_freezable_wq, &pg->deliver_work);
++}
++
++static void pmic_glink_notify_state(struct pmic_glink *pg, unsigned int state)
++{
++	struct pmic_glink_client *client;
++	unsigned long flags;
++
++	guard(mutex)(&pg->state_lock);
++
++	spin_lock_irqsave(&pg->client_lock, flags);
++	list_for_each_entry(client, &pg->clients, node)
++		client->pdr_notify(client->priv, state);
++	spin_unlock_irqrestore(&pg->client_lock, flags);
++	pg->client_state = state;
++}
++
++static void pmic_glink_deliver_work(struct work_struct *work)
++{
++	struct pmic_glink *pg = container_of(work, struct pmic_glink, deliver_work);
++	struct pmic_glink_event *event;
++	unsigned int dropped;
++	unsigned long flags;
++
++	for (;;) {
++		spin_lock_irqsave(&pg->event_lock, flags);
++		event = list_first_entry_or_null(&pg->events, struct pmic_glink_event, node);
++		if (!event) {
++			dropped = pg->num_dropped;
++			pg->num_dropped = 0;
++			spin_unlock_irqrestore(&pg->event_lock, flags);
++			break;
++		}
++
++		list_del(&event->node);
++		if (event->len)
++			pg->num_notifications--;
++		spin_unlock_irqrestore(&pg->event_lock, flags);
++
++		if (event->len)
++			pmic_glink_dispatch(pg, event->data, event->len);
++		else
++			pmic_glink_notify_state(pg, event->state);
++		kfree(event);
+ 	}
++
++	if (dropped)
++		dev_warn(pg->dev, "%u notifications lost\n", dropped);
++}
++
++static void pmic_glink_release_events(void *data)
++{
++	struct pmic_glink *pg = data;
++	struct pmic_glink_event *event, *tmp;
++
++	disable_work_sync(&pg->deliver_work);
++
++	list_for_each_entry_safe(event, tmp, &pg->events, node)
++		kfree(event);
+ }
+ 
+ static void pmic_glink_pdr_callback(int state, char *svc_path, void *priv)
+@@ -240,7 +391,7 @@ static void pmic_glink_pdr_callback(int state, char *svc_path, void *priv)
+ 	guard(mutex)(&pg->state_lock);
+ 	pg->pdr_state = state;
+ 
+-	pmic_glink_state_notify_clients(pg);
++	pmic_glink_update_state(pg);
+ }
+ 
+ static int pmic_glink_rpmsg_probe(struct rpmsg_device *rpdev)
+@@ -260,7 +411,7 @@ static int pmic_glink_rpmsg_probe(struct rpmsg_device *rpdev)
+ 	pg->ept = rpdev->ept;
+ 	if (!pg->pdr_available)
+ 		pg->pdr_state = SERVREG_SERVICE_STATE_UP;
+-	pmic_glink_state_notify_clients(pg);
++	pmic_glink_update_state(pg);
+ 
+ 	return 0;
+ }
+@@ -278,7 +429,7 @@ static void pmic_glink_rpmsg_remove(struct rpmsg_device *rpdev)
+ 	pg->ept = NULL;
+ 	if (!pg->pdr_available)
+ 		pg->pdr_state = SERVREG_SERVICE_STATE_DOWN;
+-	pmic_glink_state_notify_clients(pg);
++	pmic_glink_update_state(pg);
+ }
+ 
+ static const struct rpmsg_device_id pmic_glink_rpmsg_id_match[] = {
+@@ -310,11 +461,20 @@ static int pmic_glink_probe(struct platform_device *pdev)
+ 	dev_set_drvdata(&pdev->dev, pg);
+ 
+ 	pg->dev = &pdev->dev;
++	pg->denali = of_machine_is_compatible("microsoft,denali-oled");
+ 
+ 	INIT_LIST_HEAD(&pg->clients);
+ 	spin_lock_init(&pg->client_lock);
+ 	mutex_init(&pg->state_lock);
+ 
++	INIT_LIST_HEAD(&pg->events);
++	spin_lock_init(&pg->event_lock);
++	INIT_WORK(&pg->deliver_work, pmic_glink_deliver_work);
++
++	ret = devm_add_action_or_reset(&pdev->dev, pmic_glink_release_events, pg);
++	if (ret)
++		return ret;
++
+ 	pg->data = of_device_get_match_data(&pdev->dev);
+ 	if (!pg->data)
+ 		return -EINVAL;
+diff --git a/drivers/usb/typec/ucsi/ucsi_glink.c b/drivers/usb/typec/ucsi/ucsi_glink.c
+index 1c64b3a..8a10520 100644
+--- a/drivers/usb/typec/ucsi/ucsi_glink.c
++++ b/drivers/usb/typec/ucsi/ucsi_glink.c
+@@ -77,6 +77,7 @@ struct pmic_glink_ucsi {
+ 	spinlock_t state_lock;
+ 	bool ucsi_registered;
+ 	bool pd_running;
++	bool pd_restarted;
+ 
+ 	u8 read_buf[UCSI_BUF_V2_SIZE];
+ };
+@@ -314,18 +315,22 @@ static void pmic_glink_ucsi_register(struct work_struct *work)
+ {
+ 	struct pmic_glink_ucsi *ucsi = container_of(work, struct pmic_glink_ucsi, register_work);
+ 	unsigned long flags;
+-	bool pd_running;
++	bool pd_running, pd_restarted;
+ 
+ 	spin_lock_irqsave(&ucsi->state_lock, flags);
+ 	pd_running = ucsi->pd_running;
++	pd_restarted = ucsi->pd_restarted;
++	ucsi->pd_restarted = false;
+ 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
+ 
++	if (ucsi->ucsi_registered && (pd_restarted || !pd_running)) {
++		ucsi_unregister(ucsi->ucsi);
++		ucsi->ucsi_registered = false;
++	}
++
+ 	if (!ucsi->ucsi_registered && pd_running) {
+ 		ucsi_register(ucsi->ucsi);
+ 		ucsi->ucsi_registered = true;
+-	} else if (ucsi->ucsi_registered && !pd_running) {
+-		ucsi_unregister(ucsi->ucsi);
+-		ucsi->ucsi_registered = false;
+ 	}
+ }
+ 
+@@ -354,6 +359,8 @@ static void pmic_glink_ucsi_pdr_notify(void *priv, int state)
+ 
+ 	spin_lock_irqsave(&ucsi->state_lock, flags);
+ 	ucsi->pd_running = (state == SERVREG_SERVICE_STATE_UP);
++	if (!ucsi->pd_running)
++		ucsi->pd_restarted = true;
+ 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
+ 	schedule_work(&ucsi->register_work);
+ }
+
