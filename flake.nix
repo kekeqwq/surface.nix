@@ -96,6 +96,35 @@
         ];
       };
       mainlineDailyPackages = dailyPkgs.linuxPackagesFor mainlineDailyKernel;
+      deepAcWakeKernel = mainlineDailyKernel.override {
+        mainlineReleaseSuffix = "-ACWake";
+        kernelPatches = mainlineDailyKernel.kernelPatches ++ [
+          {
+            name = "denali-deep-ac-wake-comparison";
+            patch = ./pkgs/patches/denali-deep-ac-wake-comparison.patch;
+          }
+        ];
+      };
+      deepAcWakePackages = dailyPkgs.linuxPackagesFor deepAcWakeKernel;
+      deepAcWakeModule =
+        { config, lib, ... }:
+        {
+          assertions = [
+            {
+              assertion =
+                config.surface.devices.denali.enable
+                && config.hardware.deviceTree.name == "qcom/x1e80100-microsoft-denali-oled.dtb"
+                && config.boot.kernelPackages.kernel.drvPath == deepAcWakeKernel.drvPath
+                && !(builtins.elem "module_blacklist=qcom_battmgr" config.boot.kernelParams);
+              message = "The Denali AC wake comparison requires its exact OLED kernel and the stock battery client.";
+            }
+          ];
+          # Explicit experiment import overrides the protected render module's
+          # mkForce; without the import the ordinary kernel is unchanged.
+          boot.kernelPackages = lib.mkOverride 45 deepAcWakePackages;
+          boot.kernelParams = [ "qcom_glink_smem.denali_deep_ac_wake_compare=1" ];
+        };
+      deepAcWakeBoot = (dailySystem.extendModules { modules = [ deepAcWakeModule ]; }).config;
       battmgrComparison = mainlineDailyPackages.callPackage ./pkgs/denali-battmgr-comparison.nix { };
       battmgrComparisonModule = { config, ... }: {
         assertions = [{
@@ -217,7 +246,7 @@
       touchA1Diagnostic = mkTouchModule mainlineDailyPackages [
         ./pkgs/patches/denali-mshw0485-a1-diagnostic.patch
       ];
-      touchPanelRetry = (mkTouchModule mainlineDailyPackages [
+      mkTouchPanelRetry = kernelPackages: (mkTouchModule kernelPackages [
         ./pkgs/patches/denali-mshw0485-a1-diagnostic.patch
         ./pkgs/patches/denali-mshw0485-panel-retry.patch
       ]).overrideAttrs (old: {
@@ -225,13 +254,26 @@
           cp ${./pkgs/denali-panel-retry.h} denali-panel-retry.h
         '';
       });
+      touchPanelRetry = mkTouchPanelRetry mainlineDailyPackages;
       mkPanelDtbs = dtbs: pkgs.callPackage ./pkgs/denali-touch-panel-dtb.nix { inherit dtbs; };
       touchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
         dtbs = dailyBoot.hardware.deviceTree.package;
       };
+      deepAcWakeTouchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
+        dtbs = deepAcWakeBoot.hardware.deviceTree.package;
+      };
       nativeTouch = import ./modules/denali/native-touch.nix {
         inherit touchModule touchA1Diagnostic touchPanelRetry touchDtbs mkPanelDtbs;
         kernel = mainlineDailyKernel;
+        additionalVariants = [
+          {
+            kernel = deepAcWakeKernel;
+            touchModule = mkTouchModule deepAcWakePackages [ ];
+            touchA1Diagnostic = mkTouchModule deepAcWakePackages [ ./pkgs/patches/denali-mshw0485-a1-diagnostic.patch ];
+            touchPanelRetry = mkTouchPanelRetry deepAcWakePackages;
+            touchDtbs = deepAcWakeTouchDtbs;
+          }
+        ];
       };
       mkQceDtbs = pkgs.callPackage ./pkgs/denali-qce-disabled-dtb-candidate.nix;
       stockQceDtbs = mkQceDtbs { dtbs = dailyBoot.hardware.deviceTree.package; };
@@ -245,6 +287,13 @@
       nativeQceIceThermalDtbs = pkgs.callPackage ./pkgs/denali-cpu-thermal-guard-dtb.nix {
         dtbs = nativeQceIceDtbs;
       };
+      deepAcWakeQceDtbs = mkQceDtbs {
+        dtbs = deepAcWakeTouchDtbs;
+        touchCompatible = "microsoft,mshw0485";
+      };
+      deepAcWakeIceDtbs = pkgs.callPackage ./pkgs/denali-ice-disabled-dtb-candidate.nix {
+        dtbs = deepAcWakeQceDtbs;
+      };
       qceExperiment = import ./modules/denali/qce-experiment.nix {
         inherit mkPanelDtbs;
         inherit
@@ -254,6 +303,19 @@
           nativeQceIceThermalDtbs
           ;
         kernel = mainlineDailyKernel;
+        additionalVariants = [
+          {
+            kernel = deepAcWakeKernel;
+            dtbs = {
+              stockQceDtbs = mkQceDtbs { dtbs = deepAcWakeBoot.hardware.deviceTree.package; };
+              nativeQceDtbs = deepAcWakeQceDtbs;
+              nativeQceIceDtbs = deepAcWakeIceDtbs;
+              nativeQceIceThermalDtbs = pkgs.callPackage ./pkgs/denali-cpu-thermal-guard-dtb.nix {
+                dtbs = deepAcWakeIceDtbs;
+              };
+            };
+          }
+        ];
       };
       candidateDaily =
         (dailySystem.extendModules {
@@ -298,6 +360,7 @@
       nixosModules.denali-native-touch = nativeTouch;
       # Explicit import only; keep the stock driver in the daily and Live systems.
       nixosModules.denali-battmgr-comparison = battmgrComparisonModule;
+      nixosModules.denali-deep-ac-wake-comparison = deepAcWakeModule;
       nixosModules.denali-qce-experiment = {
         imports = [
           nativeTouch
@@ -311,20 +374,30 @@
       nixosConfigurations.surface-live = live;
       # Supply the exact ABI to NixOS's filesystem module when enabled;
       # otherwise provide only manual userspace and module access.
-      nixosModules.denali-zfs-mainline = { config, lib, ... }: {
-        assertions = [
-          {
-            assertion = config.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath;
-            message = "OpenZFS PR support requires the exact Denali daily mainline kernel.";
-          }
-        ];
-        boot.zfs = lib.mkIf config.boot.zfs.enabled {
-          package = mainlineDailyZfs;
-          modulePackage = mainlineDailyZfs;
+      nixosModules.denali-zfs-mainline =
+        { config, lib, ... }:
+        let
+          selected = config.boot.kernelPackages.kernel.drvPath;
+          zfs =
+            if selected == deepAcWakeKernel.drvPath then
+              dailyPkgs.callPackage ./pkgs/openzfs-mainline.nix { kernelPackages = deepAcWakePackages; }
+            else
+              mainlineDailyZfs;
+        in
+        {
+          assertions = [
+            {
+              assertion = selected == mainlineDailyKernel.drvPath || selected == deepAcWakeKernel.drvPath;
+              message = "OpenZFS PR support requires a locked Denali mainline kernel.";
+            }
+          ];
+          boot.zfs = lib.mkIf config.boot.zfs.enabled {
+            package = zfs;
+            modulePackage = zfs;
+          };
+          boot.extraModulePackages = lib.mkIf (!config.boot.zfs.enabled) [ zfs ];
+          environment.systemPackages = lib.mkIf (!config.boot.zfs.enabled) [ zfs ];
         };
-        boot.extraModulePackages = lib.mkIf (!config.boot.zfs.enabled) [ mainlineDailyZfs ];
-        environment.systemPackages = lib.mkIf (!config.boot.zfs.enabled) [ mainlineDailyZfs ];
-      };
       packages.${system} = packages // {
         # Neither the installed host nor the Live image selects these by default.
         denali-battmgr-comparison = battmgrComparison;
@@ -361,6 +434,42 @@
       checks.${system} = {
         denali-deep-ac-wake-compile =
           mainlineDailyPackages.callPackage ./pkgs/denali-deep-ac-wake-compile.nix { };
+        denali-deep-ac-wake-selection =
+          let
+            c = (dailySystem.extendModules {
+              modules = [
+                deepAcWakeModule
+                nativeTouch
+                qceExperiment
+                {
+                  surface.devices.denali = {
+                    touchscreen.native = {
+                      enable = true;
+                      a1Diagnostic = true;
+                      retainAcrossSuspend = true;
+                      panelRecovery = true;
+                    };
+                    power = {
+                      disableUnusedQce = true;
+                      disableUnusedUfsIce = true;
+                      cpuThermalGuard = true;
+                    };
+                  };
+                }
+              ];
+            }).config;
+            param = "qcom_glink_smem.denali_deep_ac_wake_compare=1";
+            patchNames = k: map (p: p.name) k.kernelPatches;
+          in
+          assert !(builtins.elem param candidateDaily.boot.kernelParams);
+          assert candidateDaily.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath;
+          assert c.boot.kernelPackages.kernel.drvPath == deepAcWakeKernel.drvPath;
+          assert c.boot.kernelPackages.kernel.modDirVersion == "${mainlineDailyKernel.modDirVersion}-ACWake";
+          assert patchNames deepAcWakeKernel == patchNames mainlineDailyKernel ++ [ "denali-deep-ac-wake-comparison" ];
+          assert builtins.elem param c.boot.kernelParams;
+          assert builtins.any (p: p.drvPath == (mkTouchPanelRetry deepAcWakePackages).drvPath) c.boot.extraModulePackages;
+          assert c.hardware.deviceTree.package.drvPath != candidateDaily.hardware.deviceTree.package.drvPath;
+          dailyPkgs.writeText "denali-deep-ac-wake-selection" "${c.boot.kernelPackages.kernel.modDirVersion}\n";
         denali-battmgr-comparison = let
           candidate = (dailySystem.extendModules { modules = [ battmgrComparisonModule ]; }).config;
           release = mainlineDailyKernel.modDirVersion;

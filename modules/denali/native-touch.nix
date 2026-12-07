@@ -16,8 +16,10 @@ let
   cfg = config.surface.devices.denali;
   dtb = "qcom/x1e80100-microsoft-denali-oled.dtb";
   variant = lib.findFirst (v: v.kernel.drvPath == config.boot.kernelPackages.kernel.drvPath) null (
-    [ { inherit kernel touchModule; } ] ++ additionalVariants
+    [ { inherit kernel touchModule touchA1Diagnostic touchPanelRetry; } ] ++ additionalVariants
   );
+  diagnostic = if variant == null then null else variant.touchA1Diagnostic or null;
+  panelRetry = if variant == null then null else variant.touchPanelRetry or null;
 in
 {
   options.surface.devices.denali.touchscreen.native = {
@@ -50,12 +52,11 @@ in
       }
       {
         assertion =
-          !cfg.touchscreen.native.a1Diagnostic
-          || (touchA1Diagnostic != null && kernel.drvPath == config.boot.kernelPackages.kernel.drvPath);
+          !cfg.touchscreen.native.a1Diagnostic || diagnostic != null;
         message = "Denali touch A1 diagnostics require the exact mainline kernel variant.";
       }
       {
-        assertion = !cfg.touchscreen.native.panelRecovery || cfg.touchscreen.native.a1Diagnostic;
+        assertion = !cfg.touchscreen.native.panelRecovery || (cfg.touchscreen.native.a1Diagnostic && panelRetry != null);
         message = "Denali OLED-gated recovery requires the mainline A1 diagnostic variant.";
       }
     ];
@@ -64,8 +65,8 @@ in
       in if cfg.touchscreen.native.panelRecovery then mkPanelDtbs base else base
     );
     boot.extraModulePackages = lib.optional (variant != null) (
-      if cfg.touchscreen.native.panelRecovery then touchPanelRetry
-      else if cfg.touchscreen.native.a1Diagnostic && touchA1Diagnostic != null then touchA1Diagnostic
+      if cfg.touchscreen.native.panelRecovery then panelRetry
+      else if cfg.touchscreen.native.a1Diagnostic then diagnostic
       else variant.touchModule
     );
     # Keep the default cold path unchanged. In this test the driver requests
