@@ -119,9 +119,9 @@
               message = "The Denali AC wake comparison requires its exact OLED kernel and the stock battery client.";
             }
           ];
-          # Explicit experiment import overrides the protected render module's
-          # mkForce; without the import the ordinary kernel is unchanged.
-          boot.kernelPackages = lib.mkOverride 45 deepAcWakePackages;
+          # Only the explicit experiment import takes priority over the
+          # installed host's priority-30 daily selection.
+          boot.kernelPackages = lib.mkOverride 25 deepAcWakePackages;
           boot.kernelParams = [ "qcom_glink_smem.denali_deep_ac_wake_compare=1" ];
         };
       deepAcWakeBoot = (dailySystem.extendModules { modules = [ deepAcWakeModule ]; }).config;
