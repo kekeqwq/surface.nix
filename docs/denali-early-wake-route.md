@@ -5,6 +5,8 @@ Scope: non-5G OLED Surface Pro 11, Gen 15 and Gen 22 runtimes, kernel
 UEFI `175.449.235`. This is an observation tool, **not** a wake-policy
 change. Keep the OLED-gated touch recovery; red flash is separate.
 
+**Gen 30 touch loss, 2026-12-07 (same boot, before ACWake boot).** At 20:34:24 feedback A1 timed out while the lid was closed; retry 2/3 after lid-open/OLED-enable succeeded at 20:34:55. At 20:41:33 the first eDP-only disconnect return reported panel reset #3; A1 then timed out three times, including retries 2/3 and 3/3 logged as “OLED enabled”, and exhausted the budget at 20:41:39. The next disconnect return at 20:42:44 repeated all three failures through 20:42:50. The log proves what the DRM follower gate allowed, not when the panel/touch controller became electrically ready or whether the lid was already open when the retries ran. At 21:43 the owner tapped the lit inner panel: zero evdev events, no new HEAT/output frames (250/250), `feedback-a1`, `mode_enabled=0`, with the original driver still bound. This is a controller reinitialization failure, not Niri mapping, the ACWake build, or the RTKit request. Retain the evidence before reboot; do not add unbounded retries or replay the baseline sleep. Private trace `~/.local/state/denali-sleep/w1-touch-live.efYterab/`.
+
 ## What changed the diagnosis
 
 - The December 5 ring reports `0x81` (battery *information* changed) on
