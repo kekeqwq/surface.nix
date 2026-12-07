@@ -50,6 +50,12 @@
 - **另一个晚间短测：接入单独测。** S1 在断开时已醒，不能验证恢复供电。保持其他外设，从纯电池进入 `deep` 后只接回原装 Surface Connect，记时；如果未醒，间隔后主动唤醒。不要用一次已经醒着的接回当阳性或阴性。
 - **修正层级。** Gen 30 当前 `surface_serial_hub/power/wakeup` 已是 `disabled`，`pm_wakeup_irq` 无数据；再关 SAM、丢弃用户态 AC 通知、隐藏电量变化，均不是证据支持的修法。先找 Linux 可单独控制的 AC 唤醒源或有文档的固件策略；若 PSCI 已返回才出现 Linux 通知，就转向平台侧，不屏蔽共享 mailbox、GPIO keys 或切断充电。如无可支持的选择性控制，记录限制并寻找上游/厂商路径，不假称已修。
 
+### W1 断开追踪结果（2026-12-07）
+
+同一 Gen 30 boot，清醒链路自检通过。内核 **20:33:37.925** 进入 `deep`，机主 **20:34:20** 拔磁吸时 Key 即亮灯，内核 **20:34:23.201** 退出；内核外的 logind 到 **20:34:53.653** 才收到开盖。机主开盖看到红闪，这不是拔电时亮屏的证据。计数 `1/0 → 2/0`，追踪已退出；私有结果 `~/.local/state/denali-sleep/w1-disconnect.NlkLN72N/`。
+
+完整 **750/750**，解析及丢失检查通过。CPU0 `syscore_resume end` 后：+15 µs IRQ 13 mailbox，+30 µs 清除前 IPCC `3:0`，+41 µs IRQ 246 GLINK，+66/+79 µs 两条 **`NOTIF_BAT_STATUS` (`0x80`)**，+94 µs `arch_timer`，+232 µs 第一条 `CPU_ON`。无 `pm_system_irq_wakeup`，晚到的 IPCC noirq 已是 `0xffffffff`。Gen 22 自然早醒是同类投递路径但载荷 **`0x81`（电池信息）**，不是拔电一样的签名。证据把拔电后的交付缩到 LPASS/PMIC 状态路径，尚无可独立关闭的 Linux AC wake IRQ；不能靠丢弃 `0x80` 修复已发生的 PSCI 返回。后续优先找平台支持的可分离唤醒策略/原因寄存；不重复这次拔电抓取，不屏蔽共享 IRQ。
+
 ## 每轮一页回执
 
 - 记录日期、S/L 编号、唯一变量、内核/DT/固件和 boot ID、所选模式、外电（`ADP1` 与 Qualcomm AC）、`BAT1` 电量区间、盖子和外设。先确认能用实体电源键恢复。原始日志仅留本机私有目录。
