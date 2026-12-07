@@ -72,6 +72,8 @@
 
 **源码核验：候选可套用，但不能原样使用。** 把运行内核锁定源码的 `drivers/rpmsg/qcom_glink_smem.c` 取到本地，`git apply --check` 对固定 2707 blob 通过；硬件仓库没有改这一文件的现有补丁。Gen 30 的 GLINK SMEM 是模块，IPCC 内建，这允许先做一份仅涉及 GLINK 的候选，不需要同时改电池、DTS 或 GIC。审查发现不能简单把 `enable_irq()` 推到 systemd 睡眠钩子：`qcom_glink_native_rx()` 首先唤醒阻塞的 TX，再分派 RX；`ucsi_glink.c` 等待其中的读写 ACK，其他 RPMSG 客户也可能在设备恢复时同步等待。反过来，2707 在 `resume_noirq` 直接送达数据，`qcom_glink_native_rx()` 不只回 ACK，也会分发客户端数据、排普通 work；PMIC 由同一回调交付给多个 owner，UCSI 的 notify work 不是 freezable。要把“解开通信以完成设备恢复”与“交付会碰未恢复外设的非请求通知”分开审查，不能只挪回调时点。当前未构建、未部署、未修改 IRQ；不把补丁能套用当成已可测试。
 
+**可复用的恢复顺序修正。** 匹配到 [PMIC GLINK v2 1/5](https://lists.openwall.net/linux-kernel/2026/11/29/715) 和 [v2 2/5](https://lists.openwall.net/linux-kernel/2026/11/29/716)：第二份正是“应答直接交付，通知和服务状态顺序送入 `system_freezable_wq`”。该队列在设备恢复后才解冻；同一系列后面的唤醒策略不纳入本候选。两份补丁按顺序在取自本机内核 pin 的 `ucsi_glink.c`、`pmic_glink.c` 上做了 `git apply --check` 及临时应用，均通过；未部署。上游作者举的是 SM8750 的恢复竞态，不是 Denali 拔电修复。原型还有两个显式门：本机 `battmgr` 现按 **opcode** 识别通知，v2 按 **header type** 优先直送 `REQ_RESP`，必须用正常清醒期的状态查询与磁吸边沿验证真实回包类型（包含订阅确认，不能只看 Linux 发出的类型）；另外 v2 队列至多 64 项，收集溢出/丢失及服务重连，不把“丢通知也不醒”计为通过。即使两门通过，也只覆盖 PMIC GLINK，ADSP 同 edge 的其他客户端仍须单列审查。不修改未证实的 firmware 协议。
+
 **拔电修复的验收以短测为准（机主确认）。** 不排过夜、不等数小时：在候选实际启动生效后，用 S1 的同条件原装磁吸操作，确认已进入 `deep`，只拔下磁吸，保持合盖约 30 秒，然后由机主用电源键或开盖主动唤醒。以同 boot 日志、计数和真实恢复时刻为准：断开时有 PM exit 即失败；断开不恢复、仅在主动操作后返回且充电和常用设备恢复，才算拔电通过。Key 灯只作提示。通过不外推到接入边沿或此前自然早醒；本轮不安排长测。
 
 ## 每轮一页回执
