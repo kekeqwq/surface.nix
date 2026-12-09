@@ -56,6 +56,7 @@ class Session:
     mode = Path('/sys/power/mem_sleep')
     pcm = Path('/proc/asound/card0/pcm0p/sub0/status')
     pcm_info = Path('/proc/asound/card0/pcm0p/info')
+    wsa_runtime = Path('/sys/bus/platform/devices/6b00000.codec/power/runtime_status')
 
     def __init__(self, user, pw_dump):
         account = pwd.getpwnam(user)
@@ -98,8 +99,31 @@ class Session:
     def playback_state(self):
         return self.pcm.read_text().splitlines()[0]
 
+    def wsa_runtime_state(self):
+        if (self.wsa_runtime.parent.parent / 'driver').resolve().name != 'wsa_macro':
+            raise SuspendError('expected bound Denali WSA playback macro')
+        return self.wsa_runtime.read_text().strip()
 
-def prepare(session, marker, invocation, *, sleep=time.sleep, log=print):
+
+def wait_for_wsa_idle(session, *, sleep, log):
+    # Read-only: let the existing autosuspend run rather than forcing clocks.
+    # At most six seconds after PCM closure; an abort uses the usual restore.
+    for attempt in range(61):
+        state = session.wsa_runtime_state()
+        if state == 'suspended':
+            if session.streams() or session.active_state(KEEPER) != 'active' or session.playback_state() != 'closed':
+                raise SuspendError('FullIO graph changed while waiting for WSA runtime idle')
+            if session.wsa_runtime_state() == 'suspended':
+                log('Denali WSA runtime suspended before deep')
+                return
+        if state not in ('active', 'suspending', 'resuming', 'suspended'):
+            raise SuspendError(f'WSA runtime PM not available: {state}')
+        if attempt != 60:
+            sleep(0.1)
+    raise SuspendError('WSA runtime suspend was not observed after PCM closure')
+
+
+def prepare(session, marker, invocation, *, wait_wsa=False, sleep=time.sleep, log=print):
     if not session.is_deep() or not session.has_manager():
         return
     state = session.active_state(HOLDER)
@@ -131,6 +155,8 @@ def prepare(session, marker, invocation, *, sleep=time.sleep, log=print):
     if session.streams() or session.active_state(KEEPER) != 'active' or session.playback_state() != 'closed':
         raise SuspendError('FullIO graph changed during suspend preparation')
     log('FullIO holder stopped and playback PCM closed before deep')
+    if wait_wsa:
+        wait_for_wsa_idle(session, sleep=sleep, log=log)
 
 
 def restore(session, marker, invocation, *, log=print):
@@ -162,6 +188,7 @@ def main():
     parser.add_argument('action', choices=('prepare', 'restore'))
     parser.add_argument('user')
     parser.add_argument('pw_dump')
+    parser.add_argument('--wait-wsa-idle', action='store_true')
     args = parser.parse_args()
     invocation = os.environ.get('INVOCATION_ID', '')
     if os.geteuid() != 0 or not re.fullmatch(r'[0-9a-f]{32}', invocation):
@@ -174,8 +201,11 @@ def main():
         marker = directory / 'holder-owned'
         if args.action == 'restore' and not marker.exists():
             return 0
-        action = prepare if args.action == 'prepare' else restore
-        action(Session(args.user, args.pw_dump), marker, invocation)
+        session = Session(args.user, args.pw_dump)
+        if args.action == 'prepare':
+            prepare(session, marker, invocation, wait_wsa=args.wait_wsa_idle)
+        else:
+            restore(session, marker, invocation)
     except (SuspendError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print(f'FullIO suspend {args.action}: {exc}', file=sys.stderr)
         return 1

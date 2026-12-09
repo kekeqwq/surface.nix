@@ -118,8 +118,15 @@ in
       Requires no other active audio stream when the holder is running.
     '';
   };
+  options.surface.devices.denali.power.fullioDeepWaitForWsaIdle = lib.mkEnableOption ''
+    experimental Denali deep admission check for natural WSA runtime autosuspend after PCM closure
+  '';
   config = {
     assertions = [
+      {
+        assertion = !config.surface.devices.denali.power.fullioDeepWaitForWsaIdle || suspendUser != null;
+        message = "The WSA runtime-idle comparison requires Denali FullIO deep suspend coordination.";
+      }
       {
         assertion =
           config.surface.devices.denali.enable && pkgs.stdenv.hostPlatform.system == "aarch64-linux";
@@ -152,7 +159,7 @@ in
         {
           RuntimeDirectory = "denali-fullio-suspend";
           RuntimeDirectoryMode = "0700";
-          ExecStartPre = "${helper} prepare ${args}";
+          ExecStartPre = "${helper} prepare ${args}${lib.optionalString config.surface.devices.denali.power.fullioDeepWaitForWsaIdle " --wait-wsa-idle"}";
           ExecStopPost = "${helper} restore ${args}";
         };
     };

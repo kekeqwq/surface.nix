@@ -88,8 +88,9 @@ class Suspend(unittest.TestCase):
         self.marker = Path(tmp.name) / 'ownership'
         self.session = Session()
 
-    def pre(self):
-        prepare(self.session, self.marker, 'this-cycle', sleep=lambda _: None, log=lambda _: None)
+    def pre(self, **kwargs):
+        prepare(self.session, self.marker, 'this-cycle', log=lambda _: None,
+                **({'sleep': lambda _: None} | kwargs))
 
     def post(self, invocation='this-cycle'):
         restore(self.session, self.marker, invocation, log=lambda _: None)
@@ -108,6 +109,34 @@ class Suspend(unittest.TestCase):
         self.pre()
         self.post()
         self.assertEqual(self.session.calls, [])
+
+    def test_wait_for_wsa_uses_natural_runtime_suspend(self):
+        states = iter(['active', 'suspending', 'suspended', 'suspended'])
+        self.session.wsa_runtime_state = lambda: next(states)
+        waits = []
+        self.pre(wait_wsa=True, sleep=waits.append)
+        self.assertEqual(waits, [0.1, 0.1])
+        self.post()
+        self.assertEqual(self.session.calls, [('stop', HOLDER), ('start', HOLDER)])
+
+    def test_wait_timeout_keeps_ownership_for_one_normal_restore(self):
+        self.session.wsa_runtime_state = lambda: 'active'
+        waits = []
+        with self.assertRaisesRegex(error, 'WSA runtime suspend was not observed'):
+            self.pre(wait_wsa=True, sleep=waits.append)
+        self.assertEqual(waits, [0.1] * 60)
+        self.post()
+        self.post()
+        self.assertEqual(self.session.calls, [('stop', HOLDER), ('start', HOLDER)])
+
+    def test_wait_fails_closed_if_pcm_opens_again(self):
+        def reopens():
+            self.session.late_client = True
+            return 'suspended'
+        self.session.wsa_runtime_state = reopens
+        with self.assertRaisesRegex(error, 'graph changed'):
+            self.pre(wait_wsa=True)
+        self.assertEqual(self.session.calls, [('stop', HOLDER)])
 
     def test_inactive_holder_is_not_started(self):
         self.session.units[HOLDER] = 'inactive'
