@@ -136,7 +136,9 @@ STOP_PREFIX = r'''
 #define GMU_STATUS_OOB_PERF_SET 2
 #define GMU_OOB_GPU_SET 1
 #define GMU_OOB_PERFCOUNTER_SET 2
-#define A6XX_GPU_GMU_AO_GPU_CX_BUSY_STATUS_CXGXCPUBUSYIGNAHB 1u
+/* The v7.4 register definition renamed the bit used by older reviewed sources. */
+#define A6XX_GPU_GMU_AO_GPU_CX_BUSY_STATUS_GPUBUSYIGNAHB BIT(23)
+#define A6XX_GPU_GMU_AO_GPU_CX_BUSY_STATUS_CXGXCPUBUSYIGNAHB BIT(23)
 typedef uint32_t u32;
 struct msm_gpu { bool needs_hw_init; };
 struct a6xx_gmu { unsigned long status; };

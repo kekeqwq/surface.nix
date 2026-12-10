@@ -108,21 +108,26 @@
       deepAcWakePackages = dailyPkgs.linuxPackagesFor deepAcWakeKernel;
       deepAcWakeModule =
         { config, lib, ... }:
+        let
+          selected =
+            if config.surface.devices.denali.power.gmuBindingTrial then gmuAcWakePackages else deepAcWakePackages;
+        in
         {
-          assertions = [
+          options.surface.devices.denali.power.gmuBindingTrial = lib.mkEnableOption "the Denali ACWake GMU binding trial";
+          config.assertions = [
             {
               assertion =
                 config.surface.devices.denali.enable
                 && config.hardware.deviceTree.name == "qcom/x1e80100-microsoft-denali-oled.dtb"
-                && config.boot.kernelPackages.kernel.drvPath == deepAcWakeKernel.drvPath
+                && config.boot.kernelPackages.kernel.drvPath == selected.kernel.drvPath
                 && !(builtins.elem "module_blacklist=qcom_battmgr" config.boot.kernelParams);
               message = "The Denali AC wake comparison requires its exact OLED kernel and the stock battery client.";
             }
           ];
           # Only the explicit experiment import takes priority over the
           # installed host's priority-30 daily selection.
-          boot.kernelPackages = lib.mkOverride 25 deepAcWakePackages;
-          boot.kernelParams = [ "qcom_glink_smem.denali_deep_ac_wake_compare=1" ];
+          config.boot.kernelPackages = lib.mkOverride 25 selected;
+          config.boot.kernelParams = [ "qcom_glink_smem.denali_deep_ac_wake_compare=1" ];
         };
       deepAcWakeBoot = (dailySystem.extendModules { modules = [ deepAcWakeModule ]; }).config;
       battmgrComparison = mainlineDailyPackages.callPackage ./pkgs/denali-battmgr-comparison.nix { };
@@ -144,9 +149,9 @@
         lib = dailyPkgs.lib;
         kernelPackages = mainlineDailyPackages;
       };
-      # Unqualified upstream review snapshot. Intentionally no NixOS module or host selector.
-      gmuBindingBuildOnlyKernel = mainlineDailyKernel.override {
-        kernelPatches = mainlineDailyKernel.kernelPatches ++ [
+      # Reviewed for compile-only use first; not part of a default kernel.
+      withGmuBinding = kernel: kernel.override {
+        kernelPatches = kernel.kernelPatches ++ [
           {
             name = "denali-adreno-gmu-driver-v2-build-only";
             patch = ./pkgs/patches/denali-adreno-gmu-driver-v2-build-only.patch;
@@ -229,6 +234,45 @@
           }
         ];
       };
+      gmuBindingBuildOnlyKernel = withGmuBinding mainlineDailyKernel;
+      gmuAcWakeBuildOnlyKernel = (withGmuBinding deepAcWakeKernel).override {
+        # Keep the staging module tree distinct from the known-good ACWake UKI.
+        mainlineReleaseSuffix = "-ACWake-GMU";
+      };
+      gmuAcWakePackages = dailyPkgs.linuxPackagesFor gmuAcWakeBuildOnlyKernel;
+      compileGmuObjects = kernel: name: kernel.overrideAttrs (_: {
+        pname = name;
+        buildFlags =
+          map (object: "drivers/gpu/drm/msm/${object}.o") [
+            "adreno/a5xx_gpu"
+            "adreno/a5xx_preempt"
+            "adreno/a6xx_gmu"
+            "adreno/a6xx_gpu"
+            "adreno/a6xx_preempt"
+            "adreno/a8xx_gpu"
+            "adreno/a8xx_preempt"
+            "adreno/adreno_device"
+            "msm_drv"
+            "msm_gpu"
+            "msm_gpu_devfreq"
+            "msm_iommu"
+            "msm_ringbuffer"
+          ]
+          ++ [ "drivers/devfreq/devfreq.o" ];
+        postBuild = ''
+          ${pkgs.python3}/bin/python3 ${./tests/denali-gmu-bus-halt.py} \
+            drivers/gpu/drm/msm/adreno cc
+        '';
+        installPhase = ''
+          mkdir -p "$out" "$dev" "$modules"
+          cd "$buildRoot/drivers/gpu/drm/msm"
+          cp adreno/a{5,6,8}xx_{gpu,preempt}.o adreno/a6xx_gmu.o adreno/adreno_device.o msm_{drv,gpu,gpu_devfreq,iommu,ringbuffer}.o "$out/"
+          cp "$buildRoot/drivers/devfreq/devfreq.o" "$out/"
+        '';
+        postInstall = "";
+        # The output is relocatable objects, not a runtime or development kit.
+        dontFixup = true;
+      });
       mkTouchModule =
         kernelPackages: extraPatches:
         kernelPackages.callPackage ./pkgs/denali-module-candidate.nix {
@@ -262,6 +306,15 @@
       deepAcWakeTouchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
         dtbs = deepAcWakeBoot.hardware.deviceTree.package;
       };
+      gmuAcWakeBoot = (dailySystem.extendModules {
+        modules = [
+          deepAcWakeModule
+          { surface.devices.denali.power.gmuBindingTrial = true; }
+        ];
+      }).config;
+      gmuAcWakeTouchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
+        dtbs = gmuAcWakeBoot.hardware.deviceTree.package;
+      };
       nativeTouch = import ./modules/denali/native-touch.nix {
         inherit touchModule touchA1Diagnostic touchPanelRetry touchDtbs mkPanelDtbs;
         kernel = mainlineDailyKernel;
@@ -272,6 +325,13 @@
             touchA1Diagnostic = mkTouchModule deepAcWakePackages [ ./pkgs/patches/denali-mshw0485-a1-diagnostic.patch ];
             touchPanelRetry = mkTouchPanelRetry deepAcWakePackages;
             touchDtbs = deepAcWakeTouchDtbs;
+          }
+          {
+            kernel = gmuAcWakeBuildOnlyKernel;
+            touchModule = mkTouchModule gmuAcWakePackages [ ];
+            touchA1Diagnostic = mkTouchModule gmuAcWakePackages [ ./pkgs/patches/denali-mshw0485-a1-diagnostic.patch ];
+            touchPanelRetry = mkTouchPanelRetry gmuAcWakePackages;
+            touchDtbs = gmuAcWakeTouchDtbs;
           }
         ];
       };
@@ -294,6 +354,8 @@
       deepAcWakeIceDtbs = pkgs.callPackage ./pkgs/denali-ice-disabled-dtb-candidate.nix {
         dtbs = deepAcWakeQceDtbs;
       };
+      gmuAcWakeQceDtbs = mkQceDtbs { dtbs = gmuAcWakeTouchDtbs; touchCompatible = "microsoft,mshw0485"; };
+      gmuAcWakeIceDtbs = pkgs.callPackage ./pkgs/denali-ice-disabled-dtb-candidate.nix { dtbs = gmuAcWakeQceDtbs; };
       qceExperiment = import ./modules/denali/qce-experiment.nix {
         inherit mkPanelDtbs;
         inherit
@@ -313,6 +375,15 @@
               nativeQceIceThermalDtbs = pkgs.callPackage ./pkgs/denali-cpu-thermal-guard-dtb.nix {
                 dtbs = deepAcWakeIceDtbs;
               };
+            };
+          }
+          {
+            kernel = gmuAcWakeBuildOnlyKernel;
+            dtbs = {
+              stockQceDtbs = mkQceDtbs { dtbs = gmuAcWakeBoot.hardware.deviceTree.package; };
+              nativeQceDtbs = gmuAcWakeQceDtbs;
+              nativeQceIceDtbs = gmuAcWakeIceDtbs;
+              nativeQceIceThermalDtbs = pkgs.callPackage ./pkgs/denali-cpu-thermal-guard-dtb.nix { dtbs = gmuAcWakeIceDtbs; };
             };
           }
         ];
@@ -381,13 +452,15 @@
           zfs =
             if selected == deepAcWakeKernel.drvPath then
               dailyPkgs.callPackage ./pkgs/openzfs-mainline.nix { kernelPackages = deepAcWakePackages; }
+            else if selected == gmuAcWakeBuildOnlyKernel.drvPath then
+              dailyPkgs.callPackage ./pkgs/openzfs-mainline.nix { kernelPackages = gmuAcWakePackages; }
             else
               mainlineDailyZfs;
         in
         {
           assertions = [
             {
-              assertion = selected == mainlineDailyKernel.drvPath || selected == deepAcWakeKernel.drvPath;
+              assertion = builtins.elem selected [ mainlineDailyKernel.drvPath deepAcWakeKernel.drvPath gmuAcWakeBuildOnlyKernel.drvPath ];
               message = "OpenZFS PR support requires a locked Denali mainline kernel.";
             }
           ];
@@ -421,6 +494,7 @@
           ) candidateDaily.boot.extraModulePackages;
           pkgs.writeText "surface-mainline-daily-selection" mainlineDailyKernel.modDirVersion;
         denali-adreno-gmu-binding-build-only = gmuBindingBuildOnlyKernel;
+        denali-adreno-gmu-acwake-build-only = gmuAcWakeBuildOnlyKernel;
         denali-adsp-pld-candidate =
           dailyBoot.boot.kernelPackages.callPackage ./pkgs/denali-module-candidate.nix
             {
@@ -436,27 +510,29 @@
           mainlineDailyPackages.callPackage ./pkgs/denali-deep-ac-wake-compile.nix { };
         denali-deep-ac-wake-selection =
           let
-            c = (dailySystem.extendModules {
-              modules = [
-                deepAcWakeModule
-                nativeTouch
-                qceExperiment
-                {
-                  surface.devices.denali = {
-                    touchscreen.native = {
-                      enable = true;
-                      a1Diagnostic = true;
-                      retainAcrossSuspend = true;
-                      panelRecovery = true;
-                    };
-                    power = {
-                      disableUnusedQce = true;
-                      disableUnusedUfsIce = true;
-                      cpuThermalGuard = true;
-                    };
+            variants = [
+              deepAcWakeModule
+              nativeTouch
+              qceExperiment
+              {
+                surface.devices.denali = {
+                  touchscreen.native = {
+                    enable = true;
+                    a1Diagnostic = true;
+                    retainAcrossSuspend = true;
+                    panelRecovery = true;
                   };
-                }
-              ];
+                  power = {
+                    disableUnusedQce = true;
+                    disableUnusedUfsIce = true;
+                    cpuThermalGuard = true;
+                  };
+                };
+              }
+            ];
+            c = (dailySystem.extendModules { modules = variants; }).config;
+            gmu = (dailySystem.extendModules {
+              modules = variants ++ [ { surface.devices.denali.power.gmuBindingTrial = true; } ];
             }).config;
             param = "qcom_glink_smem.denali_deep_ac_wake_compare=1";
             patchNames = k: map (p: p.name) k.kernelPatches;
@@ -469,6 +545,12 @@
           assert builtins.elem param c.boot.kernelParams;
           assert builtins.any (p: p.drvPath == (mkTouchPanelRetry deepAcWakePackages).drvPath) c.boot.extraModulePackages;
           assert c.hardware.deviceTree.package.drvPath != candidateDaily.hardware.deviceTree.package.drvPath;
+          assert gmu.boot.kernelPackages.kernel.drvPath == gmuAcWakeBuildOnlyKernel.drvPath;
+          assert gmu.boot.kernelPackages.kernel.modDirVersion == "${deepAcWakeKernel.modDirVersion}-GMU";
+          assert gmu.boot.kernelParams == c.boot.kernelParams;
+          assert gmu.boot.initrd.availableKernelModules == c.boot.initrd.availableKernelModules;
+          assert builtins.any (p: p.drvPath == (mkTouchPanelRetry gmuAcWakePackages).drvPath) gmu.boot.extraModulePackages;
+          assert gmu.hardware.deviceTree.name == c.hardware.deviceTree.name;
           dailyPkgs.writeText "denali-deep-ac-wake-selection" "${c.boot.kernelPackages.kernel.modDirVersion}\n";
         denali-battmgr-comparison = let
           candidate = (dailySystem.extendModules { modules = [ battmgrComparisonModule ]; }).config;
@@ -521,39 +603,23 @@
             cp ${unit.unit}/${name} "$out/overrides.conf"
           '';
         # Compile the touched translation units without building a bootable kernel.
-        denali-adreno-gmu-compile-object = gmuBindingBuildOnlyKernel.overrideAttrs (_: {
-          pname = "denali-adreno-gmu-compile-object";
-          buildFlags =
-            map (object: "drivers/gpu/drm/msm/${object}.o") [
-              "adreno/a5xx_gpu"
-              "adreno/a5xx_preempt"
-              "adreno/a6xx_gmu"
-              "adreno/a6xx_gpu"
-              "adreno/a6xx_preempt"
-              "adreno/a8xx_gpu"
-              "adreno/a8xx_preempt"
-              "adreno/adreno_device"
-              "msm_drv"
-              "msm_gpu"
-              "msm_gpu_devfreq"
-              "msm_iommu"
-              "msm_ringbuffer"
-            ]
-            ++ [ "drivers/devfreq/devfreq.o" ];
-          postBuild = ''
-            ${pkgs.python3}/bin/python3 ${./tests/denali-gmu-bus-halt.py} \
-              drivers/gpu/drm/msm/adreno cc
+        denali-adreno-gmu-compile-object = compileGmuObjects gmuBindingBuildOnlyKernel "denali-adreno-gmu-compile-object";
+        denali-adreno-gmu-acwake-compile-object = compileGmuObjects gmuAcWakeBuildOnlyKernel "denali-adreno-gmu-acwake-compile-object";
+        denali-adreno-gmu-acwake-build-payload =
+          let
+            dtb = "qcom/x1e80100-microsoft-denali-oled.dtb";
+            kernel = gmuAcWakeBuildOnlyKernel;
+            msmPath = "lib/modules/${kernel.modDirVersion}/kernel/drivers/gpu/drm/msm";
+          in
+          pkgs.runCommand "denali-adreno-gmu-acwake-build-payload" { nativeBuildInputs = [ pkgs.kmod ]; } ''
+            test '${kernel.modDirVersion}' != '${deepAcWakeKernel.modDirVersion}'
+            cmp ${deepAcWakeKernel}/dtbs/${dtb} ${kernel}/dtbs/${dtb}
+            set -- ${kernel.modules}/${msmPath}/msm.ko*
+            test "$#" = 1 && test -s "$1"
+            modinfo -F alias "$1" > aliases
+            grep -Fx 'of:N*T*Cqcom,adreno-gmu' aliases
+            touch "$out"
           '';
-          installPhase = ''
-            mkdir -p "$out" "$dev" "$modules"
-            cd "$buildRoot/drivers/gpu/drm/msm"
-            cp adreno/a{5,6,8}xx_{gpu,preempt}.o adreno/a6xx_gmu.o adreno/adreno_device.o msm_{drv,gpu,gpu_devfreq,iommu,ringbuffer}.o "$out/"
-            cp "$buildRoot/drivers/devfreq/devfreq.o" "$out/"
-          '';
-          postInstall = "";
-          # The output is relocatable objects, not a runtime or development kit.
-          dontFixup = true;
-        });
         denali-adreno-gmu-build-payload =
           let
             dtb = "qcom/x1e80100-microsoft-denali-oled.dtb";
