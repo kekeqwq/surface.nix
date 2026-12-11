@@ -31,6 +31,11 @@ class UfsDomains(unittest.TestCase):
                     prop(node + '/status', b'disabled\x00')
             inspect = api['inspect']
             self.assertEqual(inspect(root)['errors'], [])
+            ice = 'soc@0/crypto@1d88000'
+            cells(ice + '/power-domains', 63, 13)
+            self.assertRegex(inspect(root)['errors'][0], 'expected disabled')
+            prop(ice + '/status', b'disabled\x00')
+            self.assertEqual(inspect(root)['errors'], [])
             cells('soc@0/unknown/power-domains', 63, 13)
             self.assertEqual(len(inspect(root)['errors']), 2)
             cells('soc@0/unknown/power-domains', 63)

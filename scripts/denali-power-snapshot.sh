@@ -49,6 +49,19 @@ for d in /sys/bus/rpmsg/devices/*APPS_ADSP_PWR_LMTS*; do
     [[ -d $d ]] || continue
     printf '%s/driver=%s\n' "$d" "$(readlink "$d/driver" || printf 'unbound')"
 done
+# Keep the USB topology with the power evidence. Record stable bus paths
+# and VID/PID, not product strings, serial numbers, or USB descriptor dumps.
+printf 'usb_inventory_version=1\n'
+for d in /sys/bus/usb/devices/*; do
+    [[ -r "$d/idVendor" && -r "$d/idProduct" ]] || continue
+    for f in idVendor idProduct speed bMaxPower power/control power/runtime_status power/wakeup; do
+        value "$d/$f"
+    done
+    if path=$(readlink -e "$d"); then
+        printf '%s/sysfs_path=%s\n' "$d" "$path"
+    fi
+done
+for f in /sys/class/typec/port[0-9]*/{power_role,data_role,power_operation_mode}; do value "$f"; done
 for f in /sys/class/drm/card*-*/{status,enabled}; do value "$f"; done
 for f in /sys/class/platform-profile/*/{profile,choices}; do value "$f"; done
 # Retain per-CPU interrupt counts for later before/after comparison.

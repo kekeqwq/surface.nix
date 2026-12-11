@@ -74,6 +74,55 @@ Accumulated Duration: {}
         self.assertEqual(result['subsystems']['soccp']['status'], 'unreadable')
         self.assertEqual(result['residency'], 'no_counter_advance')
 
+    def test_near_full_plateau_does_not_replace_pmic_readout(self):
+        def gauge(name, cap, now, full):
+            return ''.join(f'/sys/class/power_supply/{name}/{key}={value}\n'
+                           for key, value in {'capacity': cap, 'energy_now': now,
+                                              'energy_full': full, 'status': 'Discharging'}.items())
+        before = gauge('BAT1', 100, 46680000, 46680000) + gauge('qcom-battmgr-bat', 100, 46680000, 46680000)
+        after = gauge('BAT1', 100, 46680000, 46680000) + gauge('qcom-battmgr-bat', 98, 46213000, 46680000)
+        base = '/sys/class/power_supply/BAT1/energy_now=38128000\n'
+        gauges = compare(*snapshots(sample(0).replace(base, '') + before +
+                                    sample(1).replace(base, '') + after))['energy_gauges']
+        self.assertEqual(gauges['BAT1']['reported_drop_uWh'], 0)
+        self.assertEqual(gauges['BAT1']['flags'], ['at_or_near_full', 'no_reported_energy_change'])
+        self.assertEqual(gauges['qcom-battmgr-bat']['reported_drop_uWh'], 467000)
+        self.assertEqual(gauges['qcom-battmgr-bat']['flags'], ['at_or_near_full'])
+
+    def test_usb_topology_distinguishes_detach_empty_and_missing(self):
+        mark = 'usb_inventory_version=1\n'
+        rows = ('/sys/bus/usb/devices/3-1/idVendor=0b05\n'
+                '/sys/bus/usb/devices/3-1/idProduct=1ace\n'
+                '/sys/bus/usb/devices/3-1/sysfs_path=/sys/devices/platform/xhci/usb3/3-1\n')
+        before = snapshots(sample(0) + mark + rows)[0]
+        for tail, expected in [(mark + rows, 'unchanged'), (mark, 'changed'), ('', 'unrecorded'),
+                               (mark + rows.splitlines()[0], 'incomplete')]:
+            with self.subTest(expected=expected):
+                result = compare(before, snapshots(sample(1) + tail)[0])['usb_topology']
+                self.assertEqual(result['status'], expected)
+                if expected == 'changed':
+                    self.assertEqual(result['removed'], [('/sys/devices/platform/xhci/usb3/3-1', '0b05:1ace')])
+                    self.assertEqual(result['after'], [])
+
+    def test_apss_live_duration_drop_does_not_prove_a_counter_reset(self):
+        apss = '''--- /sys/kernel/debug/qcom_stats/apss ---
+Count: {}
+Last Entered At: {}
+Last Exited At: {}
+Accumulated Duration: {}
+'''
+        before, after = snapshots(sample(0) + apss.format(54, 1005, 1000, 140000) +
+                                  sample(1) + apss.format(64, 2000, 3000, 21000))
+        result = compare(before, after)
+        record = result['subsystems']['apss']
+        self.assertEqual(record['status'], 'incomparable_adjusted_duration')
+        self.assertEqual(record['open_interval_at_sample'], [True, False])
+        self.assertEqual(record['count_delta'], 10)
+        self.assertEqual(result['residency'], 'no_counter_advance')
+        after['counters']['qcom_stats', 'apss']['Count'] = 53
+        self.assertEqual(compare(before, after)['subsystems']['apss']['status'],
+                         'counter_reset_or_wrap')
+
     def test_ddr_detail_keeps_opaque_states_separate_from_aggregate(self):
         header = '--- /sys/kernel/debug/qcom_stats/ddr_stats ---\n'
         row = 'DDR LPM Stat Name:0xd4\tcount:{}\tDuration (ticks):{}\n'

@@ -5,7 +5,10 @@ from pathlib import Path
 from struct import iter_unpack
 
 GCC = 'soc@0/clock-controller@100000'
-EXPECTED = {12: {'soc@0/phy@1d80000'}, 13: {'soc@0/ufshc@1d84000', 'soc@0/crypto@1d88000'}}
+EXPECTED = {12: {'soc@0/phy@1d80000'}, 13: {'soc@0/ufshc@1d84000'}}
+# Earlier Next24 still included the unused, disabled ICE DT consumer;
+# the frozen ACWake DT does not reference the domain from that node.
+OPTIONAL = {13: {'soc@0/crypto@1d88000'}}
 
 
 def cells(path):
@@ -45,7 +48,7 @@ def inspect(root):
             i += width + 1
     errors = []
     for domain, expected in EXPECTED.items():
-        if found[domain].keys() != expected:
+        if not expected <= found[domain].keys() <= expected | OPTIONAL.get(domain, set()):
             errors.append(f'GCC domain {domain}: unexpected consumer inventory')
         for node, status in found[domain].items():
             if status != 'disabled':

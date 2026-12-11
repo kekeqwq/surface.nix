@@ -13,6 +13,40 @@ Opt-in NixOS hardware support for the **Surface Pro 11 Denali non-5G OLED** (Sna
 }
 ```
 
+## Denali `deep`: measured CXSD/AOSD residency
+
+The ordinary kernel is unchanged. The opt-in test host imports
+`nixosModules.denali-deep-ac-wake-comparison` and sets
+`surface.devices.denali.power.gmuBindingTrial = true` and
+`surface.devices.denali.power.fullioDeepWaitForWsaIdle = true`.
+
+1. The GMU driver binds to the actual GPU management device. GCC and GPUCC
+   complete `sync_state`; seven unused GCC domains turn off naturally, and
+   Linux sends `cx.lvl = 0` before PSCI handoff. This alone still gave zero
+   CXSD/AOSD.
+2. With the same kernel, the FullIO guard closes the idle playback holder
+   and waits for natural WSA/VA runtime suspend. The same-cycle trace shows
+   CX release and both LPASS MCLK and both core release requests succeeding.
+   Both firmware counters then moved, but USB PHY interrupts woke the system
+   in under 53 ms. In a USB-only wake-policy test, the lid GPIO woke it instead.
+3. For the successful **one-cycle diagnostic**, we temporarily disabled wake
+   permission on `a600000.usb`, `a800000.usb`, and `gpio-keys` via their
+   platform `power/wakeup` attributes. The lid stayed open and the separate
+   PMIC power button remained a wake source. The collector restored all
+   three permissions after resume. This was not a regulator shutdown or a
+   persistent wake-policy change.
+
+On magnetic AC, the test lasted **372.982 s** and ended on the intended PMIC
+power-button wake. Firmware `qcom_stats` advanced **CXSD by 285.095 s (76.44%)**
+and **AOSD by 279.550 s (74.95%)**. ARC/LPASS trace, boot identity, and resume
+checks were captured in the same cycle; FullIO and Sunshine recovered.
+This is one sustained diagnostic sample, **not** repeatability, battery
+standby, or daily-use acceptance. See the
+[experiment record](docs/denali-battery-standby-next-round.md) for scope and
+negative controls.
+
+## Host integration
+
 Set `nixpkgs.hostPlatform` to `aarch64-linux`. Follow the consuming flake's `nixpkgs` input. The default kernel uses Linux mainline `v7.4-rc4` with the audited Denali Kconfig and isolated SPI-HID/QSPI touch queue. The module supplies the OLED DTB, native device firmware, touch, and ARM64 zboot UKIs. The host owns its partitions, accounts, and desktop. `surface.devices.denali.niriOutputs` is an optional value to pass into an existing Niri configuration, not a compositor installation.
 
 ## Installer image

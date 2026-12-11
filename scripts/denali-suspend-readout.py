@@ -9,6 +9,8 @@ import re
 POWER = '/sys/class/power_supply/'
 STATS = '/sys/power/suspend_stats/'
 OFFSET = 'boottime_minus_monotonic_ns'
+USB_VERSION = 'usb_inventory_version'
+USB_KEY = re.compile(r'^/sys/bus/usb/devices/([^/]+)/(idVendor|idProduct|sysfs_path)$')
 MODES = ('cxsd', 'aosd', 'ddr')
 SUBSYSTEMS = ('adsp', 'adsp_island', 'apss', 'cdsp', 'soccp')
 FIELD = re.compile(r'^(Count|Last Entered At|Last Exited At|Accumulated Duration):\s*(\d+)\s*$')
@@ -68,7 +70,7 @@ def snapshots(text):
             counters[field] = int(value)
         elif '=' in line:
             key, value = line.split('=', 1)
-            if key in ('boot_id', 'release', OFFSET) or key.startswith(('/sys/',)):
+            if key in ('boot_id', 'release', OFFSET, USB_VERSION) or key.startswith(('/sys/',)):
                 if key in capture['values']:
                     raise ValueError(f'duplicate snapshot field: {key}')
                 capture['values'][key] = value
@@ -88,16 +90,25 @@ def probe_mode(before, after, mode):
         return {'status': 'unreadable', 'source': source}
     count = a['Count'] - b['Count']
     ticks = a['Accumulated Duration'] - b['Accumulated Duration']
-    if count < 0 or ticks < 0:
+    # qcom_print_stats() adds live elapsed ticks for an open interval.
+    # A drop across such reads is not sufficient evidence of a raw reset.
+    open_at_sample = [s['Last Entered At'] > s['Last Exited At'] for s in (b, a)]
+    adjusted = source == 'qcom_stats' and any(open_at_sample)
+    if count < 0 or (ticks < 0 and not adjusted):
         status = 'counter_reset_or_wrap'
+    elif ticks < 0:
+        status = 'incomparable_adjusted_duration'
     elif count > 0 and ticks > 0:
         status = 'advanced'
     elif count == ticks == 0 and b == a:
         status = 'unchanged'
     else:
         status = 'inconclusive'
-    return {'status': status, 'source': source, 'count_delta': count, 'duration_ticks_delta': ticks,
-            'before': b, 'after': a}
+    result = {'status': status, 'source': source, 'count_delta': count, 'duration_ticks_delta': ticks,
+              'before': b, 'after': a}
+    if adjusted:
+        result['open_interval_at_sample'] = open_at_sample
+    return result
 
 
 def state_rows(lines):
@@ -181,6 +192,57 @@ def compare_ddr_lpm(before, after, aggregate):
     return result
 
 
+def compare_usb(before, after):
+    if not all(s.get(USB_VERSION) == '1' for s in (before, after)):
+        return {'status': 'unrecorded'}
+    inventories = []
+    for sample in (before, after):
+        devices = {}
+        for key, value in sample.items():
+            if match := USB_KEY.fullmatch(key):
+                devices.setdefault(match[1], {})[match[2]] = value
+        rows = set()
+        for fields in devices.values():
+            vid, pid, path = (fields.get(key, '') for key in ('idVendor', 'idProduct', 'sysfs_path'))
+            if not all(re.fullmatch(r'[0-9a-fA-F]{4}', id_) for id_ in (vid, pid)) or not path.startswith('/sys/devices/'):
+                return {'status': 'incomplete'}
+            rows.add((path, f'{vid.lower()}:{pid.lower()}'))
+        inventories.append(rows)
+    old, new = inventories
+    return {'status': 'unchanged' if old == new else 'changed',
+            'before': sorted(old), 'after': sorted(new),
+            'removed': sorted(old - new), 'added': sorted(new - old)}
+
+
+def compare_energy(before, after):
+    """Retain both gauges without treating them as calibrated or interchangeable."""
+    gauges = {}
+    for name in ('BAT1', 'qcom-battmgr-bat'):
+        rows = [{k: sample.get(f'{POWER}{name}/{k}')
+                 for k in ('status', 'capacity', 'energy_now', 'energy_full')}
+                for sample in (before, after)]
+        valid = all(re.fullmatch(r'[0-9]+', row[k] or '')
+                    for row in rows for k in ('capacity', 'energy_now', 'energy_full'))
+        flags = []
+        delta = None
+        if valid:
+            caps, energy, full = ([int(row[k]) for row in rows]
+                                  for k in ('capacity', 'energy_now', 'energy_full'))
+            delta = energy[0] - energy[1]
+            if any(c >= 99 or e >= f for c, e, f in zip(caps, energy, full)):
+                flags.append('at_or_near_full')
+            if full[0] != full[1]:
+                flags.append('full_reference_changed')
+            if not delta:
+                flags.append('no_reported_energy_change')
+            if not all(row['status'] == 'Discharging' for row in rows):
+                flags.append('not_both_discharging')
+        else:
+            flags.append('missing_or_invalid')
+        gauges[name] = {'samples': rows, 'reported_drop_uWh': delta, 'flags': flags}
+    return gauges
+
+
 def compare(before, after):
     b, a = (s['values'] for s in (before, after))
     boot = b.get('boot_id')
@@ -214,6 +276,8 @@ def compare(before, after):
         'BAT1_energy_uWh': [s.get(POWER+'BAT1/energy_now') for s in (b, a)],
         'BAT1_status': [s.get(POWER+'BAT1/status') for s in (b, a)],
         'ADP1_online': [s.get(POWER+'ADP1/online') for s in (b, a)],
+        'energy_gauges': compare_energy(b, a),
+        'usb_topology': compare_usb(b, a),
     }
 
 
