@@ -18,7 +18,7 @@
       live = nixpkgs.lib.nixosSystem {
         specialArgs = {
           kernelPkgs = dailyPkgs;
-          inherit mainlineDailyKernel;
+          mainlineDailyKernel = preStandbyDailyKernel;
         };
         modules = [ ./live/default.nix ];
       };
@@ -71,15 +71,16 @@
           ./modules/denali.nix
           (import ./modules/denali/fullio-reference-render.nix dailyPackages)
           (import ./modules/denali/fullio-reference-clock-audit.nix dailyPackages)
-          {
+          ({ config, lib, ... }: {
             nixpkgs.hostPlatform = system;
-            boot.kernelPackages = dailyPkgs.lib.mkOverride 30 mainlineDailyPackages;
+            boot.kernelPackages = lib.mkOverride 30 mainlineDailyPackages;
+            boot.kernelParams = lib.mkIf (config.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath) [ deepAcWakeParam ];
             system.stateVersion = "26.05";
             surface.devices.denali = {
               enable = true;
               keyboard.hhkb.enable = true;
             };
-          }
+          })
         ];
       };
       dailyBoot = dailySystem.config;
@@ -87,7 +88,7 @@
         enabled = true;
         kernel = dailyPackages.fullio-checked-capture-kernel;
       };
-      mainlineDailyKernel = fullioHhkbKernel.override {
+      preStandbyDailyKernel = fullioHhkbKernel.override {
         kernelPatches = fullioHhkbKernel.kernelPatches ++ [
           {
             name = "denali-lpass-fsgen-pm-order";
@@ -95,10 +96,10 @@
           }
         ];
       };
-      mainlineDailyPackages = dailyPkgs.linuxPackagesFor mainlineDailyKernel;
-      deepAcWakeKernel = mainlineDailyKernel.override {
+      deepAcWakeParam = "qcom_glink_smem.denali_deep_ac_wake_compare=1";
+      deepAcWakeKernel = preStandbyDailyKernel.override {
         mainlineReleaseSuffix = "-ACWake";
-        kernelPatches = mainlineDailyKernel.kernelPatches ++ [
+        kernelPatches = preStandbyDailyKernel.kernelPatches ++ [
           {
             name = "denali-deep-ac-wake-comparison";
             patch = ./pkgs/patches/denali-deep-ac-wake-comparison.patch;
@@ -127,7 +128,7 @@
           # Only the explicit experiment import takes priority over the
           # installed host's priority-30 daily selection.
           config.boot.kernelPackages = lib.mkOverride 25 selected;
-          config.boot.kernelParams = [ "qcom_glink_smem.denali_deep_ac_wake_compare=1" ];
+          config.boot.kernelParams = [ deepAcWakeParam ];
         };
       deepAcWakeBoot = (dailySystem.extendModules { modules = [ deepAcWakeModule ]; }).config;
       battmgrComparison = mainlineDailyPackages.callPackage ./pkgs/denali-battmgr-comparison.nix { };
@@ -149,7 +150,7 @@
         lib = dailyPkgs.lib;
         kernelPackages = mainlineDailyPackages;
       };
-      # Reviewed for compile-only use first; not part of a default kernel.
+      # The installed daily kernel uses the same reviewed stack as the GMU trial.
       withGmuBinding = kernel: kernel.override {
         kernelPatches = kernel.kernelPatches ++ [
           {
@@ -234,12 +235,16 @@
           }
         ];
       };
-      gmuBindingBuildOnlyKernel = withGmuBinding mainlineDailyKernel;
+      gmuBindingBuildOnlyKernel = withGmuBinding preStandbyDailyKernel;
       gmuAcWakeBuildOnlyKernel = (withGmuBinding deepAcWakeKernel).override {
         # Keep the staging module tree distinct from the known-good ACWake UKI.
         mainlineReleaseSuffix = "-ACWake-GMU";
       };
       gmuAcWakePackages = dailyPkgs.linuxPackagesFor gmuAcWakeBuildOnlyKernel;
+      # Keep the agreed release name, but rebuild all in-tree and external
+      # modules for this exact derivation; never mix with the old -Surface ABI.
+      mainlineDailyKernel = gmuAcWakeBuildOnlyKernel.override { mainlineReleaseSuffix = ""; };
+      mainlineDailyPackages = dailyPkgs.linuxPackagesFor mainlineDailyKernel;
       compileGmuObjects = kernel: name: kernel.overrideAttrs (_: {
         pname = name;
         buildFlags =
@@ -423,6 +428,7 @@
     {
       # Hardware only: no historical users, authentication, mounts or desktop.
       denaliDailyBoot = {
+        kernelParams = [ deepAcWakeParam ];
         kernelPackages = dailyBoot.boot.kernelPackages;
         dtbs = dailyBoot.hardware.deviceTree.package;
       };
@@ -534,14 +540,16 @@
             gmu = (dailySystem.extendModules {
               modules = variants ++ [ { surface.devices.denali.power.gmuBindingTrial = true; } ];
             }).config;
-            param = "qcom_glink_smem.denali_deep_ac_wake_compare=1";
+            param = deepAcWakeParam;
             patchNames = k: map (p: p.name) k.kernelPatches;
           in
-          assert !(builtins.elem param candidateDaily.boot.kernelParams);
+          assert builtins.elem param candidateDaily.boot.kernelParams;
           assert candidateDaily.boot.kernelPackages.kernel.drvPath == mainlineDailyKernel.drvPath;
+          assert mainlineDailyKernel.modDirVersion == "7.4.0-rc4-Surface";
+          assert mainlineDailyKernel.kernelPatches == gmuAcWakeBuildOnlyKernel.kernelPatches;
           assert c.boot.kernelPackages.kernel.drvPath == deepAcWakeKernel.drvPath;
           assert c.boot.kernelPackages.kernel.modDirVersion == "${mainlineDailyKernel.modDirVersion}-ACWake";
-          assert patchNames deepAcWakeKernel == patchNames mainlineDailyKernel ++ [ "denali-deep-ac-wake-comparison" ];
+          assert patchNames deepAcWakeKernel == patchNames preStandbyDailyKernel ++ [ "denali-deep-ac-wake-comparison" ];
           assert builtins.elem param c.boot.kernelParams;
           assert builtins.any (p: p.drvPath == (mkTouchPanelRetry deepAcWakePackages).drvPath) c.boot.extraModulePackages;
           assert c.hardware.deviceTree.package.drvPath != candidateDaily.hardware.deviceTree.package.drvPath;
@@ -626,7 +634,7 @@
             msmPath = "lib/modules/${gmuBindingBuildOnlyKernel.modDirVersion}/kernel/drivers/gpu/drm/msm";
           in
           pkgs.runCommand "denali-adreno-gmu-build-payload" { nativeBuildInputs = [ pkgs.kmod ]; } ''
-            cmp ${mainlineDailyKernel}/dtbs/${dtb} ${gmuBindingBuildOnlyKernel}/dtbs/${dtb}
+            cmp ${preStandbyDailyKernel}/dtbs/${dtb} ${gmuBindingBuildOnlyKernel}/dtbs/${dtb}
             set -- ${gmuBindingBuildOnlyKernel.modules}/${msmPath}/msm.ko*
             test "$#" = 1 && test -s "$1"
             modinfo -F alias "$1" > aliases
@@ -695,9 +703,9 @@
             c = live.config;
             release = c.boot.kernelPackages.kernel.modDirVersion;
           in
-          assert release == "${mainlineDailyKernel.modDirVersion}-Live";
-          assert c.boot.kernelPackages.kernel.src.outPath == mainlineDailyKernel.src.outPath;
-          assert c.boot.kernelPackages.kernel.kernelPatches == mainlineDailyKernel.kernelPatches;
+          assert release == "${preStandbyDailyKernel.modDirVersion}-Live";
+          assert c.boot.kernelPackages.kernel.src.outPath == preStandbyDailyKernel.src.outPath;
+          assert c.boot.kernelPackages.kernel.kernelPatches == preStandbyDailyKernel.kernelPatches;
           assert !(c.boot.supportedFilesystems.zfs or false);
           assert !(c.boot.initrd.supportedFilesystems.zfs or false);
           assert !(c.systemd.services ? zfs-import-surfacepool);

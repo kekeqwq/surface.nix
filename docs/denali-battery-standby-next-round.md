@@ -285,7 +285,8 @@ GMU+WSA 首个联合实机回执 `/var/log/denali-gmu-wsa.nImKzUba/` SHA 验证�
 
 - 同一 boot `cd11bce5-5eed-4fe5-acb4-f58393440ff4`：00:35:59.546 进入 `deep`，08:27:09.579 退出；`CLOCK_BOOTTIME − CLOCK_MONOTONIC` 为 **28,267.070 s**（7 小时 51 分 7 秒），成功 1 / 失败 0。唤醒 IRQ236 的 `actions=pmic_pwrkey`；IRQ 编号随启动变化，按设备识别。
 - 09:28 读取固件累计：CXSD **460,552,065,050 ticks（6:39:47）**、AOSD **452,402,656,640 ticks（6:32:43）**，按 19.2 MHz 换算。无同 boot 睡前采样，不把它们当作单夜增量或计算驻留百分比。私有回执 `bedtime-apply.3bMxZHfn/` 与 `bedtime-morning.x0jKLzHg/` SHA 验证通过；原始日志不入 Git。
-- 机主选定实体电源键作为日常入睡/唤醒方式，已在 `flakes/hosts/surface/` 落配置，待机主 rebuild。没有改内核/固件，因此不更新 `surface` 输入；纯电续航和双口 VBUS 断电仍是独立验收。
+- 机主选定实体电源键作为日常入睡/唤醒方式，已在 `flakes/hosts/surface/` 落配置。随后将实测内核补丁栈 ACWake+GMU 提升至日用 `7.4.0-rc4-Surface`，主机保留 WSA 等待和 ACWake 启动参数。正式内核使用与原实验相同的补丁、配置和源码，仅撤实验 release 后缀，ZFS 与触屏按新内核派生重建，旧 UKI 保留。仍需锁定新硬件提交、原生构建和重启验收；纯电续航和双口 VBUS 断电仍是独立验收。
+- 12 月 12 日重新读 kernel.org 标签：mainline `v7.4-rc6` (`c189fca9…`)，linux-next `next-20261211` (`aa03f4a2…`)。本次只把已有实测栈提升到正式日用，不将未经对比验证的新源码混进重启回归，保留现有 `v7.4-rc4` 源提交。没有发起构建。
 
 ### 历史：驻留恢复后的唤醒策略调查
 
