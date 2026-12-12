@@ -5,6 +5,8 @@
 # pinned v19c endpoint transaction may unmute it. Wait for a new running
 # PCM trigger and apply the fixed transaction once. A failure may mean a
 # DSP write took effect without an ACK; stop instead of replaying it.
+# If the helper succeeds but the PCM changes, do not replay the old trigger:
+# keep waiting for a strictly newer stable trigger instead of losing the keeper.
 # This service sends no other DSP writes and never touches PA or protection.
 set -u
 amixer=${1:?pass the exact amixer path}
@@ -25,7 +27,8 @@ running_trigger() {
 while :; do
     # PREPARE can expose trigger_time=0 before the paired PA START.
     trigger=$(running_trigger)
-    if [[ -n $trigger && $trigger != "$last_trigger" ]]; then
+    if [[ -n $trigger && $trigger != "$last_trigger" ]] &&
+        awk -v current="$trigger" -v last="$last_trigger" 'BEGIN { exit !(current + 0 > last + 0) }'; then
         last_trigger=$trigger
         sleep 1
         if [[ $(running_trigger) == "$trigger" ]]; then
@@ -37,10 +40,10 @@ while :; do
                 exit 1
             fi
             if [[ $(running_trigger) != "$trigger" ]]; then
-                echo "Endpoint trigger changed during arm for trigger_time=$trigger; stopped without retry" >&2
-                exit 1
+                echo "Endpoint trigger changed during successful arm for trigger_time=$trigger; waiting for a newer trigger without retry" >&2
+            else
+                echo "Endpoint armed for trigger_time=$trigger"
             fi
-            echo "Endpoint armed for trigger_time=$trigger"
         fi
     fi
     sleep 1

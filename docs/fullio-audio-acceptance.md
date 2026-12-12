@@ -1345,6 +1345,8 @@ helper, a normal new epoch, and prevention of unmute after a failed gain
 write. These changes do not alter either gain setting, DSP payload, or
 PA state machine; they are not a crack fix or an acoustic test result.
 
+**Dec 12: intermittent silence after a successful transaction (local fix, not deployed).** The keeper logged `Endpoint trigger changed during arm` at 18:58:35 and again at 23:36:00, then stopped even though PipeWire and the PCM could continue. The first run had a global OOM 24 seconds later; the second does not establish OOM or identify what reopened the PCM. At 23:44:56 a guarded manual restart on a newer running trigger armed successfully. Only after helper success may the candidate stay active and wait for a strictly newer stable trigger; it never retries the same or an older trigger and still exits on a nonzero/uncertain helper result. Mock tests: `python3 tests/fullio-endpoint-keeper.py` (new trigger, missing/old trigger, uncertain transaction). No PA or protection changes. Do not deploy during the in-flight rebuild. After normal flake deployment, qualify with ordinary long-term use: monitor actual successful arms on later trigger timestamps and confirm audible recovery after a naturally occurring trigger change; offline tests and a deliberate restart are not field acceptance.
+
 **Isolated digital-silence unmute, 0 dB.** Added `--transient-blocks`
 to `scripts/fullio-level-probe.py`: 480-frame (10 ms) MicArray and monitor
 peak pairs, absolute stream frame indices and monotonic pipe receipt
