@@ -279,6 +279,12 @@ GMU+WSA 首个联合实机回执 `/var/log/denali-gmu-wsa.nImKzUba/` SHA 验证�
 - 开始对照厂商签名的替代固件，而非再试 AP 写。当前 MSI 的 `surfacepro_ext_adsp8380.inf`（按 MSI ID 和 31,493 字节长度提取并记 SHA）标 `DriverVer=06/20/2025,8100.1.1.139`，确实成对指定 `ImagePath=qcadsp8380.mbn` 与 `DTBImagePath=adsp_dtbs.elf`。微软下载中心当前 ARM 各可访问地区都链接到所持 MSI；历史 `26.041.12746.0` 原下载 URL 返回 HTTP 404；按版本/ExtensionId/ACPI ID 查 Catalog 无结果，未取得另一对同机型镜像，不能据此排除所有历史包。
 - 对当前 `Surface_UEFI_175.449.235.bin` 离线逐个校验 FDT 头和边界：capsule `0x5a8e3a` / `0x5b1242` 中的两份 charger/PD 配置 FDT 字节分别与 ADSP companion ELF 中 `0x2d0` (`hamoa`, SHA-256 `436acdc1…`) / `0x89c8` (`purwa`, `650e7a5b…`) 一致；没有把整个 ELF 或主 ADSP 镜像认成完全相同。capsule 另有 pre/post-DDR `/sw/pmic/pm/pdphy` 启动配置（电池与充电门槛、Mini-PD timeout、enable）；那是开机前供电逻辑，未看到 Linux suspend 调用。没有证据表明重刷手头同版 capsule 会换到不同的 HLOS PD 策略；不能排除其他签名版本、授权新策略或运行时入口。未刷写。
 
+**12 月 13 日上游增量核对。** 实读 kernel.org `next-20261211` 的 `ucsi.c`、`ucsi_glink.c`、`pmic_glink.c`：未发现从 suspend 切换源供电的入口，UCSI Type-C 操作仍是 `.dr_set`/`.pr_set`。另读 [12 月 11 日 PMIC GLINK v3 邮件系列](https://lore-kernel.gnuweeb.org/linux-usb/20261211161608.1773-1-tvlad744@gmail.com/)：内容是可冻结工作队列、通知处理与唤醒归因；其中连接/充电变化可触发唤醒，不是关闭 VBUS，也不自动满足实体电源键独占。未合并这组补丁。Rd-only 和 Disabled 都不能绕过实机 UCSI 1.2 已证实的 `SET_CCOM` 不支持。下一项能改变判断的证据仍是厂商正式提供的可逆源侧控制，或同型号同固件的已连接/睡中插入物理 VBUS 对照；不重做端口逻辑禁用或寄存器写试验。
+
+**12 月 13 日同型固件取样。** OSD PowerShell Gallery 存档的 Snapdragon 26100 驱动包目录（`25.10.18.2`、`25.11.30.1`）另给出 `25.092.24580.0`、`25.101.14567.0` 两个微软 CDN 原 URL。代理命令行对这两个 URL 的 `HEAD` 得到 404，同目录现版 `26.094.41119.0` 的 `HEAD` 得到 200（647,004,160 字节）；这些只记录该访问路径的响应，不代表用户浏览器能否下载，也不代表旧包下架。按约定，官方 MSI 由机主自行下载并告知本地路径，不重复用代理路径试下载。微软更新记录中的 Qualcomm Audio DSP Subsystem Device `2.0.4374.1300`，按精确版本查 Update Catalog 返回无结果；同版本的 CDSP Thermal Extension 不应拿来当 ADSP。没有取得第二组签名 ADSP/DTB，因此不能比较其 HLOS 源侧策略。没有下载第三方重打包或写固件。
+
+**验收盘点：** `dock-vbus.vycH0eDL/` 是已经接坞仍供电的负对照，不证明关电；`ucsi-ppm.sjmjVNsQ/` 是协议能力；`spmi-owner.M25nv1PE/` 是写权限；`NugDcHGp/` 和过夜记录只支持电源键唤醒。以下四项仍缺经物理确认的正例：两口在 `deep` 撤掉本机源 VBUS、已接的坞不拔即断电、手机分别插入两口均不充电也不唤醒、按实体电源键后两口自动恢复供电和枚举。
+
 ### 12 月 12 日：整夜实体电源键唤醒
 
 日常策略下先出现一次 IRQ168（上方 USB-C D+）提前唤醒。00:08 的正常关机及 00:11 的新开机发生在正式过夜之前。00:20 在线应用已通过短测的策略：只关闭 `a600000.usb`、`a800000.usb`、`gpio-keys` 的 `power/wakeup`，盖子动作设为 ignore，保留 PMIC 电源键。磁吸供电、坞不拔，不设闹钟或实时追踪。
