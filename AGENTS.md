@@ -2,7 +2,7 @@
 
 ## 仓库归属与测试工作流
 
-- 本机和 Surface 的 `~/Repos` 下，Surface 项目只保留 `surface.nix` 和 `flakes` 两个仓库目录。不为测试、合并或发布额外创建项目副本或 Git worktree；用现有仓库内的分支隔离改动，不覆盖未提交的工作。
+- 本机和 Surface 的 `~/Repos` 下，Surface 项目只保留 `surface.nix` 和 `flakes` 两个仓库目录。不为测试、合并或发布额外创建项目副本、Git worktree 或 Git 分支。只在既有主分支（`surface.nix` 的 `main`、`flakes` 的 `master`）上工作，不覆盖未提交的工作。
 
 - 本地开发在 `~/Repos/surface.nix` 进行。Surface 硬件适配（内核、补丁、设备树、驱动、硬件固件集成和诊断）维护在这里。新硬件实验默认显式启用，不替换普通启动基线。
 - Surface 实例的系统配置（分区和文件系统、用户、权限、主机身份、系统配置组合）放在 `~/Repos/flakes/hosts/surface/`，不放进硬件 flake。共用配置仍遵守 `flakes` 的分层规则，不把 Surface 私有规则推广到其他实例。
