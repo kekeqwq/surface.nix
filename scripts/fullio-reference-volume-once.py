@@ -14,9 +14,11 @@ matching (sp11_windows_volume_transaction_sync.py at geocausa 3232e1d).
 """
 
 import argparse
+import errno
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -107,6 +109,14 @@ def find_named_control_numid(name: str, card: str, amixer: str) -> int:
     raise LookupError(f'control not found: {name}')
 
 
+# Private exit status for the keeper, not the TLV writer's exit status.
+UNMUTE_NOT_SUBMITTED = 75
+
+
+class UnmuteNotSubmitted(RuntimeError):
+    pass
+
+
 def write_tlv(helper: Path, card: str, numid: int, blob: bytes, dry_run: bool,
               *, stage: str) -> None:
     if dry_run:
@@ -118,6 +128,12 @@ def write_tlv(helper: Path, card: str, numid: int, blob: bytes, dry_run: bool,
                           capture_output=True, text=True)
     output = (done.stdout + done.stderr).strip()
     if done.returncode:
+        # The matching kernel reserves ENODATA for turnover before unmute
+        # submission, and remaps ENODATA returned from the RPC. Plain EAGAIN
+        # (including on older kernels) and all ACK failures stay fatal.
+        if stage == 'unmute' and re.fullmatch(
+                rf'tlv_write rc={-errno.ENODATA} \([^\r\n]+\)\s+payload=4 bytes', output):
+            raise UnmuteNotSubmitted(output)
         raise RuntimeError(output or f'tlv_write rc={done.returncode}')
     print(f'Endpoint {stage}: ACK ({output})', flush=True)
 
@@ -156,9 +172,13 @@ def main() -> int:
               stage='gain' if args.volume_only else 'gain/GainStep')
     if mute_numid is not None:
         # Never update mute if the preceding volume transaction failed.
-        write_tlv(args.tlv_write, args.card, mute_numid,
-                  struct.pack('<I', 1 if args.mute == 'on' else 0), args.dry_run,
-                  stage='mute' if args.mute == 'on' else 'unmute')
+        try:
+            write_tlv(args.tlv_write, args.card, mute_numid,
+                      struct.pack('<I', 1 if args.mute == 'on' else 0), args.dry_run,
+                      stage='mute' if args.mute == 'on' else 'unmute')
+        except UnmuteNotSubmitted as error:
+            print(f'Endpoint unmute not submitted: {error}', file=sys.stderr)
+            return UNMUTE_NOT_SUBMITTED
     return 0
 
 

@@ -4032,7 +4032,7 @@ index 4cb597d..86184bf 100644
  	if (ar_graph->start_count == 0)
  		return 0;
  
-@@ -841,13 +2078,435 @@ EXPORT_SYMBOL_GPL(q6apm_graph_stop);
+@@ -841,13 +2078,446 @@ EXPORT_SYMBOL_GPL(q6apm_graph_stop);
  
  int q6apm_graph_flush(struct q6apm_graph *graph)
  {
@@ -4057,21 +4057,31 @@ index 4cb597d..86184bf 100644
 +	return graph;
 +}
 +
-+static int q6apm_fullio_endpoint_put(struct snd_kcontrol *kcontrol, struct gpr_pkt *packet)
++static int q6apm_fullio_endpoint_put(struct snd_kcontrol *kcontrol, struct gpr_pkt *packet,
++				    bool unmute)
 +{
 +	struct gpr_pkt *pkt __free(kfree) = packet;
 +	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
 +	struct q6apm *apm = dev_get_drvdata(component->dev);
 +	struct audioreach_graph *graph;
++	int ret;
 +
 +	if (IS_ERR(pkt))
-+		return PTR_ERR(pkt);
++		return PTR_ERR(pkt) == -ENODATA ? -EIO : PTR_ERR(pkt);
 +
 +	guard(mutex)(&apm->graph_lock);
 +	graph = q6apm_fullio_running_render(apm);
-+	if (IS_ERR(graph))
++	if (IS_ERR(graph)) {
++		/* Reserve ENODATA for an unmute not sent because no render is
++		 * running. Never classify close/transport failure as turnover.
++		 */
++		if (unmute && PTR_ERR(graph) == -EAGAIN &&
++		    !apm->fullio_close_failed && q6apm_fullio_transport_enabled(apm))
++			return -ENODATA;
 +		return PTR_ERR(graph);
-+	return q6apm_fullio_oob_rpc(apm, NULL, pkt, NULL, NULL);
++	}
++	ret = q6apm_fullio_oob_rpc(apm, NULL, pkt, NULL, NULL);
++	return ret == -ENODATA ? -EIO : ret;
 +}
 +
 +#define FULLIO_ENDPOINT_TLV_HEADER_BYTES (2 * sizeof(u32))
@@ -4106,7 +4116,7 @@ index 4cb597d..86184bf 100644
 +	if (ret)
 +		return ret;
 +	return q6apm_fullio_endpoint_put(kcontrol,
-+		audioreach_alloc_fullio_final_volume(le32_to_cpu(gain[0]), le32_to_cpu(gain[1])));
++		audioreach_alloc_fullio_final_volume(le32_to_cpu(gain[0]), le32_to_cpu(gain[1])), false);
 +}
 +
 +static int q6apm_fullio_endpoint_mute_put(struct snd_kcontrol *kcontrol,
@@ -4120,7 +4130,8 @@ index 4cb597d..86184bf 100644
 +		return ret;
 +	if (le32_to_cpu(mute) > 1)
 +		return -EINVAL;
-+	return q6apm_fullio_endpoint_put(kcontrol, audioreach_alloc_fullio_final_mute(le32_to_cpu(mute)));
++	return q6apm_fullio_endpoint_put(kcontrol, audioreach_alloc_fullio_final_mute(le32_to_cpu(mute)),
++					!le32_to_cpu(mute));
 +}
 +
 +static int q6apm_fullio_validate_gainstep(const u8 *delta, size_t bytes)
@@ -4469,7 +4480,7 @@ index 4cb597d..86184bf 100644
  }
  
  static void q6apm_audio_remove(struct snd_soc_component *component)
-@@ -891,6 +2550,9 @@ static int apm_probe(gpr_device_t *gdev)
+@@ -891,6 +2561,9 @@ static int apm_probe(gpr_device_t *gdev)
  		return -ENOMEM;
  
  	mutex_init(&apm->lock);
@@ -4479,7 +4490,7 @@ index 4cb597d..86184bf 100644
  	apm->dev = dev;
  	apm->gdev = gdev;
  	init_waitqueue_head(&apm->wait);
-@@ -948,7 +2610,7 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+@@ -948,7 +2621,7 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
  	const struct gpr_hdr *hdr = &data->hdr;
  	int graph_id, is_pos_buf;
  

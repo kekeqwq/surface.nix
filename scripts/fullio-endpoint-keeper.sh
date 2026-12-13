@@ -7,6 +7,8 @@
 # DSP write took effect without an ACK; stop instead of replaying it.
 # If the helper succeeds but the PCM changes, do not replay the old trigger:
 # keep waiting for a strictly newer stable trigger instead of losing the keeper.
+# The matching kernel can also prove an unmute never reached the DSP; in
+# that case wait for a newer trigger, never replay the refused transaction.
 # This service sends no other DSP writes and never touches PA or protection.
 set -u
 amixer=${1:?pass the exact amixer path}
@@ -33,17 +35,26 @@ while :; do
         sleep 1
         if [[ $(running_trigger) == "$trigger" ]]; then
             echo "Endpoint arm attempt for trigger_time=$trigger"
-            if ! python3 -u "$helper" --card hw:0 --endpoint-db "$endpoint_db" --mute off \
+            rc=0
+            python3 -u "$helper" --card hw:0 --endpoint-db "$endpoint_db" --mute off \
                 --amixer "$amixer" --tlv-write "$vol/libexec/sp11-fullio/tlv_write" \
-                --delta-table "$vol/share/sp11-fullio/gainstep-runtime-deltas.json"; then
-                echo "Endpoint arm failed for trigger_time=$trigger; stopped without retry" >&2
-                exit 1
-            fi
-            if [[ $(running_trigger) != "$trigger" ]]; then
-                echo "Endpoint trigger changed during successful arm for trigger_time=$trigger; waiting for a newer trigger without retry" >&2
-            else
-                echo "Endpoint armed for trigger_time=$trigger"
-            fi
+                --delta-table "$vol/share/sp11-fullio/gainstep-runtime-deltas.json" || rc=$?
+            case $rc in
+                0)
+                    if [[ $(running_trigger) != "$trigger" ]]; then
+                        echo "Endpoint trigger changed during successful arm for trigger_time=$trigger; waiting for a newer trigger without retry" >&2
+                    else
+                        echo "Endpoint armed for trigger_time=$trigger"
+                    fi
+                    ;;
+                75)
+                    echo "Endpoint unmute not submitted for trigger_time=$trigger; waiting for a newer trigger without retry" >&2
+                    ;;
+                *)
+                    echo "Endpoint arm failed for trigger_time=$trigger; stopped without retry" >&2
+                    exit 1
+                    ;;
+            esac
         fi
     fi
     sleep 1
