@@ -116,12 +116,14 @@ if (( n > 10 )); then kill -TERM "$PPID"; fi
         self.assertIn('Endpoint armed for trigger_time=101.1', out)
         self.assertNotIn('Endpoint armed for trigger_time=100.1', out)
 
-    def test_failed_transaction_still_stops(self):
+    def test_failed_transaction_waits_for_newer_trigger(self):
         rc, calls, out, err = self.run_keeper('uncertain')
-        self.assertEqual(rc, 1)
-        self.assertEqual(calls, ['100.1'])
-        self.assertIn('stopped without retry', err)
-        self.assertNotIn('Endpoint armed', out)
+        self.assertEqual(rc, -15)
+        self.assertEqual(calls, ['100.1', '101.1'])
+        self.assertIn('consecutive=1', err)
+        self.assertIn('waiting for a newer trigger without replaying this one', err)
+        self.assertIn('Endpoint armed for trigger_time=101.1', out)
+        self.assertNotIn('Endpoint armed for trigger_time=100.1', out)
 
 if __name__ == '__main__':
     unittest.main()

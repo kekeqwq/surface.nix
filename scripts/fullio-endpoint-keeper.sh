@@ -4,7 +4,13 @@
 # Every new render graph starts with the reviewed DSP mute proof; only the
 # pinned v19c endpoint transaction may unmute it. Wait for a new running
 # PCM trigger and apply the fixed transaction once. A failure may mean a
-# DSP write took effect without an ACK; stop instead of replaying it.
+# DSP write took effect without an ACK, so the failed trigger is never
+# replayed; because the transaction is an absolute set (Q28 volume plus the
+# fixed GainStep calibration blob plus absolute mute), a fresh application
+# on a strictly newer trigger converges to the same reference state in a
+# clean window. The keeper therefore stays alive and waits for a newer
+# trigger instead of exiting: exiting on one uncertain write would leave
+# the endpoint muted forever.
 # If the helper succeeds but the PCM changes, do not replay the old trigger:
 # keep waiting for a strictly newer stable trigger instead of losing the keeper.
 # The matching kernel can also prove an unmute never reached the DSP; in
@@ -21,6 +27,7 @@ esac
 helper=${0%/*}/fullio-reference-volume-once
 status=/proc/asound/card0/pcm0p/sub0/status
 last_trigger=
+failures=0
 running_trigger() {
     awk '/^state:/ {running = ($2 == "RUNNING")}
          /^trigger_time:/ {trigger = $2}
@@ -41,6 +48,7 @@ while :; do
                 --delta-table "$vol/share/sp11-fullio/gainstep-runtime-deltas.json" || rc=$?
             case $rc in
                 0)
+                    failures=0
                     if [[ $(running_trigger) != "$trigger" ]]; then
                         echo "Endpoint trigger changed during successful arm for trigger_time=$trigger; waiting for a newer trigger without retry" >&2
                     else
@@ -51,8 +59,8 @@ while :; do
                     echo "Endpoint unmute not submitted for trigger_time=$trigger; waiting for a newer trigger without retry" >&2
                     ;;
                 *)
-                    echo "Endpoint arm failed for trigger_time=$trigger; stopped without retry" >&2
-                    exit 1
+                    failures=$((failures + 1))
+                    echo "Endpoint arm failed for trigger_time=$trigger (consecutive=$failures); waiting for a newer trigger without replaying this one" >&2
                     ;;
             esac
         fi
