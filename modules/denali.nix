@@ -10,6 +10,7 @@
     ./denali/firmware.nix
     ./denali/boot.nix
     ./denali/bluetooth.nix
+    ./denali/vbus-cutoff.nix
   ];
 
   options.surface.devices.denali = {
