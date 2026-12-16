@@ -198,6 +198,8 @@ sudo -n python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-b
 
 官方包的机型描述中有 `SONY0681/MSHW0490`、`OVTID858/MSHW0491`，与[社区相机记录](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/camera.md)和 [DT 端点](https://github.com/FadyAckad/linux-sp11/blob/b7793e2fa5ffecffc18ace2fd02472be1ef81f73/arch/arm64/boot/dts/qcom/x1-microsoft-denali.dtsi) 相符；不等同于探测到了实物。rc4 有 X1E CAMSS 资源代码，实际 `V4L_PLATFORM_DRIVERS`、`VIDEO_CAMERA_SENSOR` 关闭，缺板级 CAMSS/CCI/传感器图和可用的前摄驱动。next 的 OV13858 新增供电、复位及 I²C 匹配，不能视为已带齐 Denali 时序和模式。
 
+上游缺口已逐个分支核实（2026-12-17）：`camss.c` 里 `qcom,x1e80100-camss` 有完整资源表（`csiphy_res`/`tpg_res`/`csid_res`/`vfe_res`、`csid_wrapper_res`、`icc_res`、电源域 `top`），但 **rc4、qcom `arm64-for-7.5`、qcom `for-next`、`next-20261216` 的 `x1e80100.dtsi` 全都没有 `camss@` 或 `cci@` 节点**。也就是说驱动侧已就绪，卡在**板级 DTS**，不是再开一个配置项。节点需要提供的东西在资源表里写得很具体：CSIPHY0–3 各自的 `csiphy0`/`csiphy0_timer` 时钟（300/400/480 MHz 与 266.67/400 MHz 两组速率）、`vdd-csiphy-0p8`/`vdd-csiphy-1p2` 供电、`csiphy0` 中断，以及 VFE/CSID/TPG 与 ICC 路径。这些地址、时钟拓扑和供电时序没有公开资料，写节点属于 bring-up，不能靠猜地址推进。
+
 按板型核对供电、时钟和隐私灯，先做单路后摄 D-PHY，再做前摄 IMX681 C-PHY；前摄工作必须有隐私灯联动。按 RAW 帧、曝光/颜色、libcamera 软件 ISP、PipeWire/浏览器、停流撤票与睡醒逐层验收。新增 CAMSS/时钟消费者后复核 `sync_state` 和功耗。IR 与人脸认证分开，不默认启用。HDR 还涉及 DRM、DisplayID、合成器和应用；CDSP 当前 offline，TPM 没有设备节点，均不因别的发行版已有支持而算完成。
 
 ## 内核与复现决策
