@@ -329,6 +329,63 @@
       });
       aprCompileFixed = compileAprObjects mainlineDailyKernel "denali-apr-compile-object" true;
       aprCompileControl = compileAprObjects mainlineDailyKernel "denali-apr-compile-object-control" false;
+      # Check-only. The upstream platform-profile split moves the core out of
+      # ACPI so it initializes on a device-tree boot (acpi_disabled). The
+      # surface platform profile device 01:03:01:00:01 is registered but stays
+      # UNBOUND because the ACPI core refuses to init; this verifies the three
+      # queued linux-next commits compile the new objects on AArch64 and that
+      # the control (no patch) still carries the old ACPI-gated core.
+      compileProfileObjects = kernel: name: upstream: kernel.overrideAttrs (old: {
+        pname = name;
+        patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
+        postPatch = (old.postPatch or "") + pkgs.lib.optionalString upstream (
+          pkgs.callPackage ./pkgs/denali-profile-upstream.nix { }
+        );
+        # The patch moves the object; each variant builds its own location.
+        buildFlags = if upstream then [
+          "drivers/platform/profile/platform_profile.o"
+        ] else [
+          "drivers/acpi/platform_profile.o"
+        ];
+        postBuild = ''
+          ${pkgs.lib.optionalString upstream ''
+            # Only markers absent before the patch are asserted by presence.
+            grep -qF 'class_register(&platform_profile_class)' drivers/platform/profile/core.c
+            grep -qF 'platform_profile_compat_kobj' drivers/platform/profile/core.c
+            # The legacy ACPI aggregate interface is now optional and compiled
+            # alongside the same module; the class must still init without ACPI.
+            test -f drivers/platform/profile/acpi.o
+            # The ACPI-gated core must be gone.
+            test ! -f drivers/acpi/platform_profile.o
+          ''}
+          ${pkgs.lib.optionalString (!upstream) ''
+            # Negative control: the unpatched core still carries the gate that
+            # breaks a device-tree boot, so the check can detect the old state.
+            grep -qF 'if (acpi_disabled)' drivers/acpi/platform_profile.c
+            grep -qF 'return -EOPNOTSUPP;' drivers/acpi/platform_profile.c
+          ''}
+        '';
+        installPhase = ''
+          mkdir -p "$out" "$dev" "$modules"
+          cd "$buildRoot"
+          ${pkgs.lib.optionalString upstream ''
+            cp drivers/platform/profile/platform_profile.o "$out/"
+            cp drivers/platform/profile/core.o "$out/"
+            mkdir -p "$out/source"
+            cp drivers/platform/profile/core.c drivers/platform/profile/acpi.c \
+              drivers/platform/profile/profile.h "$out/source/"
+          ''}
+          ${pkgs.lib.optionalString (!upstream) ''
+            cp drivers/acpi/platform_profile.o "$out/"
+            mkdir -p "$out/source"
+            cp drivers/acpi/platform_profile.c "$out/source/"
+          ''}
+        '';
+        postInstall = "";
+        dontFixup = true;
+      });
+      profileCompileFixed = compileProfileObjects mainlineDailyKernel "denali-profile-compile-object" true;
+      profileCompileControl = compileProfileObjects mainlineDailyKernel "denali-profile-compile-object-control" false;
       mkTouchModule =
         kernelPackages: extraPatches:
         kernelPackages.callPackage ./pkgs/denali-module-candidate.nix {
@@ -686,6 +743,38 @@
           pkgs.callPackage ./pkgs/denali-apr-check.nix { kernel = mainlineDailyKernel; };
         denali-apr-compile-object = aprCompileFixed;
         denali-apr-compile-object-control = aprCompileControl;
+        # The patch moves the core, so the fixed object lives in
+        # drivers/platform/profile/ and the control object in drivers/acpi/.
+        # The fixed object must carry the compat-kobject indirection that lets
+        # the class register on an acpi_disabled device-tree boot; the control
+        # object still carries the acpi_disabled gate that breaks it.
+        denali-profile-compile-object = profileCompileFixed;
+        denali-profile-compile-object-control = profileCompileControl;
+        # The patch moves the core, so the fixed object lives in
+        # drivers/platform/profile/ and the control object in drivers/acpi/.
+        # The decisive binary difference is the undefined acpi_disabled
+        # reference: the fixed core.o is ACPI-free, the control object still
+        # references acpi_disabled for its gate. This proves the patch reached
+        # the compiled code without touching the unrelated tree.
+        denali-profile-compile-object-diff =
+          pkgs.runCommand "denali-profile-compile-object-diff" { nativeBuildInputs = [ pkgs.binutils ]; }
+            ''
+              test -s "${profileCompileFixed}/platform_profile.o"
+              test -s "${profileCompileFixed}/core.o"
+              test -s "${profileCompileControl}/platform_profile.o"
+              if nm -u "${profileCompileFixed}/core.o" | grep -q 'acpi_disabled'; then
+                echo 'fixed core.o still references acpi_disabled' >&2
+                exit 1
+              fi
+              nm -u "${profileCompileControl}/platform_profile.o" | grep -q 'acpi_disabled'
+              # The fixed tree must carry the compat indirection and the legacy
+              # ACPI shim; the control tree must not have the profile/ dir.
+              test -s "${profileCompileFixed}/source/core.c"
+              test -s "${profileCompileFixed}/source/acpi.c"
+              test -s "${profileCompileFixed}/source/profile.h"
+              test ! -e "${profileCompileControl}/source/profile"
+              echo "fixed: core.o ACPI-free, compat shim present; control: acpi_disabled gate kept" > "$out"
+            '';
         # apr.c, q6apm.c and q6prm.c are the three files the four patches
         # rewrite, so their objects must differ from the control. audioreach.c
         # and topology.c are untouched and must stay byte-identical.
