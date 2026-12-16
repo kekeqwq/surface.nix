@@ -639,6 +639,47 @@
         '';
         denali-apr-composition =
           pkgs.callPackage ./pkgs/denali-apr-check.nix { kernel = mainlineDailyKernel; };
+        # Check-only. Compiles the four queued APR/Q6 fixes with the real
+        # Kbuild on AArch64, so they are proven to build and not only to
+        # apply. Nothing here reaches a boot image.
+        denali-apr-compile-object = mainlineDailyKernel.overrideAttrs (old: {
+          pname = "denali-apr-compile-object";
+          patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
+          postPatch = (old.postPatch or "") + pkgs.callPackage ./pkgs/denali-apr-upstream.nix { };
+          buildFlags = [
+            "drivers/soc/qcom/apr.o"
+            "sound/soc/qcom/qdsp6/q6apm.o"
+            "sound/soc/qcom/qdsp6/q6prm.o"
+            "sound/soc/qcom/qdsp6/audioreach.o"
+            "sound/soc/qcom/qdsp6/topology.o"
+          ];
+          postBuild = ''
+            # Assert the four patches reached the tree that was compiled.
+            # Only markers absent before the patch are used; the count covers
+            # the one that already appears in the daily stack.
+            grep -qF 'RX worker might have already' drivers/soc/qcom/apr.c
+            grep -qF 'adev->svc.callback = NULL;' drivers/soc/qcom/apr.c
+            test "$(grep -cF 'flush_workqueue(apr->rxwq);' drivers/soc/qcom/apr.c)" = 3
+            grep -qF 'smp_store_release(&dev->driver_data, apm);' sound/soc/qcom/qdsp6/q6apm.c
+            grep -qF 'smp_load_acquire(&gdev->dev.driver_data)' sound/soc/qcom/qdsp6/q6apm.c
+            grep -qF 'smp_store_release(&dev->driver_data, cc);' sound/soc/qcom/qdsp6/q6prm.c
+            grep -qF 'smp_load_acquire(&gdev->dev.driver_data)' sound/soc/qcom/qdsp6/q6prm.c
+            # The FullIO stack must still be present in the same tree.
+            grep -qF 'q6apm_fullio_oob_reply' sound/soc/qcom/qdsp6/q6apm.c
+          '';
+          installPhase = ''
+            mkdir -p "$out" "$dev" "$modules"
+            cd "$buildRoot"
+            cp drivers/soc/qcom/apr.o \
+              sound/soc/qcom/qdsp6/q6apm.o \
+              sound/soc/qcom/qdsp6/q6prm.o \
+              sound/soc/qcom/qdsp6/audioreach.o \
+              sound/soc/qcom/qdsp6/topology.o \
+              "$out/"
+          '';
+          postInstall = "";
+          dontFixup = true;
+        });
         denali-ps883x = ps883xChecks.replay;
         denali-ps883x-control-compile-object = ps883xChecks.control;
         denali-ps883x-idle-xo-compile-object = ps883xChecks.idleXo;
