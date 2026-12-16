@@ -2433,6 +2433,46 @@ So a baseline move means rebasing three of five patches, not redoing the
 audio bring-up. It is still work, and it is still gated on a boot with the
 new baseline — but it is bounded.
 
+### Upstream now exposes a WSA RX channel map to userspace
+
+This bears directly on the open question at the end of this document — what
+`num_channels=4` means to `msPP` — so it is worth recording even though it
+does not touch the pinned stack.
+
+`next-20261216` commit
+[`bf868d9dc8a1`](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/commit/?id=bf868d9dc8a1685bd237225577e105f866cebe4d)
+("ASoC: qcom: x1e80100: Allow userspace WSA RX chmap override") adds, to
+`sound/soc/qcom/x1e80100.c`:
+
+- per-port channel-map state for `WSA_CODEC_DMA_RX_0` and `RX_1`, guarded by
+  a spinlock, plus the channel count of the last prepared stream;
+- ALSA chmap kcontrols so userspace can set `SNDRV_CHMAP_*` positions
+  per port, validated through `qcom_snd_chmap_to_q6()`;
+- default maps indexed by channel count, including
+  `[4] = { FL, RL, FR, RR }`.
+
+**Our pinned rc4 has none of this** (`grep -c` for
+`X1E80100_WSA_MAX_CHANNELS`/`wsa_chmap`/`SNDRV_CHMAP` on rc4's
+`x1e80100.c` is 0). The defaults it does carry are upstream's chosen
+positions, not ours, and they disagree with rc4's own
+`audioreach_set_default_channel_mapping()`, which uses
+`FL, FR, LS, RS` for four channels.
+
+Two things follow, and neither is an action today:
+
+1. The four-channel layout is now expressible from userspace on a newer
+   baseline, which is a better instrument than guessing from macro
+   registers. If the `msPP` question is still open when the baseline moves,
+   this is the way to answer it.
+2. A baseline move would change our four-channel defaults **silently**, from
+   `FL,FR,LS,RS` to `FL,RL,FR,RR`. Any speaker-protection conclusion that
+   depends on which driver supplies the map has to be rechecked then.
+
+Note that rc4 already carries the `-3 dB` digital-volume and `0 dB` PA
+limiting (`snd_soc_limit_volume`, ten calls covering the 2- and 4-speaker
+topologies, `WooferLeft/Right` and `TweeterLeft/Right` for the latter), so
+that measure predates our pin and is not something we added.
+
 Also confirmed on the same pass: `drivers/thermal/qcom/qcom-spmi-temp-alarm.c`
 is **byte-identical** between rc4 and `next-20261216`, and
 `sound/soc/codecs/wsa884x.c` likewise. The PMIC ADC work therefore needs
