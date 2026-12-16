@@ -28,7 +28,15 @@ def clocks(clk, cache, tcs, ids, board, glink):
     vrms = []
     for number, bus, index in ((3, 3, 10), (4, 7, 19)):
         symbol = f'RPMH_RF_CLK{number}'
-        node = section(board, f'&i2c{bus} {{', '\n};')
+        node = section(section(board, f'&i2c{bus} {{', '\n};'), 'typec-mux@8 {', '\n\t};')
+        # The clock's VRM enable command does not represent the GPIO rails.
+        for rail, supplies in (('1p15', ('vdd', 'vddar', 'vddat')),
+                               ('1p8', ('vddio',)), ('3p3', ('vdd33', 'vdd33-cap'))):
+            label = f'vreg_rtmr{number - 3}_{rail}'
+            fixed = section(board, f'\t{label}: regulator-', '\n\t};')
+            if ('compatible = "regulator-fixed";' not in fixed or 'gpio = <&' not in fixed
+                    or any(node.count(f'{s}-supply = <&{label}>;') != 1 for s in supplies)):
+                raise ValueError(f'recheck GPIO supply mapping: {label}')
         for prop in ('compatible = "parade,ps8830";', f'clocks = <&rpmhcc {symbol}>;',
                      'orientation-switch;', 'retimer-switch;'):
             if node.count(prop) != 1:

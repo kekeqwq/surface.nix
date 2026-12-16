@@ -134,22 +134,22 @@ BAT1 首尾均报 **46.680 Wh / 100%**，但 PMIC 从 **46.680→46.213 Wh（100
 2. **短测 B：仅有明确候选才安排，一次单变量。** 可逆软件隔离或单独候选修复；选一个由 A 或其他独立证据指向的消费者。预先写下应变化的请求、挂起回调或驻留，同时固定固件、外设与 ACWake。验证主动唤醒、触摸实测、网络、受保护 FullIO / 麦克风及根盘。若候选没改变它声称影响的计数或恢复退化，撤回，不进入长测。不要把蓝牙或 DP-2 清醒 active 当作直接隔离理由，不碰系统盘或者全局时钟策略。
 3. **长测 C：睡觉时直接约 8 小时纯电池，不加 2–3 小时。** 仅在短测看到有意义改善或有新的独立问题要检验、机主确认、工作已保存且电量有恢复余量时做。保持 A/B 拓扑、同一 BAT1 读数源。睡前离电稳定；记录器回到用户态即采首样，早上能安全等待再补稳定样，并记录实际开盖时刻。低电或不能恢复请先接电，不为采样等待。不要在 Surface 上设闹钟、轮询或自动再睡。早醒、补电或重启不算功耗验收。初门槛 **8 h ≤2.4 Wh**、目标 **≤1.6 Wh**，并确认恢复链；不要用一次短时驻留代替整夜功耗，也不在当前约 2.60 W 的未变基线上重复电池夜。
 
-## PS8830 Type-C retimer：首个结构性的未释放候选（12 月 10 日，只读）
+## PS8830 Type-C retimer：扩展坞与电源引用（12 月 10 日观察，12 月 16 日复核）
 
-- 实机两个 `parade,ps8830` Type-C retimer 分别在 port0/port1。锁定 `drivers/usb/typec/mux/ps883x.c` 在 `.probe` 里 `devm_regulator_get` + `regulator_enable` 打开 6 路供电，**只在 `.remove` 里关**；整个驱动 **`SIMPLE_DEV_PM_OPS`/`SYSTEM_SLEEP_PM_OPS`/`RUNTIME_PM_OPS`/`.suspend`/`.resume`/`.shutdown` 计数为 0**，i2c 设备 `runtime_status=unsupported`。因此系统挂起**不释放**这些轨——这是真实的驱动缺口，不是推测。
-- 活态不对称证明“这些轨本来能关”：**port0 的 RTMR0 三条轨全 `disabled`、users=0**（该口当前无设备），而 **port1 的 RTMR1 三条轨全 `enabled`**：`VREG_RTMR1_1P15`（3 users）、`VREG_RTMR1_1P8`（1）、`VREG_RTMR1_3P3`（2）。RTMR1 正是 DP-2 / Ugreen 底座那一路。
+- **更正（12 月 16 日）：** 锁定 rc4 的 `ps883x_reset()` 在 probe 和空闲复位时都能释放六个供电句柄，并非只在 `.remove` 关闭。驱动没有独立 suspend / resume 回调、`runtime_status=unsupported`，不能由此断言挂起时有电。保留到退出的是 XO 参考时钟引用；见[四阶段源码回放与 Gen 52 裸机读数](denali-ps883x.md)。
+- 清醒时两个端口的软件状态不同：**port0 的 RTMR0 三条轨全 `disabled`、users=0**（该口当前无设备），而 **port1 的 RTMR1 三条轨全 `enabled`**：`VREG_RTMR1_1P15`（3 users）、`VREG_RTMR1_1P8`（1）、`VREG_RTMR1_3P3`（2）。RTMR1 正是 DP-2 / Ugreen 底座那一路。
 - `port1: power_role=[source] sink`：Surface 在该口是 source（向底座/外设供电），AC 仍来自磁吸 Surface Connect（ADP1 online）。故拔掉 USB-C 底座**不会断 AC**，但仍会同时拿掉 DP-2、底座内 USB 设备、RTMR1 轨与底座自身耗电——**不是纯单变量**。若结果改善只能先归到“底座/DP-2/retimer 整条路径”，再细分。
-- **尚不能说这些轨就阻塞 CXSD/AOSD**：先前 RPMh BCM sleep word 已归零，这些 RTMR 轨可能是 VRM/XOB 类 active-only、不在那批 BCM 里，需单独归属。下一步是**在机主到场下**做一次清醒→睡眠的“只拔 USB-C 底座（AC 保持磁吸）”对照，先证清醒时 RTMR1 轨像 RTMR0 一样掉到 users=0、其余不变，再看 CXSD/AOSD 是否开始驻留。不为它改 retimer 驱动、不关受保护路径、不排整夜。
+- [Denali 的六组供电](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/arch/arm64/boot/dts/qcom/x1-microsoft-denali.dtsi#L162-L262)是 GPIO 控制的 `regulator-fixed`，不是 RPMh BCM，也不能把参考时钟的 VRM enable 请求当成这六路供电请求。先前观察的 BCM sleep 字不能判定这些轨的电压或是否阻塞 CXSD/AOSD。下文是已经完成的磁吸供电拔坞对照，不再重复。
 
 ### 接线澄清（12 月 10 日，机主口述确认）
 
 Surface 实际接线：**USB-C 扩展坞（Ugreen）**上挂 ① USB-A 口的 **ROG 接收器**、② HDMI 口的 **无头 dummy plug**（形似小 U 盘，仅给 Sunshine 认外屏，**不是真实显示器**）；扩展坞经 PS8830 转接压着 RTMR1 三条轨。另接 **磁吸键盘** 与 **磁吸充电器**（Surface Connect = ADP1）。
 
-更正：此前把 DP-2 / `Ugreen Group Ltd. SAMZHE 0x20200210` 写成"外接屏"，实际是扩展坞 HDMI 口上的 **dummy plug**，它没有真实面板耗电，却因 retimer 驱动探测即开、挂起不放而持续占着三条 active-only 轨——正是上文"active-only 轨请求观测盲区"的具象实例，故先前 BCM sleep 归零不覆盖它。**单关 dummy 屏的 DRM 开关不会掉这些轨**（驱动不是按显示状态开关的），只有拔扩展坞或驱动 `.remove` 才释放。故"只拔 USB-C 扩展坞"是拿掉整条转接/显示/ROG 链、保留磁吸充电+键盘的唯一办法；一次拔掉仍含 DP-2、ROG、RTMR1 轨、扩展坞自身多因素，改善只能先归到"扩展坞/DP-2/retimer 路径"再细分。
+DP-2 是扩展坞 HDMI 口上的 **dummy plug**，不是带面板的外接屏。关闭该输出不等于 Type-C 断连；也没有证据表明挂起期间三条供电始终打开。物理拔坞会同时移除转接、显示和 ROG 路径，结果只能先归到整条路径。
 
 ### 拔扩展坞短测结果（12 月 10 日）
 
-拔掉 USB-C 扩展坞后 **RTMR1 三条轨如预期归零**（`disabled/0u`，与空置 RTMR0 一致）、dummy 屏 DP-2 与 ROG 消失，一次 `deep` **191.83 s**、`6/0 → 7/0`、IRQ205、PSCI 0，触摸正常。结果：**CXSD/AOSD 仍 `unchanged`（0）**，DDR +2438 / APSS +4 / ADSP +3139，`adsp_island` 仍 0。OLED 3.3 V 仍在入睡前 disable、返回后 enable。此轮保持磁吸 AC，BAT1/PMIC 读数标 `full_reference_changed`/`not_both_discharging`，本就不用于瓦数。trace 无 `rpmh_send_msg`（本轮只开 `--panel-rail`，未开 active-rail 过滤），丢失字段全零。
+拔掉 USB-C 扩展坞后 **RTMR1 三组 regulator 报告停用且使用数归零**（`disabled/0u`，与空置 RTMR0 一致）、dummy 屏 DP-2 与 ROG 消失，一次 `deep` **191.83 s**、`6/0 → 7/0`、IRQ205、PSCI 0，触摸正常。结果：**CXSD/AOSD 仍 `unchanged`（0）**，DDR +2438 / APSS +4 / ADSP +3139，`adsp_island` 仍 0。OLED 3.3 V 仍在入睡前 disable、返回后 enable。此轮保持磁吸 AC，BAT1/PMIC 读数标 `full_reference_changed`/`not_both_discharging`，本就不用于瓦数。trace 无 `rpmh_send_msg`（本轮只开 `--panel-rail`，未开 active-rail 过滤），丢失字段全零。
 
 **观测汇总**：这些干预或驱动侧关闭路径未恢复 CXSD/AOSD。回调、软件引用和调节器事件不是实际电压或固件投票读数：
 
@@ -160,7 +160,7 @@ Surface 实际接线：**USB-C 扩展坞（Ugreen）**上挂 ① USB-A 口的 **
 | WCN Wi-Fi（ath12k + WLAN power-down） | ath12k/WLAN 关电回调 | 0 |
 | OLED 3.3 V（VREG_EDP_3P3） | 入睡前 ~0.29s disable 完成 | 0 |
 | ROG USB 接收器 | 拔除 | 0 |
-| USB-C 扩展坞 + dummy 屏 + RTMR1 retimer 轨 | 拔除，轨归零 | **0** |
+| USB-C 扩展坞 + dummy 屏 + RTMR1 retimer 轨 | 拔除，regulator 报告 disabled、users=0 | **0** |
 
 **判断**：拔坞在这次外电测试条件下不足以恢复驻留，不代表扩展坞不耗电，也不能排除其他 Linux 请求或多个条件共同阻塞。没有证据将根因定为 AOP 固件或 PLD。ZFS 内核冻结照旧；未改 retimer 驱动、未关保护、未排整夜。
 

@@ -11,7 +11,7 @@
 | 下口 0，`1-0008`，`i2c3` | `RPMH_RF_CLK3` (10) → `clk3` | 1 / 1 | 0 / 0 | 0 / 0 / 0 |
 | 上口 1，`3-0008`，`i2c7` | `RPMH_RF_CLK4` (19) → `clk4` | 1 / 1 | 0 / 0 | 0 / 0 / 0 |
 
-此前接上口 DP-2 时，上口三组计数为 3 / 1 / 2，下口均零。[板级 DTSI](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/arch/arm64/boot/dts/qcom/x1-microsoft-denali.dtsi#L791-L887)每颗六个 supply 句柄共用三组 regulator；`num_users` 是 `rdev->use_count`，不是电压或电流。复位分别用 PM8550 GPIO10、TLMM176，均为低有效；它们不是已证实的 VBUS 开关。时钟计数也不是频率读回，不能单凭引用数确定唯一消费者。
+此前接上口 DP-2 时，上口三组计数为 3 / 1 / 2，下口均零。[板级 DTSI](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/arch/arm64/boot/dts/qcom/x1-microsoft-denali.dtsi#L791-L887)每颗六个 supply 句柄共用三组 [GPIO 控制的固定电压 regulator](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/arch/arm64/boot/dts/qcom/x1-microsoft-denali.dtsi#L162-L262)，与下文 RPMh 时钟的 VRM 请求不是同一资源。`regulator-boot-on` 不等于 `regulator-always-on`；`num_users` 是 `rdev->use_count`，不是电压或电流。复位分别用 PM8550 GPIO10、TLMM176，均为低有效；它们不是已证实的 VBUS 开关。时钟计数也不是频率读回，不能单凭引用数确定唯一消费者。
 
 复核只需已正常启动的设备和有权读取 debugfs 的本机终端。在清醒且没有电池测试进行时，先记录 [拓扑快照](../scripts/denali-battery-cycle.py)，再读以下计数；缺项、权限不足都不补零。不要读写 `clk_prepare_enable` 控制文件，也不要强制解绑、改方向、写 regulator 或手动复位。
 
@@ -75,6 +75,6 @@ nix build --no-link -L --max-jobs 1 --cores 2 .#checks.aarch64-linux.denali-ps88
 
 第一项从实际源码[提取 C 函数和结构](../tests/denali-ps883x.py)，在用户态模拟硬件边界。[生命周期](../tests/denali-ps883x-lifecycle.c)每阶段交替两个方向跑 100 轮，覆盖 USB、DP C–F、瞬时 SAFE、重复闲置、固件交接、移除、六路供电使能、时钟、注册、GPIO 及寄存器故障。前两阶段特意要求复现已闲置时多余的六次 disable；后两阶段禁止。初始清零失败会回到复位，最终写入失败并不保证回到复位。[RPMh 回放](../tests/denali-ps883x-rpmh.c)覆盖两个时钟、同伴聚合、缓存重用、写入失败及同值省略。没有模拟总线电气、并发调度、固件仲裁或真实插拔。
 
-Mac 上 GNU patch 零 fuzz 与 `git apply` 逐步结果相同；四阶段 AArch64 内核头语法检查、宿主 GCC、Clang ASan/UBSan、16 项故意破坏的反例和 Nix 求值通过。日用仍是 64 份补丁；后两项在相同配置上分别追加 4 / 5 份补丁，仅请求 `ps883x.o`。尚未在 Surface 构建这三项，`.o` 不是可加载模块。
+Mac 上 GNU patch 零 fuzz 与 `git apply` 逐步结果相同；四阶段 AArch64 内核头语法检查、宿主 GCC、Clang ASan/UBSan、19 项故意破坏的反例（含固定电压 supply 错接、缺失或驱动类型改变）和 Nix 求值通过。日用仍是 64 份补丁；后两项在相同配置上分别追加 4 / 5 份补丁，仅请求 `ps883x.o`。尚未在 Surface 构建这三项，`.o` 不是可加载模块。
 
 **实机判断顺序：** 先按现有 Gen 52 裸机配对筛查。若另行批准可启动版本，先独立验证 USB 修复、交接和对照，再比较只差闲置 XO 的两版；不热换模块。每口正反插都要验证实际 SuperSpeed 速率和数据、DP 热插拔与睡醒、输入充电、带设备冷启动和重复断开重接；480 Mb/s 的 U 盘不够。任一丢链、复位/投票告警、异常电源引用或恢复回归均停止候选，回到已知可用启动代。只有同拓扑、同表、实睡与恢复均合格的重复电池测量，才能讨论节电效果。
