@@ -20,7 +20,7 @@ def sample(kind, boot, mono, energy, cycles):
                        'energy_now': str(energy), 'energy_full': '48000000',
                        'boot_s': boot + 0.001, 'mono_s': mono + 0.001, 'read_s': 0.0005}
     fields = {'Count': 5 + cycles, 'Last Entered At': 100 + cycles * 1000,
-              'Last Exited At': 200 + cycles * (1000 + 1500 * api['TICKS_PER_S']),
+              'Last Exited At': 200 + cycles * (900 + 1500 * api['TICKS_PER_S']),
               'Accumulated Duration': 5000 + cycles * 1500 * api['TICKS_PER_S']}
     return {
         'kind': kind, 'boot_s': boot, 'mono_s': mono, 'power': power, 'boot_id': 'this-boot',
@@ -85,6 +85,123 @@ class BatteryCycle(unittest.TestCase):
         self.assertAlmostEqual(report['firmware']['cxsd']['sample_fraction'], 1500 / 1813)
         self.assertEqual(len(report['follow_up']), 2)
         self.assertNotIn('passed', report)
+
+    def test_awake_edges_bound_but_do_not_correct_residency(self):
+        rows = receipt()
+        # Reading this mode later and more slowly on resume must widen only its own envelope.
+        final = rows[4]['firmware']['cxsd']
+        final['read_s'] = 0.25
+        for clock in ('mono_s', 'boot_s'):
+            final[clock] += 0.5
+        counters = replay(rows)['firmware']
+        self.assertEqual(counters['cxsd']['duration_s'], 1500)
+        self.assertAlmostEqual(counters['cxsd']['sample_fraction'], 1500 / 1813.5)
+        self.assertEqual(counters['cxsd']['mean_completed_ms'], 1500000)
+        self.assertEqual(counters['cxsd']['sleep_overlap_s'], {'awake_limit': 13.75, 'min': 1486.25, 'max': 1500})
+        self.assertAlmostEqual(counters['ddr']['sleep_overlap_s']['min'], 1486.9998)
+        self.assertEqual(counters['apss']['sleep_overlap_s']['max'], 1800)
+        # The upper limit is one actual OS sleep, not accumulation in the whole sample window.
+        for key in ('Last Exited At', 'Accumulated Duration'):
+            final['fields'][key] += 304 * api['TICKS_PER_S']
+        self.assertEqual(replay(rows)['firmware']['cxsd']['sleep_overlap_s']['max'], 1800)
+        final['fields'] = rows[1]['firmware']['cxsd']['fields'].copy()
+        unchanged = replay(rows)['firmware']['cxsd']
+        self.assertEqual(unchanged['sleep_overlap_s']['min'], 0)
+        self.assertEqual(unchanged['sleep_overlap_s']['max'], 0)
+        self.assertNotIn('mean_completed_ms', unchanged)
+        self.assertNotIn('last_vs_apss', unchanged)
+
+    def test_last_firmware_edge_is_not_residency_or_the_wake_source(self):
+        rows = receipt()
+        reference = rows[4]['firmware']['apss']['fields']['Last Exited At']
+        cx = rows[4]['firmware']['cxsd']['fields']
+        cx.update({'Count': 7, 'Last Entered At': reference - 11514, 'Last Exited At': reference + 4317})
+        result = replay(rows)['firmware']['cxsd']
+        self.assertEqual(result['duration_s'], 1500)
+        self.assertEqual(result['mean_completed_ms'], 750000)
+        self.assertEqual(result['last_vs_apss'], {'entry_minus_apss_exit_ms': -11514 / 19200,
+                                                'exit_minus_apss_exit_ms': 4317 / 19200,
+                                                'last_overlap_ms': 11514 / 19200})
+        cx['Last Entered At'] = reference + 1
+        self.assertEqual(replay(rows)['firmware']['cxsd']['last_vs_apss']['last_overlap_ms'], 0)
+        cx['Last Entered At'] = reference + 5000  # live-adjusted open read
+        item = replay(rows)['firmware']['cxsd']
+        for key in ('last_vs_apss', 'sleep_overlap_s', 'mean_completed_ms'):
+            self.assertNotIn(key, item)
+
+    def test_impossible_closed_interval_accounting(self):
+        for count, extra in [(1, -1), (1, 1), (2, -1), (2, 901)]:
+            rows = receipt()
+            f = rows[4]['firmware']['ddr']['fields']
+            f['Count'] = 5 + count
+            f['Accumulated Duration'] += extra
+            result = replay(rows)
+            ddr = result['firmware']['ddr']
+            self.assertEqual(ddr['status'], 'inconsistent_closed_duration')
+            self.assertIn('unpaired:ddr', result['flags'])
+            self.assertNotIn('sample_fraction', ddr)
+            self.assertNotIn('sleep_overlap_s', ddr)
+        f['Accumulated Duration'] -= 1  # 900 ticks: the complete gap before the last entry
+        self.assertEqual(replay(rows)['firmware']['ddr']['status'], 'advanced')
+
+    def test_firmware_fields_must_be_unsigned_integer_widths(self):
+        for key, value in [('Count', 1 << 32), ('Count', True), ('Count', -1),
+                           ('Last Exited At', 1 << 64), ('Accumulated Duration', 1.5)]:
+            rows = receipt()
+            rows[1]['firmware']['ddr']['fields'][key] = value
+            self.assertIn('firmware:ddr', preflight(rows[1]))
+            self.assertEqual(replay(rows)['firmware']['ddr']['status'], 'malformed_counter')
+
+    def test_overlap_encloses_every_ten_slot_history(self):
+        # Ten time slots, seven asleep. Try every distribution of residency
+        # and all four placements of sleep, including intervals spanning both edges.
+        ticks = api['TICKS_PER_S']
+        a, b = {'firmware': {'ddr': {'mono_s': 0}}}, {'firmware': {'ddr': {'mono_s': 3, 'read_s': 0}}}
+        for mask in range(1024):
+            slots = [bool(mask & (1 << i)) for i in range(10)]
+            ends = [i + 1 for i in range(10) if slots[i] and (i == 9 or not slots[i + 1])]
+            starts = [i for i in range(10) if slots[i] and (i == 0 or not slots[i - 1])]
+            old = {'Count': 1, 'Last Entered At': 0, 'Last Exited At': ticks, 'Accumulated Duration': ticks}
+            new = old.copy()
+            if starts:
+                new.update({'Count': 1 + len(starts), 'Last Entered At': (1 + starts[-1]) * ticks,
+                            'Last Exited At': (1 + ends[-1]) * ticks, 'Accumulated Duration': (1 + sum(slots)) * ticks})
+            item = api['counter_pair']('ddr', old, new)
+            self.assertEqual(item['status'], 'advanced' if starts else 'unchanged')
+            item.update(sample_fraction=sum(slots) / 10, duration_s=sum(slots))
+            for left in range(4):
+                apss = {'Last Entered At': (1 + left) * ticks, 'Last Exited At': (8 + left) * ticks}
+                api['add_sleep_bounds']({'apss': {'after': apss}, 'ddr': item}, a, b, 7)
+                edges = item['sleep_overlap_s']
+                self.assertTrue(edges['min'] <= sum(slots[left:left + 7]) <= edges['max'])
+                if starts:
+                    overlap = sum(starts[-1] <= k < ends[-1] for k in range(left, left + 7))
+                    self.assertEqual(item['last_vs_apss']['last_overlap_ms'], 1000 * overlap)
+
+    def test_impossible_overlap_despite_small_clock_skew(self):
+        rows = receipt()
+        f = rows[4]['firmware']['ddr']
+        f['boot_s'] += 0.009  # inside per-read tolerance, but not enough awake time
+        ticks = 1813 * api['TICKS_PER_S'] + 128000
+        f['fields'].update({'Last Exited At': 1100 + ticks, 'Accumulated Duration': 5000 + ticks})
+        with self.assertRaisesRegex(ValueError, 'exceeds sleep plus awake'):
+            replay(rows)
+
+    def test_slow_or_missing_preflight_timing_stops_before_ready(self):
+        for section, key in [('power', 'BAT1'), ('firmware', 'apss')]:
+            for bad in [None, -1, 2, float('nan')]:
+                first, before = receipt()[:2]
+                before[section][key]['read_s'] = bad
+                self.assertTrue(stability(first, before))
+                self.assertTrue(preflight(before))
+
+    def test_read_must_finish_before_journal_entry(self):
+        for section, key in [('power', 'BAT1'), ('firmware', 'apss')]:
+            rows = receipt()
+            rows[2]['__MONOTONIC_TIMESTAMP'] = '100200000'
+            rows[1][section][key]['read_s'] = 0.3
+            with self.assertRaisesRegex(ValueError, 'bracket'):
+                replay(rows)
 
     def test_all_supplies_and_admission_floor(self):
         for name in api['INPUTS']:
@@ -197,6 +314,9 @@ class BatteryCycle(unittest.TestCase):
         self.assertIn('BAT1:unstable_start', stability(a, b))
         for key, value in [('boot_id', 'other'), ('mono_s', 90), ('counters', {'success': '1', 'fail': '0'})]:
             a, b = receipt()[:2]
+            if key == 'mono_s':  # one intervening sleep, but both snapshots internally well-timed
+                for entry in [*b['firmware'].values(), *(b['power'][k] for k in api['GAUGES'])]:
+                    entry[key] += value - b[key]
             b[key] = value
             self.assertIn('not_one_stable_awake_minute', stability(a, b))
 
@@ -254,10 +374,13 @@ class BatteryCycle(unittest.TestCase):
         rows = receipt()
         new = rows[4]['firmware']['apss']['fields']
         new['Last Entered At'] += 5 * api['TICKS_PER_S']
+        new['Accumulated Duration'] -= 5 * api['TICKS_PER_S']
         report = replay(rows)
         self.assertEqual(report['os_sleep_s'], 1800)
         self.assertEqual(report['apss_alignment']['last_minus_os_sleep_s'], -5)
         self.assertIn('apss_sleep_mismatch', report['flags'])
+        self.assertNotIn('sleep_overlap_s', report['firmware']['cxsd'])
+        self.assertNotIn('last_vs_apss', report['firmware']['cxsd'])
         new['Last Entered At'] = 150  # older than the previous closed exit (200)
         report = replay(rows)
         self.assertEqual(report['firmware']['apss']['status'], 'stale_or_reset_edges')

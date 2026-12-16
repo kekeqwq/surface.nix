@@ -609,6 +609,16 @@
             ${candidate.system.modulesTree}/lib/modules/${release}/modules.cer
           printf '%s\n' "$stock" "$experiment" > "$out"
         '';
+        denali-battery-cycle = pkgs.runCommand "denali-battery-cycle-tests" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+          mkdir scripts tests
+          cp ${./scripts/denali-suspend-readout.py} scripts/denali-suspend-readout.py
+          cp ${./scripts/denali-battery-cycle.py} scripts/denali-battery-cycle.py
+          cp ${./tests/denali-suspend-readout.py} tests/denali-suspend-readout.py
+          cp ${./tests/denali-battery-cycle.py} tests/denali-battery-cycle.py
+          python3 -IB tests/denali-suspend-readout.py
+          python3 -IB tests/denali-battery-cycle.py
+          touch "$out"
+        '';
         denali-fullio-suspend =
           let
             lib = dailyPkgs.lib;

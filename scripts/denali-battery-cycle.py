@@ -188,8 +188,28 @@ def counter_fields(row, mode):
     return (row.get('firmware', {}).get(mode) or {}).get('fields', {})
 
 
+def valid_counter(fields):
+    # struct sleep_stats: u32 count, u64 timestamps and accumulated ticks.
+    widths = {'Count': 32, 'Last Entered At': 64, 'Last Exited At': 64, 'Accumulated Duration': 64}
+    return (isinstance(fields, dict) and fields.keys() == widths.keys()
+            and all(type(fields[k]) is int and 0 <= fields[k] < (1 << bits) for k, bits in widths.items()))
+
+
+def timely(row, stamp):
+    try:
+        offset = stamp['boot_s'] - row['boot_s']
+        elapsed_mono = stamp['mono_s'] - row['mono_s']
+        return (0 <= offset <= 2 and 0 <= stamp['read_s'] <= 1 and elapsed_mono >= 0
+                and abs(elapsed_mono - offset) <= 0.01)
+    except (KeyError, TypeError):
+        return False
+
+
 def preflight(row):
     errors = battery_errors(row)
+    for name in GAUGES:
+        if not timely(row, row['power'].get(name)):
+            errors.append(name + ':mistimed')
     if not errors:
         sam = row['power']['BAT1']
         if not 75 <= int(sam['capacity']) <= 90 or int(sam['energy_now']) < 36_000_000:
@@ -208,8 +228,7 @@ def preflight(row):
                 'key_policy': True, 'pmic_key': 'enabled'}
     errors.extend('policy:' + k for k, v in required.items() if row.get('policy', {}).get(k) != v)
     for mode in MODES:
-        fields = counter_fields(row, mode)
-        if set(fields) != {'Count', 'Last Entered At', 'Last Exited At', 'Accumulated Duration'}:
+        if not valid_counter(counter_fields(row, mode)) or not timely(row, row['firmware'][mode]):
             errors.append('firmware:' + mode)
     return errors
 
@@ -242,39 +261,50 @@ def stability(earlier, before):
     return errors
 
 
-def sample_seconds(before, after, a, b):
-    for row, stamp in ((before, a), (after, b)):
-        offset = stamp['boot_s'] - row['boot_s']
-        if (not 0 <= offset <= 2 or not 0 <= stamp['read_s'] <= 1
-                or abs(stamp['mono_s'] - row['mono_s'] - offset) > 0.01):
-            raise ValueError('stale, slow or mistimed sample')
+def sample_seconds(before, after, a, b, pm_entry):
+    if not timely(before, a) or not timely(after, b):
+        raise ValueError('stale, slow or mistimed sample')
+    if a['mono_s'] + a['read_s'] > pm_entry:
+        raise ValueError('reads do not bracket the PM cycle')
     return elapsed(a, b)[0]
 
 
-def paired_counters(before, after):
-    def capture(row):
-        return {'counters': {('qcom_stats', mode): fields for mode in MODES
-                             if (fields := counter_fields(row, mode))}}
+def counter_pair(mode, old, new):
+    def capture(fields):
+        return {'counters': {('qcom_stats', mode): fields} if fields else {}}
 
-    old, new = capture(before), capture(after)
+    if any(fields and not valid_counter(fields) for fields in (old, new)):
+        return {'status': 'malformed_counter'}
+    entry = readout['probe_mode'](capture(old), capture(new), mode)
+    if entry['status'] != 'advanced' or entry.get('open_interval_at_sample'):
+        return entry
+    old_exit = old['Last Exited At']
+    entered, exited = new['Last Entered At'], new['Last Exited At']
+    # The newest closed interval is included once. Any other new intervals
+    # must fit between the previous exit and the newest entry, without overlap.
+    other = entry['duration_ticks_delta'] - (exited - entered)
+    if entered < old_exit or entered <= old['Last Entered At'] or exited <= old_exit:
+        entry['status'] = 'stale_or_reset_edges'
+    elif not 0 <= other <= entered - old_exit or (entry['count_delta'] == 1 and other):
+        entry['status'] = 'inconsistent_closed_duration'
+    return entry
+
+
+def paired_counters(before, after, pm_entry):
     result = {}
     for mode in MODES:
-        entry = readout['probe_mode'](old, new, mode)
+        entry = counter_pair(mode, counter_fields(before, mode), counter_fields(after, mode))
         result[mode] = entry
         if entry.get('open_interval_at_sample') or entry['status'] not in ('advanced', 'unchanged'):
             continue
         a, b = (row['firmware'][mode] for row in (before, after))
-        if entry['status'] == 'advanced':
-            old_exit = a['fields']['Last Exited At']
-            entered, exited = (b['fields'][k] for k in ('Last Entered At', 'Last Exited At'))
-            if entered < old_exit or entered <= a['fields']['Last Entered At'] or exited <= old_exit:
-                entry['status'] = 'stale_or_reset_edges'
-                continue
-        dt = sample_seconds(before, after, a, b)
+        dt = sample_seconds(before, after, a, b, pm_entry)
         seconds = entry['duration_ticks_delta'] / TICKS_PER_S
         entry.update(sample_s=dt, duration_s=seconds)
         if seconds <= dt:
             entry['sample_fraction'] = seconds / dt
+            if entry['count_delta']:
+                entry['mean_completed_ms'] = 1000 * seconds / entry['count_delta']
         else:
             entry['status'] = 'duration_exceeds_sample'
     return result
@@ -289,6 +319,37 @@ def apss_alignment(item, sleep):
     last = (fields['Last Exited At'] - fields['Last Entered At']) / TICKS_PER_S
     return {'last_closed_s': last, 'last_minus_os_sleep_s': last - sleep,
             'accumulated_minus_os_sleep_s': item['duration_s'] - sleep}
+
+
+def last_overlap(apss, fields):
+    # Only the two *last* closed intervals in the shared 19.2 MHz timebase.
+    # A later edge can overwrite the one at resume, particularly for ADSP.
+    start, end = apss['Last Entered At'], apss['Last Exited At']
+    entered, exited = fields['Last Entered At'], fields['Last Exited At']
+    if start >= end or entered >= exited:
+        return None
+    overlap = max(0, min(end, exited) - max(start, entered))
+    return {'entry_minus_apss_exit_ms': (entered - end) * 1000 / TICKS_PER_S,
+            'exit_minus_apss_exit_ms': (exited - end) * 1000 / TICKS_PER_S,
+            'last_overlap_ms': overlap * 1000 / TICKS_PER_S}
+
+
+def add_sleep_bounds(counters, before, after, sleep):
+    for mode, item in counters.items():
+        if 'sample_fraction' not in item:
+            continue
+        # MONOTONIC stops during sleep. The gap from start of the first
+        # read to end of the second bounds all awake time between samples,
+        # including the unknown instant each driver obtained its value.
+        a, b = (r['firmware'][mode] for r in (before, after))
+        awake_max = b['mono_s'] + b['read_s'] - a['mono_s']
+        seconds = item['duration_s']
+        lower, upper = max(0, seconds - awake_max), min(sleep, seconds)
+        if lower > upper:
+            raise ValueError(f'{mode}: firmware duration exceeds sleep plus awake edges')
+        item['sleep_overlap_s'] = {'awake_limit': awake_max, 'min': lower, 'max': upper}
+        if mode != 'apss' and item['status'] == 'advanced':
+            item['last_vs_apss'] = last_overlap(counters['apss']['after'], item['after'])
 
 
 def replay(rows):
@@ -333,7 +394,7 @@ def replay(rows):
         flags.append('wake_permissions_unverified')
     if after['mono_s'] - last > 1 or first - before['mono_s'] > 30:
         flags.append('long_awake_boundary')
-    counters = paired_counters(before, after)
+    counters = paired_counters(before, after, first)
     flags.extend('unpaired:' + mode for mode, item in counters.items() if 'sample_fraction' not in item)
     alignment = apss_alignment(counters['apss'], sleep)
     if alignment is None:
@@ -341,6 +402,8 @@ def replay(rows):
     elif abs(alignment['last_minus_os_sleep_s']) > 1 or alignment['accumulated_minus_os_sleep_s'] < -1:
         # Diagnostic tolerance, not a reason to replace the OS sleep time.
         flags.append('apss_sleep_mismatch')
+    else:
+        add_sleep_bounds(counters, before, after, sleep)
     report = {'sample_s': dt, 'os_sleep_s': sleep, 'awake_s': awake, 'apss_alignment': alignment,
               'before_to_entry_s': first - before['mono_s'], 'exit_to_first_s': after['mono_s'] - last,
               'wake_irq': after.get('last_wake_irq'), 'irq_actions': after.get('irq_actions'),
@@ -356,7 +419,7 @@ def replay(rows):
             a, b = [r['power'][name] for r in (before, after)]
             drop = int(a['energy_now']) - int(b['energy_now'])
             # The old receipt timestamps the whole snapshot, not each meter.
-            seconds = sample_seconds(before, after, a, b) if stable or 'boot_s' in a or 'boot_s' in b else dt
+            seconds = sample_seconds(before, after, a, b, first) if stable or 'boot_s' in a or 'boot_s' in b else dt
             data = report['gauges'][name] = {'drop_uWh': drop, 'sample_s': seconds}
             if grid := grid_interval(a, b, seconds):
                 data['percent_grid_fit'] = grid

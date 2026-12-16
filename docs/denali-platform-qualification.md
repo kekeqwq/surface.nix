@@ -22,6 +22,12 @@
 | 固件驻留 | 下午同 boot 补读 CXSD/AOSD/DDR 累计 32,054.097 / 31,518.033 / 32,735.337 s；三者末次退出时间与 APSS 末次退出时间相差 0.225 / 0.051 / 1.024 ms | 与恢复边沿吻合；没有同轮睡前计数，不能报告单夜驻留率或唤醒频率 |
 | 恢复 | 睡前 `GRAPH_CLOSE`、UNMAP ACK、SoundWire 停钟、WSA suspended；回来触控初始化成功，FullIO 静音回读及 SP/SPVI 校验通过，08:07:19 GainStep 和 unmute 均 ACK。稍后 `mode_enabled=1`、恢复失败 0，keeper、holder、PipeWire、WirePlumber、Sunshine active，Wi-Fi up，ZFS 池健康 | 软件链路有证据；未实测当次手指、可听播放、独立录音、蓝牙重连、屏幕首帧或 Wi-Fi 恢复耗时 |
 
+### 恢复瞬间能确认什么
+
+以同一份 `qcom_stats` 的 APSS 末次退出为 0，直接相减整数 tick 后按 19.2 MHz 换算。Gen 52 的 CXSD 最后区间为 **−0.600 至 +0.225 ms**，AOSD **−0.370 至 +0.051 ms**，DDR **−0.798 至 +1.024 ms**。三者的最后一次进入都在这次 APSS 长区间之内，且都跨过其退出边沿。这比只看本次开机的累计值多确认了一点：**这晚并非从未进入这三种状态**。不能由最后几百微秒推算整晚深度或耗电。ADSP 末次进入已在 +2,719 ms 之后，不能把它当作唤醒时的区间。
+
+重新校验两次 12 月 10 日短测和六次 GMU 试验的原始配对文件与各自 SHA-256。两次分钟级 PMIC 按键对照的 CXSD / AOSD / DDR 末次退出相对 APSS 分别是 **+0.228 / +0.052 / +1.022 ms** 和 **+0.228 / +0.052 / +1.020 ms**；两次 USB PHY 抢先返回则为 **−0.193 / −1.457 / +0.532 ms** 和 **−0.189 / −1.455 / +0.537 ms**。不是通用唤醒指纹；源头仍需独立的 IRQ、日志和机主操作证据。12 月 10 日裸机末次 ADSP 读数是开放区间，未作已闭合驻留处理。
+
 ### 为什么报告 2.00 W 而不是精确睡眠功率
 
 第一对快照 22:12:43.274 → 08:07:17.074，时间差 35,673.799 s，包含清醒边界 12.925 s（首样时间戳在内核 exit 后约 78 ms）。两表的 `energy_full` 在这对快照中均为 48.580 Wh。用同一表的 `Δenergy_now / 10⁶` 算 Wh，再除以采样相隔小时数，不用瞬时 `power_now`。+30 s 的读数只检查表计滞后。
@@ -65,7 +71,11 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare
 
 回放的 `interval_mean_W` 使用各自读表窗口，`sample_fraction` 只表示**两次固件读取之间**的计数增量占比，含清醒边沿。开放区间、计数回退、时间边沿陈旧或不可信均不能据此报告睡中百分比。`percent_grid_fit` 只在两端均匹配且满充量未变时显示，`at_most_one_grid_step` 提醒不要细分一格内的差异；不改变原始耗电值或混表。`apss_alignment` 分开列出 APSS 末次闭合区间、累计增量与 OS 实睡之差，末次相差超过 1 s 或累计比实睡少超过 1 s 会标出供复核，不用固件时间覆盖 OS。12 月 10 日裸机只睡醒一次，APSS Count 却 +4，末次 1,849.111 s、累计增量 1,849.162 s，分别比 OS 少约 12 ms、多约 39 ms，不能把固件计数当作 Linux 唤醒次数。
 
-返回零表示回放成功，不代表电池夜、按键或恢复验收通过。19 项用例及 Gen 52 原始日志回放已过；旧回执缺少的睡前计数、UCSI 输入、IRQ 名称、+60 s 不凭空补齐。清醒态普通用户检查识别出连接的外电、外设及无权读取 debugfs，拒绝准入；**新采集器尚未实机跑睡醒**。
+有成对时间戳且 APSS 对齐时，另报 `sleep_overlap_s`：令 OS 实睡为 S，某状态的闭合累计增量为 D，自其睡前读开始到醒后读完成的 MONOTONIC 差为 A，则落在睡眠内的时间满足 **max(0, D−A) ≤ 驻留 ≤ min(S, D)**。这只限制清醒边沿的影响，假定时基正确、固件不重置、同一状态不重叠，不是仪表精度或能耗校正。首个读操作须在 PM 入口前完成。末次闭合长度不能超过增量；只新增一次时须相等，多次时剩余增量必须能容纳在旧退出与末次进入之间。异常不出比例。
+
+`mean_completed_ms` 为整个采样窗内 D 除以新增次数，不是 Linux 唤醒周期；例如 372.982 s 与 229.884 s 两组中，CXSD 分别平均 12.12 / 29.89 ms，AOSD 79.83 / 86.64 ms。`last_vs_apss` 只比较末次闭合区间；不以末次不重叠否定更早的驻留。以上旧档没有新采集器的读时戳，不补算边界。
+
+返回零表示回放成功，不代表电池夜、按键或恢复验收通过。[27 项用例](../tests/denali-battery-cycle.py)（含 4,096 种驻留和睡眠边界组合）及 Gen 52 原始日志在 Mac 回放已过；原生 `nix build --no-link -L .#checks.aarch64-linux.denali-battery-cycle` 只跑合成用例和 15 项共用读回测试，不含私人记录。旧回执缺少的睡前计数、UCSI 输入、IRQ 名称、+60 s 不凭空补齐。清醒态普通用户检查识别出连接的外电、外设及无权读取 debugfs，拒绝准入；**新采集器尚未实机跑睡醒**。
 
 **为什么值得继续：** [另一台 X Elite OLED 的对照](https://github.com/geocausa/sp11-suspend-resume-public/blob/289d4a820760059494134a77af2be3308713d04e/docs/01-standby-power-cxsd-aosd-pld.md) 在受限 QCE 和 WSA 释放、未加 PLD 时记录 0.430 Wh / 8,721 s ≈ 0.178 W，不是整夜。另一份 [5G OLED 的多晚记录](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md) 有 0.25–0.32 W、DDR 约 93%，CXSD/AOSD 仍零，也出现过 WLAN L2 超时；其电量计、外设和唤醒策略不同，部分夜间有早醒。它们说明低功耗值得验证，也说明没有一个计数或警告能代替本机电量验收。无需发送 PLD 私有消息。
 
