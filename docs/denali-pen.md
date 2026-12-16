@@ -38,7 +38,9 @@ nix build --no-link -L --max-jobs 1 --cores 2 .#denali-touch-pen
 
 最后一项依赖匹配的内核开发树，可能引起内核重建，先核对 kernel.org 标签、补丁和恢复条件。每条保留完整日志和退出码。Mac 已核过两个解包哈希、GNU `--fuzz=0`、Gen 52 内核头下的 AArch64 Clang 语法和 [17 项求值](../tests/denali-pen-eval.nix)；开关只替换一个触控模块，原内核、最终 DTB、冷初始化参数不变。相对于此前补丁整理后的本地基线，不意味着可混装 Gen 52 的 `.ko`。
 
-[桥接测试](../tests/denali-pen-bridge.c)编译实际头文件，模拟 HID、锁和工作队列；含分配/注册失败、过界、旧代失效、注册中复位和 100 次拆装。[用户态测试](../tests/denali-pen-iptsd.cpp)用合成 HID 和内存输出运行真实解析器、DFT、守护程序及手写笔事件生成；覆盖坐标、倾斜、悬停、笔压、过期组、侧键、橡皮、切换及抬起。两者在 Mac 通过 ASan/UBSan；单独撤回 runner 和 daemon 修改分别触发长度及重复触屏断言。**不是 100 次睡醒或物理输入测试。** `systemd-escape` 在本机核对了示例名；`udevadm verify` 不能解析匿名内存文件路径，未验规则，实际文件检查留在 [Nix 构建](../pkgs/denali-pen-rules.nix)。原生签名、绑定及实机功耗均未验。
+[桥接测试](../tests/denali-pen-bridge.c)编译实际头文件，模拟 HID、锁和工作队列；含分配/注册失败、过界、旧代失效、注册中复位和 100 次拆装。[用户态测试](../tests/denali-pen-iptsd.cpp)用合成 HID 和内存输出运行真实解析器、DFT、守护程序及手写笔事件生成；覆盖坐标、倾斜、悬停、笔压、过期组、侧键、橡皮、切换及抬起。两者在 Mac 通过 ASan/UBSan；单独撤回 runner 和 daemon 修改分别触发长度及重复触屏断言。**不是 100 次睡醒或物理输入测试。** `systemd-escape` 在本机核对了示例名；先前匿名内存文件不能验证规则，改为[规则包](../pkgs/denali-pen-rules.nix)中的普通文件。
+
+12 月 16 日，硬件仓库 `92f32e5` 在本机原生 AArch64 跑完上面前三条：17 项求值全真，桥接测试通过，普通文件 `udevadm verify` 成功 1、失败 0，规则 SHA-256 `ec16e60fd16ae05847606f648505df849a944072ddceb10a6c5813f7295d48ed`。专用 iptsd 的 Meson/Ninja 构建和合成 DFT 可执行测试通过；该次生成的 AArch64 `bin/iptsd` SHA-256 `605165e43c76e1f0c652f8614bff4d4c84373a85765970126c184ad220bea2b7`。没有执行第四条、加载模块、安装规则或启动服务；Kbuild、MODPOST、签名、设备绑定及实机功耗仍未验。
 
 ## 之后的独立试验与回退
 

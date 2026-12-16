@@ -20,7 +20,7 @@
 | 实睡 | `ΔCLOCK_BOOTTIME − ΔCLOCK_MONOTONIC` = 35,660.875 s（9:54:20.875）。APSS 末次退出减进入，按 19.2 MHz 为 35,660.864 s | 相差约 11 ms，不把 journal 跨度或整段读表时间当实睡 |
 | 电源与拓扑 | 睡前、醒后首样和 +30 s：ADP1、Qualcomm AC/USB/WLS 均离线，两表均放电。DP-2 和 eDP-1 均 `connected`，USB 除四个根集线器外有 `3-1 0781:557d` | 是离电样本，**不是裸机样本**。夜间只记连接状态；下午 DP-2 enabled、eDP disabled、SanDisk active 不证明睡中状态或耗电 |
 | 固件驻留 | 下午同 boot 补读 CXSD/AOSD/DDR 累计 32,054.097 / 31,518.033 / 32,735.337 s；三者末次退出时间与 APSS 末次退出时间相差 0.225 / 0.051 / 1.024 ms | 与恢复边沿吻合；缺睡前计数，不能报告精确驻留率或唤醒频率。可约束 APSS 区间内的占用量，见下文 |
-| 恢复 | 睡前 `GRAPH_CLOSE`、UNMAP ACK、SoundWire 停钟、WSA suspended；回来触控初始化成功，FullIO 静音回读及 SP/SPVI 校验通过，08:07:19 GainStep 和 unmute 均 ACK。稍后 `mode_enabled=1`、恢复失败 0，keeper、holder、PipeWire、WirePlumber、Sunshine active，Wi-Fi up，ZFS 池健康 | 软件链路有证据；未实测当次手指、可听播放、独立录音、蓝牙重连、屏幕首帧或首次可用联网；[同 boot 补读](denali-wifi-recovery.md) NM `LastScan` +16.366 s、最近关联 +16.624 s、当前 IPv4 创建约 +18.90 s |
+| 恢复 | 睡前 `GRAPH_CLOSE`、UNMAP ACK、SoundWire 停钟、WSA suspended；回来触控初始化成功，FullIO 静音回读及 SP/SPVI 校验通过，08:07:19 GainStep 和 unmute 均 ACK。稍后 `mode_enabled=1`、恢复失败 0，keeper、holder、PipeWire、WirePlumber、Sunshine active，Wi-Fi up，ZFS 池健康 | 软件链路有证据；未实测当次手指、可听播放、独立录音、蓝牙重连、屏幕首帧或首次可用联网；[同 boot 补读](denali-wifi-recovery.md) NM `LastScan` +16.366 s、SME 尝试认证 +16.387 s、最近关联 +16.624 s、supplicant CONNECTED +16.686 s、当前 IPv4 创建约 +18.90 s |
 
 ### 恢复瞬间能确认什么
 
@@ -101,7 +101,7 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare
 
 `mean_completed_ms` 为整个采样窗内 D 除以新增次数，不是 Linux 唤醒周期；例如 372.982 s 与 229.884 s 两组中，CXSD 分别平均 12.12 / 29.89 ms，AOSD 79.83 / 86.64 ms。`last_vs_apss` 只比较末次闭合区间；不以末次不重叠否定更早的驻留。以上旧档没有新采集器的读时戳，不补算边界。
 
-返回零表示回放成功，不代表电池夜、按键或恢复验收通过。[27 项用例](../tests/denali-battery-cycle.py)（含 4,096 种驻留和睡眠边界组合）及 Gen 52 原始日志在 Mac 回放已过；原生 `nix build --no-link -L .#checks.aarch64-linux.denali-battery-cycle` 只跑上述 27 项、8 项 APSS 窗口测试和 15 项共用读回测试，不含私人记录。旧回执缺少的睡前计数、UCSI 输入、IRQ 名称、+60 s 不凭空补齐。清醒态普通用户检查识别出连接的外电、外设及无权读取 debugfs，拒绝准入；**新采集器尚未实机跑睡醒**。
+返回零表示回放成功，不代表电池夜、按键或恢复验收通过。[27 项用例](../tests/denali-battery-cycle.py)（含 4,096 种驻留和睡眠边界组合）及 Gen 52 原始日志在 Mac 回放已过；`92f32e5` 在 Surface 原生运行 `nix build --no-link -L .#checks.aarch64-linux.denali-battery-cycle` 成功，覆盖上述 27 项、8 项 APSS 窗口测试和 15 项共用读回测试，不含私人记录。旧回执缺少的睡前计数、UCSI 输入、IRQ 名称、+60 s 不凭空补齐。清醒态普通用户检查识别出连接的外电、外设及无权读取 debugfs，拒绝准入；**新采集器尚未实机跑睡醒**。
 
 **为什么值得继续：** [另一台 X Elite OLED 的对照](https://github.com/geocausa/sp11-suspend-resume-public/blob/289d4a820760059494134a77af2be3308713d04e/docs/01-standby-power-cxsd-aosd-pld.md) 在受限 QCE 和 WSA 释放、未加 PLD 时记录 0.430 Wh / 8,721 s ≈ 0.178 W，不是整夜。另一份 [5G OLED 的多晚记录](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md) 有 0.25–0.32 W、DDR 约 93%，CXSD/AOSD 仍零，也出现过 WLAN L2 超时；其电量计、外设和唤醒策略不同，部分夜间有早醒。它们说明低功耗值得验证，也说明没有一个计数或警告能代替本机电量验收。无需发送 PLD 私有消息。
 
@@ -112,7 +112,7 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare
 | 启动、NVMe、LUKS、ZFS | 本轮 `1bf8000.pcie` 恢复 Gen4 ×4，后续池健康。当前 OpenZFS 用户态/模块均 `2.4.99-1` | 正常冷启动、重启、FIDO2/独立恢复口令、可用旧代及独立救援读盘分别验；ESP 先核对引用和剩余空间，保留现有代数上限 3。不改池特性、`stateVersion` 或解锁链 |
 | 显示、触控、键盘 | 既有 2880×1920、120 Hz 与 [Adreno 渲染验证](gpu-rendering-investigation.md)；当前 G6 Touch、09AE/09AF、POS tablet switch 已枚举 | 内屏首帧/红闪、60/120 Hz、双屏和 Sunshine 切换；真手指边缘/多点、HHKB、触控板、折叠/拆装。保留 [OLED 有界恢复](denali-oled-resume-candidate.md)，红闪和提早醒分开判断 |
 | 声音、麦克风 | 本次保护静音、校准和解除静音均有回执，不等于可听 | 醒后首播、静置再播、独立 MicArray、双工和长播失真分开。保持 v19c Q28、0 dB/GainStep 30、PA/保护门；不重放同一不确定 trigger。参见 [FullIO](fullio-audio-acceptance.md) |
-| 无线及存储恢复 | `1c08000.pcie` 是 WLAN；两条 PCIe 都重新训练。[WCN7850](denali-wifi-recovery.md) 有 API 2 精确匹配；32 位 coherent DMA、全高区 CMA 和 order 10 上限可解释大块失败，已回放 QMI 拆分路径 | 细分关联前 16.6 s、首次可用连接和重试，验证 hwmon 恢复；配对 BT 键鼠及音频另验。不动 NVMe，不把告警直接当 2 W 原因 |
+| 无线及存储恢复 | `1c08000.pcie` 是 WLAN；两条 PCIe 都重新训练。[WCN7850](denali-wifi-recovery.md) 有 API 2 精确匹配；32 位 coherent DMA、全高区 CMA 和 order 10 上限可解释大块失败，已回放 QMI 拆分路径 | 细分 SME 认证前 16.4 s、首次可用连接和重试，验证 hwmon 恢复；配对 BT 键鼠及音频另验。不动 NVMe，不把告警直接当 2 W 原因 |
 | USB-C、供电与温控 | 两个 PS883x 已绑定，当前 SanDisk 枚举 480 Mb/s。USB 与盖子唤醒许可关闭，PMIC 键保留 | 每口正反向 USB 3、DP Alt Mode、充电及复合坞在睡醒前后的链路；480 Mb/s 盘不能验证 SuperSpeed。保留 CPU 温控，记录实际负载/温度/降频与离电亮屏续航。物理 VBUS 仍未切断，维持默认禁用 |
 
 ## 补齐缺口：先最少依赖，再做跨子系统改动
@@ -156,7 +156,7 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare
 
 从 Gen 52 的内核 derivation 读取实际顺序和输入，包含 63 个项目选入的补丁及 nixpkgs 追加的 randstruct。用锁定的 rc4、这些补丁及 GNU patch 2.8.1 在 Mac 重放旧栈；再分别用 `patch --fuzz=0` 和 `git apply` 重放修正后的栈。原来 57/64 能由 Git 解析，现为 64/64，**73 个受影响文件的内容**在三次重放中逐字节相同。比较发生在 Nix 的 postPatch（替换种子和 shebang）之前，不是已重编内核或二进制相同。保留行号偏移与丢弃上下文是两回事，前者可接受。
 
-在原生 AArch64 上用 `nix build --no-link -L .#checks.aarch64-linux.denali-mainline-patch-stack` 复查。[检查器](../tests/denali-mainline-patch-stack.py) 仅取实际补丁与对应的公开源码，不需要旧系统、固件或编译好的内核。以文件相对路径排序，逐行写 `<SHA256>  <路径>\n`，清单 SHA-256 为 `be1b830bcd0d861dabc7ec456300b9086ab7169fc8cb83fe340f44f1444db8ca`。换基线时须先审差异再更新。Mac 上脚本实跑和 Nix 求值已过；两个旧模糊 hunk、缺失末行、损坏的 IOMMU 头及重复补丁的负例均拒绝。**补丁文件本身的哈希变了**，更新消费端锁后即使 release 不变，Nix 也会重建内核及相关模块；不要与 Gen 52 混装。本次没有更新消费端锁、部署或重启。
+在原生 AArch64 上用 `nix build --no-link -L .#checks.aarch64-linux.denali-mainline-patch-stack` 复查。[检查器](../tests/denali-mainline-patch-stack.py) 仅取实际补丁与对应的公开源码，不需要旧系统、固件或编译好的内核。以文件相对路径排序，逐行写 `<SHA256>  <路径>\n`，清单 SHA-256 为 `be1b830bcd0d861dabc7ec456300b9086ab7169fc8cb83fe340f44f1444db8ca`。换基线时须先审差异再更新。Mac 上脚本实跑和 Nix 求值已过；Surface 上 `92f32e5` 原生构建检查通过，73 行清单摘要相同。两个旧模糊 hunk、缺失末行、损坏的 IOMMU 头及重复补丁的负例均拒绝。**补丁文件本身的哈希变了**，更新消费端锁后即使 release 不变，Nix 也会重建内核及相关模块；不要与 Gen 52 混装。本次没有更新消费端锁、部署或重启。
 
 ### GMU 候选检查（非部署）
 

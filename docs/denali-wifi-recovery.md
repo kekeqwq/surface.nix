@@ -13,7 +13,29 @@ PM exit 取电池回执中 `PM: suspend exit` 的 journal `__MONOTONIC_TIMESTAMP
 | 当前 IPv4 地址对象创建 | **约 +18.90 s** | 与上项相隔约 2.28 s。不是 DHCP 事务用时、DNS 或端到端连通时间 |
 | IPv4 地址对象最近更新 | 两次分别约 +6 h、+11 h 27 min | 更新戳已改变，创建戳与关联戳保持不变；不把更新当成创建，也不靠这个数字猜租约 |
 
-前三项都落在第一分钟，**不证明那是最早一次重连**，也不排除期间另有一次连接或短暂断线。没有拿到这次用户态阶段日志。优先细分关联前的时间，而非直接把 16.6 s 归给 DHCP、内核、扫描或某个固件警告。外部 [5G OLED 报告](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md)不能代替这台的时间线。
+前三项都落在第一分钟，**不证明那是最早一次重连**，也不排除期间另有一次连接或短暂断线。随后在同一 boot 取得了下表的日志标记。优先细分认证前的时间，而非直接把 16.6 s 归给 DHCP、内核、扫描或某个固件警告。外部 [5G OLED 报告](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md)不能代替这台的时间线。
+
+### 同一次睡醒的实际日志
+
+12 月 16 日晚经授权，在下一次挂起前用下述只读脚本核对原始电池回执的两个 PM 边沿，取到 14 个允许的事件，其中 9 个有内核源时间；只保存标签和相对时间，Mac 离线回放一致。下表每列各减**本列**的 PM exit，单位秒。负值先于该锚点，不是睡中的墙钟时间。
+
+| 事件 | journald 收到 | printk 源时间 |
+|---|---:|---:|
+| WLAN 挂起路径 L2 超时 | −0.228168 | −2.480027 |
+| PCIe link up | −0.227479 | −1.632826 |
+| QMI 大块申请失败，准备拆分 | −0.227060 | −1.095717 |
+| QMI 报告目标能力 | −0.226652 | −1.088010 |
+| supplicant SME 尝试认证 | +16.387417 | — |
+| 内核 authenticate / 发认证帧日志 | +16.611003 / +16.611167 | +16.611173 / +16.611184 |
+| supplicant 尝试关联 | +16.615791 | — |
+| 内核 authenticated / 尝试关联 | +16.616047 / +16.618200 | +16.616542 / +16.618121 |
+| 内核 associated | +16.654337 | +16.654471 |
+| supplicant 报已关联 | +16.657410 | — |
+| supplicant 密钥协商完成 / CONNECTED | +16.685988 / +16.686048 | — |
+
+**可见的主要等待在认证前。** journald 收到 SME 尝试认证至 CONNECTED 相距 **298.631 ms**；内核自身 authenticate 至 associated 日志间距 **43.298 ms**。内核的 associated 消息不是上表 mac80211 记录状态切换的那行代码。退出后未见重复的同类事件、失败或断线标签；也未见 NM 唤醒、扫描、完成、DHCP 开始/租约或激活。不能排除未记录的尝试或确认网络首次可用。
+
+QMI 告警和目标能力两条 printk 相距 **7.707 ms**，均早于 PM exit。这个间隔不是 DMA 操作本身的耗时，更没有覆盖之后的 16 秒；journal 同两条只隔 408 µs，不能用聚集收件时间解释硬件过程。下次对照先看认证前的空档是否复现，保持连接、扫描和日志策略原样。
 
 ### 手工查询与离线回放
 
@@ -46,7 +68,7 @@ sudo python3 -IB scripts/denali-wifi-journal.py /var/log/denali-bare-01.jsonl --
 - `events_us_from_pm_exit` 是 journald 处理消息时的单调时刻减 PM exit 的同类时刻，负值表示先于这个锚点记账。冻结期间积压的消息可能一起记账，**相邻日志间隔不等于硬件操作耗时**。重复、失败、断线和未见阶段单列；不跨尝试拼接。DHCP 新租约、地址冲突检测待定或冲突、地址创建和激活分别看。
 - `printk_us_from_kernel_pm_exit` 仅用内核消息各自的源时间减 **内核** PM exit 源时间。[systemd 262.2](https://github.com/systemd/systemd/blob/v262.2/src/journal/journald-kmsg.c#L259-L269) 把同一 kmsg 数字写入 `_SOURCE_BOOTTIME_TIMESTAMP` 和 `_SOURCE_MONOTONIC_TIMESTAMP`；[rc4 printk](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/kernel/printk/printk.c#L2296) 取 `local_clock()`。二者不是独立交叉验证，也不能当作 nl80211 的 BOOTTIME。缺字段、两名不同值、倒序或 PM 跨度相差超过 1 s 就不报这条时间线。绝不把两列相减测延迟。
 - 实机事后查 NM 日志级别为 **WARN**，而 `nm-manager.c` 的 wake、`nm-device-wifi.c` 的 supplicant 状态、`nm-dhcp-client.c` 的租约和 `nm-device.c` 的激活成功都是 INFO。不能从今天的级别倒推当时的配置。[wpa_supplicant 2.12.2](https://w1.fi/releases/wpa_supplicant-2.12.2.tar.gz) 的扫描开始/结果走 `wpa_msg_ctrl()`，不像 `CTRL-EVENT-CONNECTED` 的 `wpa_msg()` 还会走日志；**没见消息不等于没执行**。不调高等级、不开监听、不发探测包。
-- 源码核对使用上述两份 nixpkgs 锁定的发布包，NM 1.58.1、wpa_supplicant 2.12.2 的 SHA-256（SRI）分别为 `sha256-Jihkz9GYEj0+Xb6Rk3RBuX7pBZ1tcS4aW/uxxUZo0U0=`、`sha256-aTVculQYsb7vuwqx3uhRathjsZq6uUKyJTW2zREwEsU=`。既有节选仅核对到 WLAN L2 超时、重训、QMI 请求拆分、目标能力这四类消息；没有原始 kmsg 时间戳或完整用户态日志，未运行特权查询。
+- 源码核对使用上述两份 nixpkgs 锁定的发布包，NM 1.58.1、wpa_supplicant 2.12.2 的 SHA-256（SRI）分别为 `sha256-Jihkz9GYEj0+Xb6Rk3RBuX7pBZ1tcS4aW/uxxUZo0U0=`、`sha256-aTVculQYsb7vuwqx3uhRathjsZq6uUKyJTW2zREwEsU=`。早先节选只覆盖四条平台消息；上表来自另一次对原 journal 的筛选，不是用节选推算的。
 
 ## 选板：不要直接把 3378 当成本机用的板数据
 
@@ -112,6 +134,6 @@ nix build --no-link -L --max-jobs 1 --cores 2 \
   .#checks.aarch64-linux.denali-wifi-recovery
 ```
 
-Mac 的两版公开容器回放、直接 DMA/QMI 合成回放、Clang ASan/UBSan、[15 项时钟、D-Bus 和 netlink 用例](../tests/denali-wifi-recovery.py)、[8 项合成日志测试](../tests/denali-wifi-journal.py)、旧回执加实机标记离线复算、三个 Nix check 求值已过。原生 Linux 构建及新电池周期未做。12 月 16 日重查官方标签仍为 v7.3、v7.4-rc7、next-20261215，稳定系列 v7.3.9。`wireless` `08d0d57c8b4e` 的 `qmi.c`、`thermal.c`、`core.c` 与 rc4/rc7 一致。`ath/ath` for-next `6c17058df513`、`wireless-next` `7aee823b8369` 这三文件与 next-20261215 一致：thermal 不变，非固定区的 `alloc_chunk` 和响应函数不变，`alloc_target_mem_chunk` 只在不支持的类型清零 size，不是对 type 1 的修复。
+Mac 的两版公开容器回放、直接 DMA/QMI 合成回放、Clang ASan/UBSan、[15 项时钟、D-Bus 和 netlink 用例](../tests/denali-wifi-recovery.py)、[8 项合成日志测试](../tests/denali-wifi-journal.py)、旧回执加实机标记离线复算、三个 Nix check 求值已过。Surface 上以硬件仓库 `92f32e5` 原生 AArch64 构建这三个检查成功；六个查找结果、拆分回放和 23 项用例通过，不代表实机固件传输或新电池周期。12 月 16 日重查官方标签仍为 v7.3、v7.4-rc7、next-20261215，稳定系列 v7.3.9。`wireless` `08d0d57c8b4e` 的 `qmi.c`、`thermal.c`、`core.c` 与 rc4/rc7 一致。`ath/ath` for-next `6c17058df513`、`wireless-next` `7aee823b8369` 这三文件与 next-20261215 一致：thermal 不变，非固定区的 `alloc_chunk` 和响应函数不变，`alloc_target_mem_chunk` 只在不支持的类型清零 size，不是对 type 1 的修复。
 
 下一轮沿用同一 Wi-Fi/蓝牙配置，不为此单独挂起。取得机主许可后只按同一 boot、接口与 PM exit 单调时间窗核对认证、关联、supplicant 完成、DHCP、NetworkManager 激活；分开记录重试、旧租约、地址冲突检测和实际应用首次成功。蓝牙配对回连、USB-C、NVMe、FullIO 及离电功耗仍独立验收。
