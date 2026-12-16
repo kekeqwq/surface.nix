@@ -336,6 +336,97 @@ rather than bundled into the same config change as the PMIC ADC.
 or by their parents; `efivars.0`, `rtc-efi.0`, `timer` and `dummy-sink` are
 normal on an EFI-booted AArch64 system.
 
+## Platform profile is blocked by the ACPI core, not by the device (2026-12-17)
+
+The SAM device `01:03:01:00:01` (`ssam:01:03:01:00:01`) is registered on the
+Denali boot but stays **UNBOUND**; `01:03:01:00:02` binds `surface_temp`.
+The surface platform profile driver matches `SSAM_SDEV(TMP, SAM, 0x00, 0x01)`
+and is compiled (`CONFIG_SURFACE_PLATFORM_PROFILE=m`), but it cannot probe
+because the shared `platform_profile` core is still ACPI-gated:
+
+```
+surface_platform_profile: Unknown symbol devm_platform_profile_register (err -2)
+platform_profile:  could not insert ...: Operation not supported
+```
+
+The root cause is in `drivers/acpi/platform_profile.c`:
+
+```
+static int __init platform_profile_init(void) {
+    if (acpi_disabled)
+        return -EOPNOTSUPP;   /* <-- this is us: DT boot, acpi_disabled=1 */
+    ...
+}
+```
+
+The kernel boots from a device tree (`/sys/firmware/devicetree/base` exists,
+`/sys/firmware/acpi` does not), so `acpi_disabled` is true and the module
+init returns `-EOPNOTSUPP` before the class exists. Loading the dependent
+`surface_platform_profile` then fails with `Unknown symbol
+
+devm_platform_profile_register`. The platform profile core is a Linux
+framework (class + per-device sysfs), not an ACPI feature; it only happens
+to live under `drivers/acpi/`. The surface driver itself makes **zero** ACPI
+calls (`grep -c 'acpi_' surface_platform_profile.c` = 0).
+
+Upstream already fixed exactly this. `next-20261216` carries
+`699041135f75b13af046e6d847d98f28a3311aae` ("platform profile: Extract the
+core from ACPI", Daniel Lezcano, Oct 2026), which moves the implementation to
+`drivers/platform/profile/`, introduces the firmware-independent
+`CONFIG_PLATFORM_PROFILE`, initializes the class even when ACPI is absent or
+disabled, and keeps the legacy ACPI kobject as an optional compat shim that
+returns `NULL` when `acpi_disabled`. It is **not** in `torvalds/linux`
+`v7.4-rc7` or `master` (both still return the old `drivers/acpi/` file).
+`7cda56ade327586956bf1efe5dbb6c884bf63512` completes the class-notification
+and registration cleanup in the same tree.
+
+A third queued commit `c9f47f3d6cfcb2213b7b49fd5c72b1bec5207ac1` makes the
+legacy ACPI aggregate interface optional behind `CONFIG_PLATFORM_PROFILE_LEGACY`.
+It only refactors how that ABI is gated; with `CONFIG_ACPI=y` and the legacy
+interface enabled (our seed carries `CONFIG_PLATFORM_PROFILE_LEGACY=y`) its
+behaviour is identical, and its `Documentation/` and `MAINTAINERS` hunks do
+not apply to v7.4-rc4 (the docs differ), so it is left out of the check.
+
+The seed already carries `CONFIG_PLATFORM_PROFILE=m` and
+`CONFIG_PLATFORM_PROFILE_LEGACY=y`; on the unpatched tree
+`PLATFORM_PROFILE` was a **dead** symbol (rc4 defines only
+`ACPI_PLATFORM_PROFILE`, which `SURFACE_PLATFORM_PROFILE` selects). The
+patched tree makes it live and drops `ACPI_PLATFORM_PROFILE`.
+
+Verification (all check-only, nothing spliced into the daily/recovery/Live
+kernels):
+
+- `pkgs/denali-profile-upstream.nix` fetches the two queued commits from
+  linux-next with pinned SRI hashes (`sha256-Aq/OtUTHApCYu6gTuL1eYRor0K4oBri5TKj4PaMbGiQ=`,
+  `sha256-itFgxmTpNYKCIHEchcph1h8BGKjj/ZfnJfmUvsVbFw0=`).
+- `.#checks.aarch64-linux.denali-profile-compile-object` builds
+  `drivers/platform/profile/platform_profile.o` (core + compat shim) on
+  AArch64: `core.o` 21,456 B, composite `platform_profile.o` 21,984 B,
+  `sha256-7Qcv84rkg8fnrRNDV++lXnOOQzUpntSfRe6XVX4tEs8=` and
+  `sha256-cHm3+cNbkejupJxzWwIifzFHpPfXZjeLQmZx/L+wJ8E=`.
+- The control (no patch) builds the old `drivers/acpi/platform_profile.o`
+  (21,480 B, `sha256-WHZDXyrLJOt/WnqBhqMmNxzWGRbSuPkweddyUj5bJOo=`).
+- `denali-profile-compile-object-diff` proves the patch reached the compiled
+  code: `nm -u` on the fixed `core.o` has **zero** `acpi_disabled` undefined
+  references, while the control object still references it; the fixed
+  composite defines `platform_profile_compat_kobj` (the compat shim linked
+  in) and `core.o` has it undefined (the shim is called), proving `acpi.o`
+  is compiled and linked under the `CONFIG_ACPI=y` gating.
+- `denali-profile-kconfig` runs `listnewconfig` on the patched tree: the
+  seed answers the new `CONFIG_PLATFORM_PROFILE` prompt (`=m`, not silently
+  defaulted), `ACPI_PLATFORM_PROFILE` is gone, and no other option goes
+  unanswered. The resolved `.config` is pinned to
+  `b08af3d0c08634daca12b0fe35f86351ef891c77644ac6dd178296768d313354`.
+
+This restores Windows parity for the performance/battery-saver profile
+selector: once the split is promoted, the unbound `01:03:01:00:01` should
+bind `surface_platform_profile` and expose
+`/sys/firmware/acpi/platform_profile` plus
+`/sys/class/platform-profile/platform-profile-0/`. It does **not** by itself
+change power draw; the profile selector is a user-visible policy knob. It
+remains a check-only candidate: no kernel carrying the split has been booted
+and runtime qualification is still required.
+
 ## Historical pruning baseline (next-20261120)
 
 The following dependency review and timing predate the current ZFS
