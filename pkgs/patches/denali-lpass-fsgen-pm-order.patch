@@ -1,10 +1,9 @@
 --- a/sound/soc/codecs/lpass-wsa-macro.c
 +++ b/sound/soc/codecs/lpass-wsa-macro.c
-@@ -3163,7 +3163,49 @@
- static const struct attribute_group wsa_macro_fullio_level_group = {
- 	.attrs = wsa_macro_fullio_level_attrs,
+@@ -3074,6 +3074,48 @@
+ 	.num_dapm_routes = ARRAY_SIZE(wsa_audio_map),
  };
-+
+ 
 +static void wsa_macro_del_fsgen_link(void *data)
 +{
 +	device_link_del(data);
@@ -28,7 +27,7 @@
 +					 index, &clock);
 +	if (ret)
 +		return ret;
- 
++
 +	supplier = of_find_device_by_node(clock.np);
 +	of_node_put(clock.np);
 +	if (!supplier)
@@ -50,7 +49,7 @@
  static int wsa_macro_probe(struct platform_device *pdev)
  {
  	struct device *dev = &pdev->dev;
-@@ -3201,6 +3243,10 @@
+@@ -3111,6 +3153,10 @@ static int wsa_macro_probe(struct platform_device *pdev)
  	if (IS_ERR(wsa->fsgen))
  		return dev_err_probe(dev, PTR_ERR(wsa->fsgen), "unable to get fsgen clock\n");
  

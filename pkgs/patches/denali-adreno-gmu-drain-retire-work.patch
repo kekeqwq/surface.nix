@@ -83,3 +83,4 @@ still need independent lifetime guarantees.
 +			msm_gpu_close_retire(gpu);
  		msm_devfreq_cleanup(gpu);
  	}
+ 

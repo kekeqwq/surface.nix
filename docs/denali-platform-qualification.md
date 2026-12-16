@@ -103,7 +103,13 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare
 - **rc7 有可拆分的 GPU 修复。** [575c09d24b6b](https://github.com/torvalds/linux/commit/575c09d24b6b3759c4a15e6130788ac3dd7ca509) 改 GMU 关停空闲判断，从 bit 23 到覆盖 CX/GX/CPU 的 bit 30，超时从 10 到 100 ms；[0989920b0904](https://github.com/torvalds/linux/commit/0989920b0904cc27ee79dbcdc384aef49298bde3) 在 GMU 管带宽时清除启动带宽票。已把它们锁到单独的[对象检查](../pkgs/denali-gmu-upstream-check.nix)，未选入普通内核或 Live，见下方验证范围。
 - **不要重复回移。** rc4 原始 `drivers/soundwire/qcom.c` 加本地已锁 [6c067677192f](../pkgs/mainline-soundwire-backports.nix) 与 rc7 该文件逐字节一致；这不覆盖另外八项回移或 FullIO。rc7 的 Denali DTSI、OLED DTS、Samsung 面板、PS883x、两套电池驱动、`qcom_stats`、PCIe host、ath12k QMI/thermal 和 `q6apm.c` 与 rc4 对应原文件相同。
 - **next 有用但非无损替换。** [PS883x](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/tree/drivers/usb/typec/mux/ps883x.c?id=25e3826fd0e2526f64bf8b664a2da5ea970c2ef0) 加复位等待及清空连接状态，针对 USB 3 反插识别，不是撤电。SAM 延迟更新移到可冻结队列，不消除两表差值。Denali 的 eDP HPD 配置变化，OLED 的 enable GPIO 是从共用树移到 OLED 子树；ADSP/CDSP 第二固件名改成 `*_dtbs.elf`，与当前提取路径不兼容。next 虽已有 GMU 独立绑定，`a6xx_gmu_destroy()` 和失败路径中仍见先 `iounmap` 后 `free_irq`，不等价于本地保护。
-- **维护风险。** Gen 52 原生构建日志中 `denali-lpass-fsgen-pm-order.patch` 和 `denali-adreno-gmu-release-irqs-before-mmio.patch` 分别用了 fuzz 2 和 1。20 个 GMU 补丁中 7 个不能直接通过 `git apply --numstat`（6 个重计行数可解析，另一个 IOMMU 标题含字面 `\n`）。这不是本次启动失败；换基线前重整格式、逐文件验证结果及零模糊匹配。OpenZFS `zfs-2.4.5` 和 [master `13be206b`](https://github.com/openzfs/zfs/blob/13be206b6537c2684c32f1d72058b61542f6571a/META) 都仍写 `Linux-Maximum: 7.3`，参见 [兼容性审计](denali-openzfs-upstream.md)。
+- **Gen 52 补丁复核。** 旧构建日志里 WSA 的 fsgen PM 排序和 GMU 的 IRQ 释放分别用了 fuzz 2、1，另有六个末尾 hunk 缺一行空白上下文，IOMMU 补丁说明误用了字面 `\n`。Mac 上修好九份补丁，保留 WSA 在取得 fsgen 后加无运行时投票的设备链接、GMU 在最终 runtime suspend 后且在 MMIO 解除映射前释放两条 IRQ 的行为。OpenZFS `zfs-2.4.5` 和 [master `13be206b`](https://github.com/openzfs/zfs/blob/13be206b6537c2684c32f1d72058b61542f6571a/META) 都仍写 `Linux-Maximum: 7.3`，参见 [兼容性审计](denali-openzfs-upstream.md)。
+
+### 补丁栈复现（2026-12-16）
+
+从 Gen 52 的内核 derivation 读取实际顺序和输入，包含 63 个项目选入的补丁及 nixpkgs 追加的 randstruct。用锁定的 rc4、这些补丁及 GNU patch 2.8.1 在 Mac 重放旧栈；再分别用 `patch --fuzz=0` 和 `git apply` 重放修正后的栈。原来 57/64 能由 Git 解析，现为 64/64，**73 个受影响文件的内容**在三次重放中逐字节相同。比较发生在 Nix 的 postPatch（替换种子和 shebang）之前，不是已重编内核或二进制相同。保留行号偏移与丢弃上下文是两回事，前者可接受。
+
+在原生 AArch64 上用 `nix build --no-link -L .#checks.aarch64-linux.denali-mainline-patch-stack` 复查。[检查器](../tests/denali-mainline-patch-stack.py) 仅取实际补丁与对应的公开源码，不需要旧系统、固件或编译好的内核。以文件相对路径排序，逐行写 `<SHA256>  <路径>\n`，清单 SHA-256 为 `be1b830bcd0d861dabc7ec456300b9086ab7169fc8cb83fe340f44f1444db8ca`。换基线时须先审差异再更新。Mac 上脚本实跑和 Nix 求值已过；两个旧模糊 hunk、缺失末行、损坏的 IOMMU 头及重复补丁的负例均拒绝。**补丁文件本身的哈希变了**，更新消费端锁后即使 release 不变，Nix 也会重建内核及相关模块；不要与 Gen 52 混装。本次没有更新消费端锁、部署或重启。
 
 ### GMU 候选检查（非部署）
 

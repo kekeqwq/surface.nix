@@ -58,7 +58,7 @@ Keep the display/KMS unregister path unchanged.
  static const struct drm_ioctl_desc msm_ioctls[] = {
  	DRM_IOCTL_DEF_DRV(MSM_GET_PARAM,    msm_ioctl_get_param,    DRM_RENDER_ALLOW),
  	DRM_IOCTL_DEF_DRV(MSM_SET_PARAM,    msm_ioctl_set_param,    DRM_RENDER_ALLOW),
-@@ -897,13 +928,13 @@
+@@ -898,13 +929,13 @@
  	DRM_IOCTL_DEF_DRV(MSM_GEM_INFO,     msm_ioctl_gem_info,     DRM_RENDER_ALLOW),
  	DRM_IOCTL_DEF_DRV(MSM_GEM_CPU_PREP, msm_ioctl_gem_cpu_prep, DRM_RENDER_ALLOW),
  	DRM_IOCTL_DEF_DRV(MSM_GEM_CPU_FINI, msm_ioctl_gem_cpu_fini, DRM_RENDER_ALLOW),
@@ -73,3 +73,4 @@ Keep the display/KMS unregister path unchanged.
 +	DRM_IOCTL_DEF_DRV(MSM_VM_BIND,      msm_ioctl_vm_bind_guarded,      DRM_RENDER_ALLOW),
  	DRM_IOCTL_DEF_DRV(MSM_PERFCNTR_CONFIG,   msm_ioctl_perfcntr_config,    DRM_RENDER_ALLOW),
  };
+ 

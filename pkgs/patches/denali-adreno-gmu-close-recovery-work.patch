@@ -198,7 +198,7 @@ suspend attempt time out. Keep the candidate build-only.
  
  	/** retire_event: notified when submits are retired: */
  	wait_queue_head_t retire_event;
-@@ -738,6 +740,8 @@
+@@ -742,6 +744,8 @@
  
  int msm_gpu_hw_init(struct msm_gpu *gpu);
  
@@ -206,3 +206,4 @@ suspend attempt time out. Keep the candidate build-only.
 +void msm_gpu_close_recovery(struct msm_gpu *gpu);
  void msm_gpu_retire(struct msm_gpu *gpu);
  void msm_gpu_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit);
+ 

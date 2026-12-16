@@ -67,3 +67,4 @@ or the terminal GPU/DMA stop. Build-only Denali candidate.
 -	devm_devfreq_remove_device(&gpu->pdev->dev, df->devfreq);
  	df->devfreq = NULL;
  }
+ 

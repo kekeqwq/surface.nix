@@ -1,4 +1,11 @@
-drm/msm: Drain GPU IOMMU fault dumps before final suspend\n\nPrevent new GPU fault dumps from taking runtime PM references during\nfinal DRM teardown and wait for dumps already admitted. The SMMU\nhandler still owns acknowledgement and stall termination. This is\nseparate from recovery work queued by the GPU and GMU IRQ handlers.\n\n--- a/drivers/gpu/drm/msm/msm_iommu.c
+drm/msm: Drain GPU IOMMU fault dumps before final suspend
+
+Prevent new GPU fault dumps from taking runtime PM references during
+final DRM teardown and wait for dumps already admitted. The SMMU
+handler still owns acknowledgement and stall termination. This is
+separate from recovery work queued by the GPU and GMU IRQ handlers.
+
+--- a/drivers/gpu/drm/msm/msm_iommu.c
 +++ b/drivers/gpu/drm/msm/msm_iommu.c
 @@ -5,6 +5,7 @@
   */

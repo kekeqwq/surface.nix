@@ -19,7 +19,7 @@ establishes terminal DMA isolation.
  
  	if (adreno_is_a840(adreno_gpu) || adreno_is_a850_family(adreno_gpu))
  		bitmask = BIT(30);
-@@ -1532,7 +1533,9 @@
+@@ -1518,7 +1519,9 @@
  	else
  		stop_ret = a6xx_gmu_shutdown(gmu);
  
@@ -29,3 +29,4 @@ establishes terminal DMA isolation.
 +	else if (stop_ret)
  		dev_err_ratelimited(gmu->dev,
  				    "GMU stop not fully acknowledged: %d\n", stop_ret);
+ 

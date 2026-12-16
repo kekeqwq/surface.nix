@@ -247,6 +247,7 @@
       mainlineDailyPackages = dailyPkgs.linuxPackagesFor mainlineDailyKernel;
       compileGmuObjects = kernel: name: upstream: kernel.overrideAttrs (old: {
         pname = name;
+        patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
         postPatch = (old.postPatch or "") + pkgs.lib.optionalString upstream (
           pkgs.callPackage ./pkgs/denali-gmu-upstream-check.nix { }
         );
@@ -517,6 +518,17 @@
             };
       };
       checks.${system} = {
+        # Check the actual source and patch inputs, including the nixpkgs
+        # randstruct patch, without depending on a compiled kernel.
+        denali-mainline-patch-stack = dailyPkgs.runCommand "denali-mainline-patch-stack" {
+          nativeBuildInputs = with dailyPkgs; [ gitMinimal gnupatch python3 ];
+        } ''
+          python3 -IB ${./tests/denali-mainline-patch-stack.py} ${mainlineDailyKernel.src} \
+            ${dailyPkgs.lib.escapeShellArgs mainlineDailyKernel.patches} > postimages.sha256
+          sha256sum postimages.sha256
+          echo 'be1b830bcd0d861dabc7ec456300b9086ab7169fc8cb83fe340f44f1444db8ca  postimages.sha256' | sha256sum -c -
+          cp postimages.sha256 "$out"
+        '';
         denali-deep-ac-wake-compile =
           mainlineDailyPackages.callPackage ./pkgs/denali-deep-ac-wake-compile.nix { };
         denali-deep-ac-wake-selection =

@@ -11,7 +11,7 @@ before this resource cleanup is safe.
 
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
-@@ -2188,7 +2188,12 @@ static void a6xx_gmu_destroy(struct a6xx_gpu *a6xx_gpu)
+@@ -2171,7 +2171,12 @@ static void a6xx_gmu_destroy(struct a6xx_gpu *a6xx_gpu)
  	mutex_unlock(&gmu->lock);
  
  	pm_runtime_force_suspend(gmu->dev);
@@ -24,7 +24,7 @@ before this resource cleanup is safe.
  	/*
  	 * Since cxpd is a virt device, the devlink with gmu-dev will be removed
  	 * automatically when we do detach
-@@ -2209,15 +2214,11 @@ static void a6xx_gmu_destroy(struct a6xx_gpu *a6xx_gpu)
+@@ -2192,16 +2197,12 @@ static void a6xx_gmu_destroy(struct a6xx_gpu *a6xx_gpu)
  	iounmap(gmu->mmio);
  	gmu->mmio = NULL;
  	gmu->rscc = NULL;
@@ -41,3 +41,4 @@ before this resource cleanup is safe.
  
  static int cxpd_notifier_cb(struct notifier_block *nb,
  			unsigned long action, void *data)
+ {

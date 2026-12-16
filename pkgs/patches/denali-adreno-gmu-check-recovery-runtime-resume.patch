@@ -45,7 +45,7 @@ This does not retire failed jobs or certify stopped DMA.
  
  	mutex_lock(&gpu->lock);
  
-@@ -615,10 +624,15 @@
+@@ -637,10 +646,15 @@
  		submit->fault_dumped = true;
  	}
  
@@ -64,3 +64,4 @@ This does not retire failed jobs or certify stopped DMA.
 +	}
  
  	memalloc_noreclaim_restore(noreclaim_flag);
+ 
