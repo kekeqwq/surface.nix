@@ -51,7 +51,14 @@ def selection(cycle, archived):
 
 def classify(row):
     msg = row['MESSAGE']
-    if not isinstance(msg, str) or '\n' in msg or '\r' in msg:
+    # systemd 262 logs-show.c emits byte arrays for non-printable fields,
+    # including the SGR escapes in tracing-subscriber output. Do not join
+    # repeated MESSAGE fields, replace invalid bytes, or parse multiline text.
+    if isinstance(msg, list):
+        if len(msg) > 1024 or any(type(b) is not int or not 0 <= b < 128 for b in msg):
+            return None
+        msg = bytes(msg).decode('ascii')
+    if not isinstance(msg, str) or len(msg) > 1024 or '\n' in msg or '\r' in msg:
         return None
     if (row.get('_SYSTEMD_UNIT') == 'systemd-logind.service' and row.get('_COMM') == 'systemd-logind'
             and row.get('_TRANSPORT') == 'journal'):
@@ -81,7 +88,7 @@ def project(rows, boot, target):
             raise ValueError('mixed or unordered journal')
         previous = int(stamp)
         if (row.get('_TRANSPORT') == 'kernel' and row.get('SYSLOG_FACILITY') == '0'
-                and re.match('PM: suspend (?:entry|exit)', row['MESSAGE'])):
+                and isinstance(row['MESSAGE'], str) and re.match('PM: suspend (?:entry|exit)', row['MESSAGE'])):
             if not re.fullmatch('[0-9]{1,20}', row['__REALTIME_TIMESTAMP']):
                 raise ValueError('invalid realtime')
             edges.append({k: row[k] for k in battery['JOURNAL_FIELDS']})

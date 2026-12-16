@@ -87,6 +87,16 @@ class DisplayJournal(unittest.TestCase):
             self.assertIsNone(api['classify'](event(1, msg)))
         self.assertIsNone(api['classify'](event(1, 'Lid opened.', LOGIND | {'_COMM': 'other'})))
 
+    def test_journal_byte_array(self):
+        raw = (b'\x1b[2m2026-12-01T01:02:03.123456Z\x1b[0m \x1b[34mDEBUG\x1b[0m '
+               b'\x1b[2mniri::niri\x1b[0m\x1b[2m:\x1b[0m laptop lid opened')
+        rows = journal()
+        rows[8]['MESSAGE'] = list(raw)
+        self.assertEqual(project(rows, BOOT, 1912), project(journal(), BOOT, 1912))
+        for damaged in ([False], [300], [-1], [255], [None], [['duplicate']], [32] * 1025, [10], [13], [27, 93]):
+            self.assertIsNone(api['classify'](event(10, damaged + list(raw))))
+        self.assertIsNone(api['classify'](event(10, [list(raw), list(raw)])))
+
     def test_wrong_cycle_and_missing_sources_rejected(self):
         rows = journal()
         for invalid in (rows[:1] + rows[2:], rows[:3] + rows[4:], rows[:4] + [rows[3]] + rows[4:],
