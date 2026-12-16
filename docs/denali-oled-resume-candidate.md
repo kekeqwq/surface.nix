@@ -97,6 +97,35 @@ locker was present, and normal unlock succeeded. Status file SHA-256
 The run also emitted Fontconfig setup errors and an upstream unused-import
 warning. It tests the scene list, not text, pixels or presentation.
 
+**Two post-26.04 upstream fixes touch exactly this path, and neither is in
+our release.** Our niri is the `v26.04` tag (2026-04-25). Two later commits
+change the code that produces the dark-red fallback:
+
+| Commit | Date | Subject |
+| --- | --- | --- |
+| [`6072f67d9f`](https://github.com/YaLTeR/niri/commit/6072f67d9f) | 2026-11-21 | solid_color: Set UnderlyingStorage to enable direct scanout |
+| [`6b23973db6`](https://github.com/YaLTeR/niri/commit/6b23973db6) | 2026-12-11 | Clear primary scanout output if surface not presented |
+
+Checked directly in the pinned source: our
+`src/render_helpers/solid_color.rs` still returns `None` from
+`underlying_storage()`, and `src/niri.rs` contains neither the
+"Clear the output if the surface wasn't presented" block nor any
+`primary_scanout_output = PrimaryScanoutOutput::default()`. So the locked
+fallback we reproduced is the pre-fix path.
+
+These two are **unreleased**: no niri tag after `v26.04` exists, and both sit
+in `master` alongside a Smithay upgrade (`ee50accd57`) that they depend on
+for SolidColor scanout. That makes a 26.04 backport a dependency change, not
+a small patch. They are therefore a candidate for the **next niri release**,
+not something to splice into the daily compositor now. There is also no
+claim here that they fix the observed flash. `master` still defines
+`CLEAR_COLOR_LOCKED` as `[0.3, 0.1, 0.1, 1.]` and still creates an output's
+state with `lock_surface: None`, so the dark-red fallback remains the
+documented behaviour when a new output has no lock surface yet. The two
+commits change scanout storage and scanout-state tracking, which could
+alter how that fallback reaches the panel. Reproducing the fixture against
+`master` is the way to tell, and it has not been run.
+
 The scheduled server-first iteration is **one possible order**, not evidence
 of the actual locker commit, DRM submission, completed scanout or emitted
 light. A transient fallback need not mean locker death. Keep authenticated
