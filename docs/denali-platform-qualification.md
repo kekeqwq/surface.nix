@@ -129,7 +129,17 @@ python3 -IB tests/denali-apss-window.py
 - Qualcomm **14/14** 匹配（7 种不同的满充量/余量组合，最大残差 0.4 mWh），BAT1 **2/14** 匹配（两次恰好 80%）。这支持在这些样本中把 Qualcomm 当作粗粒度参照，不证明固件内部精度或哪个表更准。两驱动的显示百分比都是整数除法。Gen 52 的 47.608 Wh 距满充量的 98% 只差 −0.4 mWh，显示仍为 97%；不要改写显示或用最近整数百分比替代能量。
 - 12 月 10 日裸机首对 Qualcomm 41.856→41.375 Wh，满充量 48.110 Wh，约一个百分点；一格在 1,862.32 s 读表窗相当于 **0.930 W**。不能据此声称能分辨 0.30 与 0.20 W，更不能用这一格纠正 BAT1 的 0.220 Wh 下降。Gen 52 满充量 48.580 Wh 时，一格在 8 h 也相当于 0.0607 W。两表睡前的 8.744 Wh 差距远超一格，原因仍不明。
 - [SAM 驱动](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c#L209-L278)在本机的读缓存是 1,000 ms，恢复时主动重读 BIX/BST；[X1E 的 Qualcomm 路径](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L473-L536)对各属性请求状态，仍不保证固件这时更新读数。两个 sysfs 文件不是同时采样的精密电表。
-- 12 月 16 日下午同一内核、外电在线，两表都报告 48.400/48.400 Wh。Qualcomm 阈值读回 0/0，当前 `pmic-glink` DT 没有 NVMEM cell 声明；[rc4 阈值](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L677-L758)来自驱动缓存，两个设置函数即使请求失败也会返回 0。[Arch 社区的 75–80%](https://github.com/turbineBMW/surface-pro-11-linux/blob/15e590c3c3298dd75a0b79256efa815c15dc0897/rootfs/usr/local/share/doc/sp11-charge-limit/README.md)是主动设置的策略，其[配套补丁](https://github.com/turbineBMW/surface-pro-11-linux/blob/15e590c3c3298dd75a0b79256efa815c15dc0897/kernel/sp11-charge-limit-reliability.patch)修复了错误传播、加锁并在服务恢复时重设，不能解释本机是否限充。本次没有写阈值或更改充电策略。
+- 12 月 16 日下午同一内核、外电在线，两表都报告 48.400/48.400 Wh。Qualcomm 阈值读回 0/0，当前 `pmic-glink` DT 没有 NVMEM cell 声明；[rc4 阈值](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L677-L758)来自驱动缓存，两个设置函数在 rc4 中即使请求失败也会返回 0；上游已修复
+（`ffce9bb7`，`return charge threshold write errors`），并已验证在 rc4 上
+干净应用、与其余三个 qcom_battmgr 修复组合后可编译（见
+[`denali-kernel-config.md`](denali-kernel-config.md#four-queued-qcom_battmgr-fixes-checked-on-rc4-2026-12-17)）。
+12 月 17 日现场探针证明两个属性可写且读回一致：写 `end=80` 得 `start=75/end=80`。
+但该属性**没有关闭路径**——`qcom_battmgr_set_charge_control()` 恒发 `enable=1`，
+sysfs 阈值无法表达“已禁用”。原始 `0/0` 是驱动未初始化的“未配置限制”缓存，
+不是固件读回值（Denali DTS 未接 `charge_limit_*` NVMEM cells）。探针把固件留在了
+95/100（充到满、5% 迟滞），与正常充电行为等价，且已记录在 `TODO.md`；
+这仍是固件状态变化，需在下次重启后核验是否持久。
+不要用 `charge_control_*` 作为日常充电策略，除非实现真正的禁用路径。[Arch 社区的 75–80%](https://github.com/turbineBMW/surface-pro-11-linux/blob/15e590c3c3298dd75a0b79256efa815c15dc0897/rootfs/usr/local/share/doc/sp11-charge-limit/README.md)是主动设置的策略，其[配套补丁](https://github.com/turbineBMW/surface-pro-11-linux/blob/15e590c3c3298dd75a0b79256efa815c15dc0897/kernel/sp11-charge-limit-reliability.patch)修复了错误传播、加锁并在服务恢复时重设，不能解释本机是否限充。本次没有写阈值或更改充电策略。
 
 ## 下一次怎样取得能做决策的样本
 
