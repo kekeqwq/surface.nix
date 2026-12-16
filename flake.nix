@@ -284,6 +284,51 @@
         # The output is relocatable objects, not a runtime or development kit.
         dontFixup = true;
       });
+      # Check-only. The four queued APR/Q6 fixes must compile with the real
+      # Kbuild on AArch64, and the two objects they leave alone must stay
+      # byte-identical, so a stale or half-applied patch cannot pass.
+      compileAprObjects = kernel: name: upstream: kernel.overrideAttrs (old: {
+        pname = name;
+        patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
+        postPatch = (old.postPatch or "") + pkgs.lib.optionalString upstream (
+          pkgs.callPackage ./pkgs/denali-apr-upstream.nix { }
+        );
+        buildFlags = [
+          "drivers/soc/qcom/apr.o"
+          "sound/soc/qcom/qdsp6/q6apm.o"
+          "sound/soc/qcom/qdsp6/q6prm.o"
+          "sound/soc/qcom/qdsp6/audioreach.o"
+          "sound/soc/qcom/qdsp6/topology.o"
+        ];
+        postBuild = pkgs.lib.optionalString upstream ''
+          # Only markers absent before the patch are asserted by presence;
+          # flush_workqueue already appears once in the daily apr.c, so its
+          # count is checked instead.
+          grep -qF 'RX worker might have already' drivers/soc/qcom/apr.c
+          grep -qF 'adev->svc.callback = NULL;' drivers/soc/qcom/apr.c
+          test "$(grep -cF 'flush_workqueue(apr->rxwq);' drivers/soc/qcom/apr.c)" = 3
+          grep -qF 'smp_store_release(&dev->driver_data, apm);' sound/soc/qcom/qdsp6/q6apm.c
+          grep -qF 'smp_load_acquire(&gdev->dev.driver_data)' sound/soc/qcom/qdsp6/q6apm.c
+          grep -qF 'smp_store_release(&dev->driver_data, cc);' sound/soc/qcom/qdsp6/q6prm.c
+          grep -qF 'smp_load_acquire(&gdev->dev.driver_data)' sound/soc/qcom/qdsp6/q6prm.c
+          # The FullIO stack must still be in the same tree.
+          grep -qF 'q6apm_fullio_oob_reply' sound/soc/qcom/qdsp6/q6apm.c
+        '';
+        installPhase = ''
+          mkdir -p "$out" "$dev" "$modules"
+          cd "$buildRoot"
+          cp drivers/soc/qcom/apr.o \
+            sound/soc/qcom/qdsp6/q6apm.o \
+            sound/soc/qcom/qdsp6/q6prm.o \
+            sound/soc/qcom/qdsp6/audioreach.o \
+            sound/soc/qcom/qdsp6/topology.o \
+            "$out/"
+        '';
+        postInstall = "";
+        dontFixup = true;
+      });
+      aprCompileFixed = compileAprObjects mainlineDailyKernel "denali-apr-compile-object" true;
+      aprCompileControl = compileAprObjects mainlineDailyKernel "denali-apr-compile-object-control" false;
       mkTouchModule =
         kernelPackages: extraPatches:
         kernelPackages.callPackage ./pkgs/denali-module-candidate.nix {
@@ -639,47 +684,25 @@
         '';
         denali-apr-composition =
           pkgs.callPackage ./pkgs/denali-apr-check.nix { kernel = mainlineDailyKernel; };
-        # Check-only. Compiles the four queued APR/Q6 fixes with the real
-        # Kbuild on AArch64, so they are proven to build and not only to
-        # apply. Nothing here reaches a boot image.
-        denali-apr-compile-object = mainlineDailyKernel.overrideAttrs (old: {
-          pname = "denali-apr-compile-object";
-          patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
-          postPatch = (old.postPatch or "") + pkgs.callPackage ./pkgs/denali-apr-upstream.nix { };
-          buildFlags = [
-            "drivers/soc/qcom/apr.o"
-            "sound/soc/qcom/qdsp6/q6apm.o"
-            "sound/soc/qcom/qdsp6/q6prm.o"
-            "sound/soc/qcom/qdsp6/audioreach.o"
-            "sound/soc/qcom/qdsp6/topology.o"
-          ];
-          postBuild = ''
-            # Assert the four patches reached the tree that was compiled.
-            # Only markers absent before the patch are used; the count covers
-            # the one that already appears in the daily stack.
-            grep -qF 'RX worker might have already' drivers/soc/qcom/apr.c
-            grep -qF 'adev->svc.callback = NULL;' drivers/soc/qcom/apr.c
-            test "$(grep -cF 'flush_workqueue(apr->rxwq);' drivers/soc/qcom/apr.c)" = 3
-            grep -qF 'smp_store_release(&dev->driver_data, apm);' sound/soc/qcom/qdsp6/q6apm.c
-            grep -qF 'smp_load_acquire(&gdev->dev.driver_data)' sound/soc/qcom/qdsp6/q6apm.c
-            grep -qF 'smp_store_release(&dev->driver_data, cc);' sound/soc/qcom/qdsp6/q6prm.c
-            grep -qF 'smp_load_acquire(&gdev->dev.driver_data)' sound/soc/qcom/qdsp6/q6prm.c
-            # The FullIO stack must still be present in the same tree.
-            grep -qF 'q6apm_fullio_oob_reply' sound/soc/qcom/qdsp6/q6apm.c
-          '';
-          installPhase = ''
-            mkdir -p "$out" "$dev" "$modules"
-            cd "$buildRoot"
-            cp drivers/soc/qcom/apr.o \
-              sound/soc/qcom/qdsp6/q6apm.o \
-              sound/soc/qcom/qdsp6/q6prm.o \
-              sound/soc/qcom/qdsp6/audioreach.o \
-              sound/soc/qcom/qdsp6/topology.o \
-              "$out/"
-          '';
-          postInstall = "";
-          dontFixup = true;
-        });
+        denali-apr-compile-object = aprCompileFixed;
+        denali-apr-compile-object-control = aprCompileControl;
+        # apr.c, q6apm.c and q6prm.c are the three files the four patches
+        # rewrite, so their objects must differ from the control. audioreach.c
+        # and topology.c are untouched and must stay byte-identical.
+        denali-apr-compile-object-diff =
+          pkgs.runCommand "denali-apr-compile-object-diff" { }
+            ''
+              for o in apr.o q6apm.o q6prm.o; do
+                if cmp -s ${aprCompileFixed}/"$o" ${aprCompileControl}/"$o"; then
+                  echo "$o identical: the patch did not reach the compiled code" >&2
+                  exit 1
+                fi
+              done
+              for o in audioreach.o topology.o; do
+                cmp ${aprCompileFixed}/"$o" ${aprCompileControl}/"$o"
+              done
+              echo "three objects differ, two byte-identical" > "$out"
+            '';
         denali-ps883x = ps883xChecks.replay;
         denali-ps883x-control-compile-object = ps883xChecks.control;
         denali-ps883x-idle-xo-compile-object = ps883xChecks.idleXo;
