@@ -22,6 +22,7 @@ INPUTS = ('ADP1', 'qcom-battmgr-ac', 'qcom-battmgr-usb', 'qcom-battmgr-wls')
 MODES = ('apss', 'cxsd', 'aosd', 'ddr', 'adsp')
 TICKS_PER_S = 19_200_000  # Denali X1E, not a generic Qualcomm timebase
 ENTRY, EXIT = 'PM: suspend entry (deep)', 'PM: suspend exit'
+POWER_KEY = 'Power key pressed short.'
 JOURNAL_FIELDS = ('MESSAGE', '_BOOT_ID', '__MONOTONIC_TIMESTAMP', '__REALTIME_TIMESTAMP')
 TOPOLOGY_KEYS = ('usb', 'displays', 'enabled', 'typec', 'attachments', 'ucsi_sinks', 'port1_power_role')
 
@@ -382,6 +383,12 @@ def replay(rows):
     stable = rows[0] if rows and rows[0].get('kind') == 'settling' else None
     if stable:
         rows = rows[1:]
+    # A logind power-key row may precede the entry edge; split the operator
+    # press delay from the system-side suspend transition. Older receipts
+    # (e.g. the Gen 52 JSONL) have no such row and remain accepted.
+    press = None
+    if len(rows) > 1 and rows[1].get('MESSAGE') == POWER_KEY:
+        press = rows.pop(1)
     kinds = ['before', None, None, 'first-resume', 'resume-plus-30s', 'resume-plus-60s']
     if len(rows) < 4 or [r.get('kind') for r in rows] != kinds[:len(rows)]:
         raise ValueError('expected exactly one sequence of samples and PM edges')
@@ -400,6 +407,10 @@ def replay(rows):
         if row['MESSAGE'] != expected or row['_BOOT_ID'] != before['boot_id'].replace('-', ''):
             raise ValueError('wrong journal boot or PM edges')
     first, last = [int(r['__MONOTONIC_TIMESTAMP']) / 1e6 for r in (start, end)]
+    if press is not None and (
+            press['MESSAGE'] != POWER_KEY or press['_BOOT_ID'] != before['boot_id'].replace('-', '')
+            or not before['mono_s'] <= int(press['__MONOTONIC_TIMESTAMP']) / 1e6 < first):
+        raise ValueError('power key press outside the suspend window or wrong boot')
     dt, awake, sleep = elapsed(before, after)
     if sleep <= 0 or not before['mono_s'] <= first < last <= after['mono_s']:
         raise ValueError('invalid sleep or journal timestamps outside samples')
@@ -440,6 +451,14 @@ def replay(rows):
               'before_to_entry_s': first - before['mono_s'], 'exit_to_first_s': after['mono_s'] - last,
               'wake_irq': after.get('last_wake_irq'), 'irq_actions': after.get('irq_actions'),
               'firmware': counters, 'flags': flags, 'gauges': {}, 'follow_up': []}
+    if press is not None:
+        press_s = int(press['__MONOTONIC_TIMESTAMP']) / 1e6
+        report['before_to_press_s'] = press_s - before['mono_s']
+        report['press_to_entry_s'] = first - press_s
+        if abs(report['before_to_press_s']) > 60:
+            flags.append('power_key_operator_delay_over_60s')
+        if not 5 <= report['press_to_entry_s'] <= 15:
+            flags.append('press_to_entry_unexpected')
     if dp2_only:
         report['requested_topology'] = profile
     errors = [r['kind'] + ':' + e for r in (before, after) for e in battery_errors(r, require_ucsi=require_ucsi)]
@@ -502,6 +521,15 @@ def events(stream, deadline):
     raise ValueError('no complete deep cycle within 90 awake seconds')
 
 
+def wait_for(messages, expected):
+    # Skip unrelated matches; the journal may interleave other PM or logind
+    # lines. A timeout or EOF in events() is the only failure mode here.
+    for event in messages:
+        if event['MESSAGE'] == expected:
+            return event
+    raise ValueError('journal ended before the expected PM edge')
+
+
 def observe(out, *, dp2_only=False):
     rows = []
 
@@ -525,7 +553,7 @@ def observe(out, *, dp2_only=False):
     if errors := stability(earlier, before, dp2_only=dp2_only):
         raise ValueError(', '.join(errors))
     cmd = journal + ['--after-cursor=' + cursor, '--follow', '--lines=all', '-o', 'json',
-                     '--grep=^PM: suspend (entry|exit)']
+                     '--grep=^(?:PM: suspend (?:entry|exit)|Power key pressed short\\.$)']
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0) as follower:
         try:
             ready = clock()
@@ -534,10 +562,20 @@ def observe(out, *, dp2_only=False):
                 raise ValueError('stale pre-suspend snapshot; do not press the power key')
             print('Ready: briefly press the power key now (within 10 s). Observer never requests sleep.', flush=True)
             messages = events(follower.stdout, time.monotonic() + 90)
-            for expected in (ENTRY, EXIT):
+            # The logind press row may precede the kernel entry edge. Keep it
+            # as evidence; an owner-only receipt without it stays accepted.
+            # Take only the first event, then wait for the edges in order, so
+            # a missing wake-press row cannot hang or abort a valid cycle.
+            event = next(messages)
+            if event['MESSAGE'] == POWER_KEY:
+                emit({**event, 'kind': 'power-key'})
                 event = next(messages)
-                emit(event)
-                if event['MESSAGE'] != expected or event['_BOOT_ID'] != before['boot_id'].replace('-', ''):
+            entry = event if event['MESSAGE'] == ENTRY else wait_for(messages, ENTRY)
+            emit(entry)
+            exit_ = wait_for(messages, EXIT)
+            emit(exit_)
+            for row in (entry, exit_):
+                if row['_BOOT_ID'] != before['boot_id'].replace('-', ''):
                     raise ValueError('unexpected PM edge or boot')
             emit(snapshot('first-resume', dp2_only=dp2_only))
             if rows[-1]['counters'] == before['counters']:

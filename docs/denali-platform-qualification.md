@@ -25,6 +25,8 @@ BAT1 睡前读表开始至 PM entry **67.215 s**，两个 PM 边沿之间还含 
 
 复核原 boot 的 journal MONOTONIC：这 67.215 s 中，约 **57.627 s** 在 logind 记录短按之前；短按到 PM entry 另有 **9.588 s**，其中 PID 1 开始启动挂起服务至 PM entry 为 **9.323 s**（带坞夜为 9.120 s）。不能把 67 s 都算作系统挂起延迟。FullIO 关闭和 WSA 已空闲两行在入口前 28 ms 同时送到日志，不能据此划分各自耗时，更不能取消保护或自然空闲等待。
 
+这一拆分现在由采集器自动记录：`journalctl` 的 `--grep` 同时匹配内核 PM 边沿和 logind 的 `Power key pressed short.`（`MESSAGE_ID=b72ea4a2881545a0b50e200e55b9b071`），报告里新增 `before_to_press_s` 和 `press_to_entry_s`，并把超过 60 s 的按键延迟、5–15 s 以外的系统转换分别标成 `power_key_operator_delay_over_60s` 和 `press_to_entry_unexpected`。没有该行的旧回执（例如本节的 Gen 52 JSONL）照常回放，仍只报 `before_to_entry_s`。`press_to_entry_s` 的量级由本机 Gen 54 journal 实测 9.588 s 校准。
+
 - **什么样的清醒耗电才可能达标？** 暂假定 BAT1 差值准确。若实睡 S 秒均值不高于 P 瓦，清醒部分就至少要消耗 `max(0, ΔWh − P × S / 3600)`。取从睡前开始读到醒后读完的最大清醒秒数作分母，0.30 / 0.20 W 两档分别至少需要约 **0.112 / 0.178 Wh**，即清醒均值约 **5.78 / 9.16 W**。这两种情况都不能靠邻近样本排除，也不能据此认定达标。这个计算不涵盖固件缓存或校准误差。
 - 首样 BAT1 `power_now` 为 **0.149 W**，带 DP-2 和 U 盘那晚为 **1.891 W**。两次窗口长度、起点表差、拓扑都不同，不能把两数的差归给扩展坞。[BAT1](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c#L591-L633) 读取 BST `present_rate`，[Qualcomm](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L1322-L1347) 取状态回复 `rate`，两者各乘 1000，不是区间积分。裸机 Qualcomm 首样和两次随访一直是 −0.148 W、8.285 V，BAT1 后两次已到 8.199 / 9.096 W、8.086 / 8.115 V。Qualcomm 一格 0.4853 Wh 在本窗相当于约 0.715 W；持平不代表零耗电。
 

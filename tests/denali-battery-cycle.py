@@ -68,6 +68,16 @@ def receipt():
     return rows
 
 
+def press_receipt(press_s=101.0):
+    # Real Gen 54 shape: operator press, then the existing entry edge. Only the
+    # press position varies; every other row is the plain receipt, so the
+    # firmware and meter timing constraints stay exactly as tested.
+    rows = receipt()
+    rows.insert(2, {'MESSAGE': api['POWER_KEY'], 'kind': 'power-key', '_BOOT_ID': 'thisboot',
+                    '__MONOTONIC_TIMESTAMP': str(int(press_s * 1e6)), '__REALTIME_TIMESTAMP': '0'})
+    return rows
+
+
 def dp2_receipt(orientation='normal', internal='enabled'):
     rows = receipt()
     for r in rows:
@@ -80,6 +90,57 @@ def dp2_receipt(orientation='normal', internal='enabled'):
 
 
 class BatteryCycle(unittest.TestCase):
+    def test_power_key_press_splits_operator_from_transition(self):
+        # Entry is at 110.0 s and the press at 101.0 s in this fixture.
+        report = replay(press_receipt())
+        self.assertAlmostEqual(report['before_to_press_s'], 1.0)
+        self.assertAlmostEqual(report['press_to_entry_s'], 9.0)
+        self.assertAlmostEqual(report['before_to_entry_s'], 10.0)
+        self.assertEqual(report['os_sleep_s'], 1800)
+        self.assertNotIn('power_key_operator_delay_over_60s', report['flags'])
+        self.assertNotIn('press_to_entry_unexpected', report['flags'])
+        # Without the row the old single interval is still reported.
+        report = replay(receipt())
+        self.assertNotIn('before_to_press_s', report)
+        self.assertAlmostEqual(report['before_to_entry_s'], 10.0)
+
+    def test_power_key_row_must_be_inside_the_suspend_window(self):
+        # The press must sit between the pre-suspend sample and PM entry.
+        for press_s in (99.0, 111.0):
+            with self.assertRaisesRegex(ValueError, 'power key press outside'):
+                replay(press_receipt(press_s=press_s))
+        rows = press_receipt()
+        rows[2]['_BOOT_ID'] = 'other'
+        with self.assertRaisesRegex(ValueError, 'power key press outside'):
+            replay(rows)
+        # A duplicate press row is not silently treated as the operator press.
+        rows = press_receipt()
+        rows.insert(3, dict(rows[2]))
+        with self.assertRaises(ValueError):
+            replay(rows)
+
+    def test_long_operator_delay_is_flagged_not_hidden(self):
+        # The Gen 52 bare night waited ~57.6 s before the press. Keep that
+        # delay visible as its own number instead of folding it into awake.
+        rows = receipt()
+        rows[0]['mono_s'] -= 60
+        rows[1]['mono_s'] -= 60
+        rows[0]['boot_s'] -= 60
+        rows[1]['boot_s'] -= 60
+        for row in rows[:2]:
+            for obj in [*row['firmware'].values(), *(row['power'][n] for n in api['GAUGES'])]:
+                obj['boot_s'] -= 60
+                obj['mono_s'] -= 60
+        rows.insert(2, {'MESSAGE': api['POWER_KEY'], 'kind': 'power-key', '_BOOT_ID': 'thisboot',
+                        '__MONOTONIC_TIMESTAMP': '101000000', '__REALTIME_TIMESTAMP': '0'})
+        report = replay(rows)
+        self.assertAlmostEqual(report['before_to_press_s'], 61.0)
+        self.assertAlmostEqual(report['press_to_entry_s'], 9.0)
+        self.assertIn('power_key_operator_delay_over_60s', report['flags'])
+        self.assertNotIn('press_to_entry_unexpected', report['flags'])
+        report = replay(press_receipt(press_s=108.0))
+        self.assertIn('press_to_entry_unexpected', report['flags'])
+
     def test_paired(self):
         rows = receipt()
         self.assertEqual(stability(*rows[:2]), [])
@@ -571,6 +632,42 @@ class BatteryCycle(unittest.TestCase):
                 self.assertEqual(read.call_args_list, [call(r['kind'], dp2_only=dp2) for r in rows if 'kind' in r])
             self.assertLess(prompts.getvalue().index('do not press yet'), prompts.getvalue().index('Ready:'))
             self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()], rows)
+
+    def test_observe_records_power_key_press(self):
+        rows = press_receipt()
+        output = io.StringIO()
+        output.fileno = lambda: 33
+        read = Mock(side_effect=[*rows[:2], *rows[5:]])
+        with (patch.dict(api['observe'].__globals__, snapshot=read, events=Mock(return_value=iter(rows[2:5])),
+                         clock=lambda: {'boot_s': 100.1, 'mono_s': 100.1}),
+              patch('os.fsync'), patch('time.sleep'), patch('subprocess.Popen') as journal,
+              redirect_stdout(io.StringIO()),
+              patch('subprocess.check_output', return_value=b'{"__CURSOR":"mock"}')):
+            journal.return_value.__enter__.return_value = Mock()
+            report = api['observe'](output)
+        self.assertEqual(report['flags'], [])
+        self.assertAlmostEqual(report['press_to_entry_s'], 9.0)
+        written = [json.loads(line) for line in output.getvalue().splitlines()]
+        self.assertEqual(written, rows)
+        self.assertEqual(written[2]['kind'], 'power-key')
+        # The observer only ever filters these three messages.
+        self.assertIn('Power key pressed short', journal.call_args.args[0][-1])
+
+    def test_observe_accepts_a_cycle_without_the_press_row(self):
+        rows = receipt()
+        output = io.StringIO()
+        output.fileno = lambda: 33
+        read = Mock(side_effect=[*rows[:2], *rows[4:]])
+        with (patch.dict(api['observe'].__globals__, snapshot=read, events=Mock(return_value=iter(rows[2:4])),
+                         clock=lambda: {'boot_s': 100.1, 'mono_s': 100.1}),
+              patch('os.fsync'), patch('time.sleep'), patch('subprocess.Popen') as journal,
+              redirect_stdout(io.StringIO()),
+              patch('subprocess.check_output', return_value=b'{"__CURSOR":"mock"}')):
+            journal.return_value.__enter__.return_value = Mock()
+            report = api['observe'](output)
+        self.assertEqual(report['flags'], [])
+        self.assertNotIn('before_to_press_s', report)
+        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()], rows)
 
 
 if __name__ == '__main__':
