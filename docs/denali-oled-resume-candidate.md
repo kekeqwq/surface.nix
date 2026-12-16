@@ -32,6 +32,76 @@ For a future authorized observation, distinguish a connected DP sink from
 an active one, note whether the internal panel was lit, and record the
 owner's first visible frame separately from DRM state and input readiness.
 
+## Locked output reconnection
+
+**What was observed.** On December 16, 2026, the [read-only projection](../scripts/denali-display-journal.py)
+was cross-checked against an independent allowlist for 11 existing deep
+cycles across four boots. Times below are journal MONOTONIC seconds
+relative to the paired kernel PM exit; they exclude time asleep. Negative
+times do not say how long the lid stayed closed. Placement is not a frame.
+
+| Case | Niri lock request | eDP disconnecting | Niri lid open / eDP connecting | eDP placed | Unlock |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| S1, flash | −8.231 | +0.002 | +60.266 | +60.267 | +67.641 |
+| W1, flash | −8.384 | +0.020 | +30.451 | +30.453 | +34.517 |
+| S3, flash | −8.304 | +0.001, +1.076 | +0.160, +1.231 | +0.161, +1.232 | +4.407 |
+| Internal only, no flash | −8.153 | — | +8.181 / — | — | — |
+| Internal only, no flash | −8.325 | — | +33.007 / — | — | +35.292 |
+
+All three flash cases retained DP-2 placement during internal panel removal.
+S3's two Niri sequences need not represent two physical lid cycles. The
+internal-only controls share the S1/W1 boot. In the second, DP-2 was added
+**after** unlock. The two ACWake nights show eDP disconnecting well *after*
+unlock, not a pre-unlock reconnect. Neither short ACWake control, nor the
+two Gen 52 samples, showed this pre-unlock reconstruction in the retained
+window. The Gen 52 bare sample has a lock request but no unlock in-window.
+A dash means no matching event, not proof of absence. Earlier December
+2/3 lid windows lack the required kernel PM pair and are not counted.
+
+Reproduce **after** a completed, attended measurement:
+
+```sh
+sudo -n python3 -IB scripts/denali-display-journal.py --cycle /path/to/completed.jsonl
+nix build --no-link -L --max-jobs 1 --cores 2 .#checks.aarch64-linux.denali-battery-cycle
+nix build --no-link -L --max-jobs 1 --cores 2 .#checks.aarch64-linux.denali-niri-lock-scene
+```
+
+For historical journals without JSONL, use `--archived BOOT_UUID EXIT_SECOND`
+with an ISO whole second and explicit UTC offset. Only selection uses
+realtime. Exact JSONL entry/exit matching is preferable. The window runs
+from 60 s before entry to 90 s after exit, clipped at neighboring PM
+midpoints, with a single Niri identity. systemd 262.2 emits ANSI-laden
+stdout as byte arrays; parse bounded ASCII, not arbitrary payloads. Keep
+the reduced timestamps and receipt hashes private. No input, screen,
+client titles, EDID or live compositor connection are needed.
+
+**Mechanism reproduced, not a physical diagnosis.** In
+[Niri 26.04](https://github.com/YaLTeR/niri/blob/8ed0da44d974c32c6877d2f4630c314da0717ecb/src/niri.rs),
+[waiting for lock surfaces](https://github.com/YaLTeR/niri/commit/4f16be9e4d3b13925f5fb5368f4e24cba50227c6)
+covers the initial lock. A new output in an already locked session starts
+without a lock surface. The [TTY backend](https://github.com/YaLTeR/niri/blob/8ed0da44d974c32c6877d2f4630c314da0717ecb/src/backend/tty.rs)
+can remove an internal output on lid close with an external CRTC present.
+The new output has to be published, bound, configured and painted by
+the locker. This also applies to a dummy DP sink.
+
+The [private fixture](../tests/denali-niri-lock.rs) ran on native AArch64 at
+`5b06739` with [locked sources and software EGL](../pkgs/denali-niri-lock-check.nix).
+Initial lock waited for both surfaces. The surviving output kept its
+locker. With one server redraw before client binding, the replacement
+scene contained only opaque RGBA **(0.3, 0.1, 0.1, 1)**. A configure alone
+still left only that background. After the client's first commit the
+locker was present, and normal unlock succeeded. Status file SHA-256
+`1bc35449cfc3a4ea5455f1734ad8d91ae059cb356d9d6ec6291ad36e0447e21b`.
+The run also emitted Fontconfig setup errors and an upstream unused-import
+warning. It tests the scene list, not text, pixels or presentation.
+
+The scheduled server-first iteration is **one possible order**, not evidence
+of the actual locker commit, DRM submission, completed scanout or emitted
+light. A transient fallback need not mean locker death. Keep authenticated
+unlock, the dead-locker warning and recovery; do not keep the lid-closed
+OLED on, remove the lock or hide persistent errors to mask the flash. The
+non-red cursor crossing flicker is separate.
+
 ## What changes
 
 Only the opt-in `touchscreen.native.panelRecovery` pair is selected. The

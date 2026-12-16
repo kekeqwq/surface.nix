@@ -27,7 +27,7 @@
 | iptsd `106f944ac097f8eb779bdfee0487d58ae853c375` 解包 NAR | `sha256-NoqHESTMXyIC9K2ZLzau8ZTdGxPW6Jsh0Y/9bQzcqtI=` |
 | 专用 `daemon.hpp` / `runner.hpp` | `db51a68d471384371cc27183e0021ea2945f86c09c354483284a03803c34202b` / `39c981869bce7160cfae97b05161d6fe0bfd27dc0a2ff4052c8689645f658d61` |
 
-除 NAR 外均为 SHA-256。原生 AArch64 授权后在硬件仓库独立检查，不激活：
+除 NAR 外均为 SHA-256。原生 AArch64 在硬件仓库独立检查，不激活：
 
 ```sh
 nix eval --offline --impure --json --file tests/denali-pen-eval.nix
@@ -40,7 +40,9 @@ nix build --no-link -L --max-jobs 1 --cores 2 .#denali-touch-pen
 
 [桥接测试](../tests/denali-pen-bridge.c)编译实际头文件，模拟 HID、锁和工作队列；含分配/注册失败、过界、旧代失效、注册中复位和 100 次拆装。[用户态测试](../tests/denali-pen-iptsd.cpp)用合成 HID 和内存输出运行真实解析器、DFT、守护程序及手写笔事件生成；覆盖坐标、倾斜、悬停、笔压、过期组、侧键、橡皮、切换及抬起。两者在 Mac 通过 ASan/UBSan；单独撤回 runner 和 daemon 修改分别触发长度及重复触屏断言。**不是 100 次睡醒或物理输入测试。** `systemd-escape` 在本机核对了示例名；先前匿名内存文件不能验证规则，改为[规则包](../pkgs/denali-pen-rules.nix)中的普通文件。
 
-12 月 16 日，硬件仓库 `92f32e5` 在本机原生 AArch64 跑完上面前三条：17 项求值全真，桥接测试通过，普通文件 `udevadm verify` 成功 1、失败 0，规则 SHA-256 `ec16e60fd16ae05847606f648505df849a944072ddceb10a6c5813f7295d48ed`。专用 iptsd 的 Meson/Ninja 构建和合成 DFT 可执行测试通过；该次生成的 AArch64 `bin/iptsd` SHA-256 `605165e43c76e1f0c652f8614bff4d4c84373a85765970126c184ad220bea2b7`。没有执行第四条、加载模块、安装规则或启动服务；Kbuild、MODPOST、签名、设备绑定及实机功耗仍未验。
+12 月 16 日，硬件仓库 `92f32e5` 在本机原生 AArch64 跑完上面前三条：17 项求值全真，桥接测试通过，普通文件 `udevadm verify` 成功 1、失败 0，规则 SHA-256 `ec16e60fd16ae05847606f648505df849a944072ddceb10a6c5813f7295d48ed`。专用 iptsd 的 Meson/Ninja 构建和合成 DFT 可执行测试通过；该次生成的 AArch64 `bin/iptsd` SHA-256 `605165e43c76e1f0c652f8614bff4d4c84373a85765970126c184ad220bea2b7`。当时未执行第四条。
+
+12 月 16 日晚 `047a572` 在本机接电串行完成第四条。Kbuild `W=1`、MODPOST、链接、strip、签名及 Zstd 安装均通过。匹配重建的 `7.4.0-rc4-Surface` 开发树（[配置和 ABI 比对](denali-kernel-config.md#gen-54-deployment-2026-12-16)）；`modinfo` 的 vermagic 为 `7.4.0-rc4-Surface SMP preempt mod_unload aarch64`，PKCS#7。该次候选 `mshw0485_touch.ko.zst` SHA-256 为 `ee666086e21bd28d1eb3ad844039765048bf0831c32998938fb5e8362a99efe7`，解压后为 `727a8b5165fa6774423050913cb8c9721367f2807b92086a074a759292038185`。按 Linux 模块签名尾部分出 DER 与原文，用 OpenSSL 3.5.9 CMS 对随附的 `.ko.cer` 离线验签成功（kmodigest、ECDSA/SHA-256）；不代表内核运行时信任该证书。Gen 54 仍是无笔的原生触控。未加载候选、安装规则、启动服务或验证实笔和功耗。
 
 ## 之后的独立试验与回退
 

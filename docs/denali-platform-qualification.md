@@ -1,6 +1,6 @@
 # Denali OLED 整机适配与验收路线（2026-12-16）
 
-范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。机主在同一 Gen 52 boot 完成了带外设的电池夜和一次裸机短测。未更换内核、改唤醒策略或在实机启用 Iris、笔和参考时钟实验。
+范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。机主在同一 Gen 52 boot 完成了带外设的电池夜和一次裸机短测。两轮之间未更换内核或唤醒策略。之后已[正式切换 Gen 54](denali-kernel-config.md#gen-54-deployment-2026-12-16)，未重启；未在实机启用 Iris、笔、参考时钟或新增 GMU 实验。
 
 ## 顺序与完成条件
 
@@ -22,6 +22,8 @@
 | Qualcomm，Wh | 41.736 | 41.251 | 41.251 | 41.251 | 41.251 |
 
 BAT1 睡前读表开始至 PM entry **67.215 s**，两个 PM 边沿之间还含 **2.716 s** 清醒时间，exit 至首样读表约 **83 ms**。两次 BAT1 读开始相隔 **2,441.841 s**，共下降 **0.310 Wh**，区间均值 **0.457 W**。它包含约 **70.013 s** 清醒，既不能当成纯睡功率，也不宜外推 8 h。前一清醒分钟下降 0.200 Wh（约 11.99 W），醒后两个 30 s 各降 0.080 Wh（约 9.60 W），不是缺失的那段清醒耗电。
+
+复核原 boot 的 journal MONOTONIC：这 67.215 s 中，约 **57.627 s** 在 logind 记录短按之前；短按到 PM entry 另有 **9.588 s**，其中 PID 1 开始启动挂起服务至 PM entry 为 **9.323 s**（带坞夜为 9.120 s）。不能把 67 s 都算作系统挂起延迟。FullIO 关闭和 WSA 已空闲两行在入口前 28 ms 同时送到日志，不能据此划分各自耗时，更不能取消保护或自然空闲等待。
 
 - **什么样的清醒耗电才可能达标？** 暂假定 BAT1 差值准确。若实睡 S 秒均值不高于 P 瓦，清醒部分就至少要消耗 `max(0, ΔWh − P × S / 3600)`。取从睡前开始读到醒后读完的最大清醒秒数作分母，0.30 / 0.20 W 两档分别至少需要约 **0.112 / 0.178 Wh**，即清醒均值约 **5.78 / 9.16 W**。这两种情况都不能靠邻近样本排除，也不能据此认定达标。这个计算不涵盖固件缓存或校准误差。
 - 首样 BAT1 `power_now` 为 **0.149 W**，带 DP-2 和 U 盘那晚为 **1.891 W**。两次窗口长度、起点表差、拓扑都不同，不能把两数的差归给扩展坞。[BAT1](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c#L591-L633) 读取 BST `present_rate`，[Qualcomm](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L1322-L1347) 取状态回复 `rate`，两者各乘 1000，不是区间积分。裸机 Qualcomm 首样和两次随访一直是 −0.148 W、8.285 V，BAT1 后两次已到 8.199 / 9.096 W、8.086 / 8.115 V。Qualcomm 一格 0.4853 Wh 在本窗相当于约 0.715 W；持平不代表零耗电。
@@ -136,12 +138,12 @@ python3 -IB tests/denali-apss-window.py
 3. **裸机筛查已完成一次。** 短窗能区分瓦级差异，不能验收 0.30 与 0.20 W。若要拆分日用负载，另获确认后只做有人值守的上口 DP 链短测，保留同一系统、键盘姿态和唤醒策略，不接 U 盘或其他 USB 设备；不能把接入整条链的差异归给单颗 retimer。分别记内屏和 DP 是否启用、机主是否能看到内屏点亮瞬间；没有目击就写未观察，不因 DRM 已启用而记无红闪。不要为红闪单独加测，也不重跑已知高耗电组合的无人夜。
 4. **长测。** 有短测改善和正常恢复后再由机主选夜，直接做约 8 h，不安排 2–3 h 中间档。分别报告裸机与日用拓扑；首档 ≤2.4 Wh/8 h（0.30 W），进阶 ≤1.6 Wh/8 h（0.20 W）。同一组合至少两次独立长测再谈重复性，单夜或仅一个指标达标不结项。
 
-现成的 [快照](../scripts/denali-power-snapshot.sh) 与 [差分](../scripts/denali-suspend-readout.py) 能处理同 boot 的固件计数和 USB 身份。旧 [ACWake 跟随器](../scripts/denali-acwake-night.py) 限定 `-Surface-ACWake` 后缀，不能原样用于 Gen 52。[配对采集器](../scripts/denali-battery-cycle.py) 单独支持当前日用 `-Surface`，不放宽旧保护。默认只读取清醒快照，不监听。下列第二条**只在机主当晚确认、工作已保存且无外设时，由机主在 Surface 的本机终端执行**，不通过远程会话预置。先通过 sudo 认证再拔下认证用 USB Key；若在激活前又插入设备或接回电源，重新预检。
+现成的 [快照](../scripts/denali-power-snapshot.sh) 与 [差分](../scripts/denali-suspend-readout.py) 能处理同 boot 的固件计数和 USB 身份。旧 [ACWake 跟随器](../scripts/denali-acwake-night.py) 限定 `-Surface-ACWake` 后缀，不能原样用于 Gen 52。[配对采集器](../scripts/denali-battery-cycle.py) 单独支持当前日用 `-Surface`，不放宽旧保护。默认只读取清醒快照，不监听。下列第二条**只在机主当晚确认、工作已保存且无外设时，由机主在 Surface 的本机终端执行**，不通过远程会话预置。Surface 已配置免密 sudo，不需要插 Key 做预检。若实际启动代与当前系统不符（包括 Gen 52 启动、已切到 54），先等机主在场完成正常重启验收，不跳过检查。任何重新插入设备或接电均需重新预检。
 
 ```sh
-sudo python3 -I -B scripts/denali-battery-cycle.py
-sudo python3 -I -B scripts/denali-battery-cycle.py --observe /var/log/denali-bare-01.jsonl
-sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare-01.jsonl
+sudo -n python3 -I -B scripts/denali-battery-cycle.py
+sudo -n python3 -I -B scripts/denali-battery-cycle.py --observe /var/log/denali-bare-01.jsonl
+sudo -n python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare-01.jsonl
 ```
 
 必须用新的私有回执名（不覆盖，权限 0600）。两次相隔 60 s 的预检都须通过：实际 GMU、时钟同步、WSA 等待、ACWake、PMIC 键和触控状态符合预期，四路外电和两路 UCSI 输入视图都离线，四个根 hub、两口无伙伴、仅内屏连接，且五项固件计数可读。UCSI `online` 只反映连接且处于 sink 角色，不说明端口是否对外供电。把表差超过较小满充量的 2%、任一表一分钟回升或掉超过 0.5 Wh、满充量变化、BAT1 完全不动（不要求 Qualcomm 一分钟跳格）视为不适合比较的起点；这是排除明显跳变的工程阈值，不是电量计精度。第 50 秒提示准备，不要提前按键。最终快照到就绪超过 5 s 或中间睡过则拒绝。看到 `Ready` 后争取 **10 s 内**短按一次电源键；错过就让观察器自行结束。90 秒清醒时间内未见完整一轮就退出，不触发睡眠、不设闹钟、不重试。等机主按键唤醒，允许时再离电 60 秒。每条记录落盘；补电要优先于测量。
@@ -154,7 +156,7 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare
 
 `mean_completed_ms` 为整个采样窗内 D 除以新增次数，不是 Linux 唤醒周期；例如 372.982 s 与 229.884 s 两组中，CXSD 分别平均 12.12 / 29.89 ms，AOSD 79.83 / 86.64 ms。`last_vs_apss` 只比较末次闭合区间；不以末次不重叠否定更早的驻留。以上旧档没有新采集器的读时戳，不补算边界。
 
-返回零表示回放成功，不代表电池夜、按键或恢复验收通过。`92f32e5` 在 Surface 原生运行 `nix build --no-link -L .#checks.aarch64-linux.denali-battery-cycle` 成功，当时为 27 项采集、8 项 APSS 窗口和 15 项共用读回测试；随后机主完成上述裸机实测。新增 DP 条件和边界分析后，Mac 通过 [31 项采集](../tests/denali-battery-cycle.py)（含 4,096 种驻留和睡眠边界组合）、[11 项边界](../tests/denali-battery-edges.py)、APSS 和共用读回测试。两轮 Gen 52 私有原始记录另在 Mac 回放，不进 Nix 检查。旧回执缺少的睡前计数、UCSI 输入、IRQ 名称、+60 s 不凭空补齐。
+返回零表示回放成功，不代表电池夜、按键或恢复验收通过。`92f32e5` 在 Surface 原生运行 `nix build --no-link -L .#checks.aarch64-linux.denali-battery-cycle` 成功，当时为 27 项采集、8 项 APSS 窗口和 15 项共用读回测试；随后机主完成上述裸机实测。新增 DP 条件和边界分析后，Mac 通过 [31 项采集](../tests/denali-battery-cycle.py)（含 4,096 种驻留和睡眠边界组合）、[11 项边界](../tests/denali-battery-edges.py)、APSS 和共用读回测试。加入 [Niri 日志检查](denali-oled-resume-candidate.md#locked-output-reconnection)后，`eba955b` 原生共通过 74 项。两轮 Gen 52 私有原始记录另在 Mac 回放，不进 Nix 检查。旧回执缺少的睡前计数、UCSI 输入、IRQ 名称、+60 s 不凭空补齐。
 
 **为什么值得继续：** [另一台 X Elite OLED 的对照](https://github.com/geocausa/sp11-suspend-resume-public/blob/289d4a820760059494134a77af2be3308713d04e/docs/01-standby-power-cxsd-aosd-pld.md) 在受限 QCE 和 WSA 释放、未加 PLD 时记录 0.430 Wh / 8,721 s ≈ 0.178 W，不是整夜。另一份 [5G OLED 的多晚记录](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md) 有 0.25–0.32 W、DDR 约 93%，CXSD/AOSD 仍零，也出现过 WLAN L2 超时；其电量计、外设和唤醒策略不同，部分夜间有早醒。它们说明低功耗值得验证，也说明没有一个计数或警告能代替本机电量验收。无需发送 PLD 私有消息。
 
@@ -180,7 +182,7 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare
 
 [当前部署](../modules/denali/native-touch.nix) 仍是 finger-only，关闭通用 iptsd。本机只有 G6 Touch，没有笔输入节点；[当前驱动的能力说明](https://github.com/geocausa/SP11X1e-touchscreen/blob/1cb0ce2b3cc95821433410081b6cbba634eddc41/docs/TOUCH_PEN_PARITY.md) 也区分手指压力估算与真实笔压。不能靠打开服务或增加空输入设备解决。
 
-[另一实现源码](https://github.com/FadyAckad/linux-sp11/blob/b7793e2fa5ffecffc18ace2fd02472be1ef81f73/drivers/input/touchscreen/mshw0485_touch.c) 让原生驱动独占控制器和手指处理，只通过 HIDRAW 子设备把描述符和 DFT 报告交给 iptsd，挂起时销毁子设备、恢复后重建。本仓库的[默认关闭实验](denali-pen.md)保留 IRQ、冷初始化和面板重试，只复制四种报告，独立绑定每一代 HID 子设备。17 项 Nix 求值、桥接故障模拟和真实 iptsd 3.1.1 合成 DFT 回放已过。尚需原生构建，实测单一手指事件源、笔悬停/笔压/倾斜/侧键/橡皮、掌拒、旋转后映射及多次睡醒无重复设备；蓝牙快捷键和触觉另列。
+[另一实现源码](https://github.com/FadyAckad/linux-sp11/blob/b7793e2fa5ffecffc18ace2fd02472be1ef81f73/drivers/input/touchscreen/mshw0485_touch.c) 让原生驱动独占控制器和手指处理，只通过 HIDRAW 子设备把描述符和 DFT 报告交给 iptsd，挂起时销毁子设备、恢复后重建。本仓库的[默认关闭实验](denali-pen.md)保留 IRQ、冷初始化和面板重试，只复制四种报告，独立绑定每一代 HID 子设备。17 项 Nix 求值、桥接故障模拟和真实 iptsd 3.1.1 合成 DFT 回放已过。原生 Kbuild 和独立验签已过，未加载。尚需实测单一手指事件源、笔悬停/笔压/倾斜/侧键/橡皮、掌拒、旋转后映射及多次睡醒无重复设备；蓝牙快捷键和触觉另列。
 
 ### 3. 自动旋转和环境亮度：先解决 ADSP 文件服务
 
@@ -205,11 +207,13 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare
 - **next 有用但非无损替换。** [PS883x](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/tree/drivers/usb/typec/mux/ps883x.c?id=25e3826fd0e2526f64bf8b664a2da5ea970c2ef0) 加复位等待及清空连接状态，针对 USB 3 反插识别，不是撤电。SAM 延迟更新移到可冻结队列，不消除两表差值。Denali 的 eDP HPD 配置变化，OLED 的 enable GPIO 是从共用树移到 OLED 子树；ADSP/CDSP 第二固件名改成 `*_dtbs.elf`，与当前提取路径不兼容。next 虽已有 GMU 独立绑定，`a6xx_gmu_destroy()` 和失败路径中仍见先 `iounmap` 后 `free_irq`，不等价于本地保护。
 - **Gen 52 补丁复核。** 旧构建日志里 WSA 的 fsgen PM 排序和 GMU 的 IRQ 释放分别用了 fuzz 2、1，另有六个末尾 hunk 缺一行空白上下文，IOMMU 补丁说明误用了字面 `\n`。Mac 上修好九份补丁，保留 WSA 在取得 fsgen 后加无运行时投票的设备链接、GMU 在最终 runtime suspend 后且在 MMIO 解除映射前释放两条 IRQ 的行为。OpenZFS `zfs-2.4.5` 和 [master `13be206b`](https://github.com/openzfs/zfs/blob/13be206b6537c2684c32f1d72058b61542f6571a/META) 都仍写 `Linux-Maximum: 7.3`，参见 [兼容性审计](denali-openzfs-upstream.md)。
 
+当晚再查，两棵官方树均成功；主线不变，集成树新增 [next-20261216](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/commit/?id=7689e5ba871e9f586cf016f475187f3a31f645bd)。对 12 月 15 日快照逐字节比较 26 个文件，其中 Denali 两份设备树、hamoa、PS883x、两套电池驱动、qcom_stats、ath12k（core/QMI/thermal）、PCIe（DWC host/qcom）、两份 panel、GMU/GPU/HFI、SoundWire qcom、CAMSS、OV13858 和 Iris probe 等 25 份不变。panel-edp 首次查询返回 404，改用 kernel.org 固定提交的 plain 文件核对。第 26 份 q6apm.c 新增 [822f34b6506f](https://git.kernel.org/pub/scm/linux/kernel/git/broonie/sound.git/commit/?id=822f34b6506fa91bf943721487d75dc55693cfb7) 的发布/获取顺序，另涉及 q6prm。必须结合 APR 总线探测顺序核对，不能只摘这一个改动或认定它能消除待机功耗。未改 rc4 pin。
+
 ### 补丁栈复现（2026-12-16）
 
 从 Gen 52 的内核 derivation 读取实际顺序和输入，包含 63 个项目选入的补丁及 nixpkgs 追加的 randstruct。用锁定的 rc4、这些补丁及 GNU patch 2.8.1 在 Mac 重放旧栈；再分别用 `patch --fuzz=0` 和 `git apply` 重放修正后的栈。原来 57/64 能由 Git 解析，现为 64/64，**73 个受影响文件的内容**在三次重放中逐字节相同。比较发生在 Nix 的 postPatch（替换种子和 shebang）之前，不是已重编内核或二进制相同。保留行号偏移与丢弃上下文是两回事，前者可接受。
 
-在原生 AArch64 上用 `nix build --no-link -L .#checks.aarch64-linux.denali-mainline-patch-stack` 复查。[检查器](../tests/denali-mainline-patch-stack.py) 仅取实际补丁与对应的公开源码，不需要旧系统、固件或编译好的内核。以文件相对路径排序，逐行写 `<SHA256>  <路径>\n`，清单 SHA-256 为 `be1b830bcd0d861dabc7ec456300b9086ab7169fc8cb83fe340f44f1444db8ca`。换基线时须先审差异再更新。Mac 上脚本实跑和 Nix 求值已过；Surface 上 `92f32e5` 原生构建检查通过，73 行清单摘要相同。两个旧模糊 hunk、缺失末行、损坏的 IOMMU 头及重复补丁的负例均拒绝。**补丁文件本身的哈希变了**，更新消费端锁后即使 release 不变，Nix 也会重建内核及相关模块；不要与 Gen 52 混装。本次没有更新消费端锁、部署或重启。
+在原生 AArch64 上用 `nix build --no-link -L .#checks.aarch64-linux.denali-mainline-patch-stack` 复查。[检查器](../tests/denali-mainline-patch-stack.py) 仅取实际补丁与对应的公开源码，不需要旧系统、固件或编译好的内核。以文件相对路径排序，逐行写 `<SHA256>  <路径>\n`，清单 SHA-256 为 `be1b830bcd0d861dabc7ec456300b9086ab7169fc8cb83fe340f44f1444db8ca`。换基线时须先审差异再更新。Mac 上脚本实跑和 Nix 求值已过；Surface 上 `92f32e5` 原生构建检查通过，73 行清单摘要相同。两个旧模糊 hunk、缺失末行、损坏的 IOMMU 头及重复补丁的负例均拒绝。**补丁文件本身的哈希变了**，更新消费端锁后即使 release 不变，Nix 也会重建内核及相关模块；不要与 Gen 52 混装。随后 `8aedf28` 更新消费端锁，完成原生重建和 Gen 54 切换，未重启。
 
 ### GMU 候选检查（非部署）
 
@@ -217,7 +221,7 @@ Gen 52 上只读比对 `/sys/class/devfreq/3d00000.gpu/available_frequencies` �
 
 rc4 在启动 GMU 前用 OPP 投票，成功初始化后非 legacy 路径若带宽索引非零则走 HFI，跳过后续 CPU 侧 OPP 更新。第二个修复在设初始频率后撤启动票；原 `a6xx_gmu_stop()` 正常路径本来就撤票，因而首先要看**清醒**和切换边沿，不能推导睡中节省 2 W。初始频率函数没有成功返回值，HFI 调用结果也未由此路径确认；测试只证明条件与顺序，不证明固件已接管、异常路径安全或 DMA 已隔离。
 
-从本仓库锁定的 rc4 与同一日用补丁栈复现：在原生 AArch64 上用 `nix build --no-link -L --max-jobs 1 --cores 2 .#checks.aarch64-linux.denali-adreno-gmu-rc7-fixes-compile-object`，仅检查 15 个对象（含 HFI）与[故障桩](../tests/denali-gmu-bus-halt.py)，不生成启动项。两项 kernel.org 补丁的 SHA-256 锁在上述 Nix 文件。Mac 上已对相应源文件重放补丁，抽取实际 C 函数编译运行，读取同树 XML 并对 32 个单位置位逐个检查；基线 bit 23/10 ms、候选 bit 30/100 ms、带宽表和有无 BCM/有效带宽时是否撤票均通过。交叉使用两种策略、错超时、错状态位、错 XML、错档数条件和漏撤票均被拒绝。Nix 求值不是原生对象编译，本轮未在 Surface 编译或加载候选。
+从本仓库锁定的 rc4 与同一日用补丁栈复现：在原生 AArch64 上用 `nix build --no-link -L --max-jobs 1 --cores 2 .#checks.aarch64-linux.denali-adreno-gmu-rc7-fixes-compile-object`，仅检查 15 个对象（含 HFI）与[故障桩](../tests/denali-gmu-bus-halt.py)，不生成启动项。两项 kernel.org 补丁的 SHA-256 锁在上述 Nix 文件。Mac 上已对相应源文件重放补丁，抽取实际 C 函数编译运行，读取同树 XML 并对 32 个单位置位逐个检查；基线 bit 23/10 ms、候选 bit 30/100 ms、带宽表和有无 BCM/有效带宽时是否撤票均通过。交叉使用两种策略、错超时、错状态位、错 XML、错档数条件和漏撤票均被拒绝。12 月 16 日晚，`047a572` 在 Surface 原生执行此检查返回 0。15 个对象均为 AArch64 ELF 可重定位文件；在输出目录运行 `printf '%s\n' *.o | LC_ALL=C sort | xargs sha256sum | sha256sum` 得 `660b49ec2b7a44eddc518d827b8206813fba46c05013e3f8fda5836229eb84df`。未链接或加载候选模块，Gen 54 不含这两项试验。
 
 ### 外部证据与复现
 
