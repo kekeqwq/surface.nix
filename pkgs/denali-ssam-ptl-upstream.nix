@@ -45,6 +45,6 @@ builtins.concatStringsSep "\n" (
         hash = hash;
       };
     in
-    "  ${patch}"
+    "patch --batch --forward --fuzz=0 -p1 < ${patch}"
   ) patches
 )
