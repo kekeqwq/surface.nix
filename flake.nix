@@ -776,6 +776,36 @@
               test ! -e "${profileCompileControl}/source/profile"
               echo "fixed: core.o ACPI-free, compat shim present; control: acpi_disabled gate kept" > "$out"
             '';
+        # The patch removes ACPI_PLATFORM_PROFILE and turns PLATFORM_PROFILE
+        # into a real prompt (it was a dead symbol in the rc4 ACPI Kconfig).
+        # listnewconfig must prove the seed answers the new prompt and that
+        # nothing else goes unanswered on the patched tree; the resolved .config
+        # is captured so a future promotion can be checked against it.
+        denali-profile-kconfig = mainlineDailyKernel.overrideAttrs (old: {
+          pname = "denali-profile-kconfig";
+          patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
+          postPatch = (old.postPatch or "") +
+            pkgs.callPackage ./pkgs/denali-profile-upstream.nix { };
+          buildPhase = ''
+            seed=${./pkgs/config-denali-mainline.aarch64}
+            make -s "''${makeFlags[@]}" KCONFIG_CONFIG="$seed" listnewconfig > "$buildRoot/new-options"
+            if grep '^CONFIG_' "$buildRoot/new-options"; then
+              echo 'Denali kernel config has unanswered options (patched profile)' >&2
+              exit 1
+            fi
+            # The new prompt must be answered m, not silently defaulted.
+            grep -qF 'CONFIG_PLATFORM_PROFILE=m' "$seed"
+            # The dropped symbol must not be requested.
+            ! grep -q 'ACPI_PLATFORM_PROFILE' "$seed"
+            # Capture the resolved config for a later promotion comparison.
+            cp "$buildRoot/.config" "$out"
+          '';
+          installPhase = ''
+            mkdir -p "$dev" "$modules"
+          '';
+          postInstall = "";
+          dontFixup = true;
+        });
         # apr.c, q6apm.c and q6prm.c are the three files the four patches
         # rewrite, so their objects must differ from the control. audioreach.c
         # and topology.c are untouched and must stay byte-identical.
