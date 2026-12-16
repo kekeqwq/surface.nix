@@ -2,6 +2,34 @@
 
 **默认关闭。2026-12-16 做到离线 DTB、Nix 选项和软解对照，尚无本机硬解结果。** 不需要替换日用内核。没有把其他机型的固件、5G 设备树或桌面设置带进来。3D 渲染、V4L2 节点注册、固件启动、播放器实际使用、功耗改善是不同的验收项。
 
+## 上游已把同一改动合入 Denali（2026-12-17 核对）
+
+这补上了此前最大的不确定性：我们的本地 DTB 派生是否只是“自造配置”。
+`next-20261216` 的 `x1-microsoft-denali.dtsi` 新增了
+
+```
+&iris {
+	firmware-name = "qcom/x1e80100/microsoft/Denali/qcvss8380.mbn";
+	status = "okay";
+};
+```
+
+与本地 [派生脚本](../pkgs/denali-iris-dtb.sh) 写入的**正是同样两个属性、同样的固件路径**。
+`v7.4-rc4` 和 `v7.4-rc7` 的该文件逐字节相同且都**不含** `iris`（上游只到 rc4 之后才加）。
+
+底座一直在：`hamoa.dtsi:5436` 定义 `iris: video-codec@aa00000`，
+`compatible = "qcom,x1e80100-iris", "qcom,sm8550-iris"`，
+`rc4` 里已有 **8 块 X1E80100 机型**启用它（asus-vivobook-s15、crd、dell-inspiron-14-plus-7441、
+dell-latitude-7455、dell-xps13-9345、honor-magicbook-art-14、lenovo-yoga-slim7x、
+medion-sprchrgd-14-s1），唯独 Denali 没开。所以这不是驱动或资源缺失，
+而是板级 DTS 少了两行。
+
+这意味着：一旦内核基线进到含该节点的版本，本地脚本会因已有 `firmware-name`
+而**拒绝重复修改**（脚本里写明“Refusing to replace an existing Iris firmware
+selection”），不会与上游冲突。在那之前，本地派生仍与上游写法一致。
+
+仍未变：**没有本机硬解实测**。上游加上节点不等于固件能跑、V4L2 能注册或播放器会用。
+
 ## 为什么只改一个节点
 
 - 本机非 5G X1E80100 OLED，Gen 52 的 VideoCC 已绑定；`CONFIG_VIDEO_QCOM_IRIS=m`，模块 `qcom_iris`。启动 DT 的 `/soc@0/video-codec@aa00000` 为 `disabled`，没有 `firmware-name`。它已有 `qcom,x1e80100-iris`、`qcom,sm8550-iris`，后一个匹配 [rc4 驱动](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/media/platform/qcom/iris/iris_probe.c)。
