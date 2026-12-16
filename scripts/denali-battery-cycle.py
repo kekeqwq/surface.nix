@@ -91,6 +91,9 @@ def snapshot(kind):
     row['firmware'] = {mode: firmware(mode) for mode in MODES}
     for name in INPUTS:
         power[name] = {'online': read(SYS / 'class/power_supply' / name / 'online')}
+    # ucsi_psy_get_online() tests connected + TYPEC_SINK, not source VBUS.
+    row['ucsi_sinks'] = {p.name: read(p / 'online')
+                         for p in sorted(SYS.glob('class/power_supply/ucsi-source-psy-*'))}
     for name in GAUGES:
         for field in ('status', 'capacity', 'energy_full', 'voltage_now', 'power_now'):
             power[name][field] = read(SYS / 'class/power_supply' / name / field)
@@ -130,9 +133,13 @@ def bare(row):
             and row.get('typec') == {'port0': 'unknown', 'port1': 'unknown'} and row.get('attachments') == [])
 
 
-def battery_errors(row):
+def battery_errors(row, *, require_ucsi=True):
     power = row['power']
     errors = [name + ':not_offline' for name in INPUTS if power.get(name, {}).get('online') != '0']
+    if require_ucsi:
+        sinks = row.get('ucsi_sinks', {})
+        if len(sinks) != 2 or any(not k.startswith('ucsi-source-psy-') or v != '0' for k, v in sinks.items()):
+            errors.append('ucsi_sink_online_or_unknown')
     for name in GAUGES:
         values = power.get(name, {})
         if values.get('status') != 'Discharging':
@@ -154,6 +161,27 @@ def gap(row):
 def separated(row):
     # A screening guard for gross disagreement, not a meter accuracy claim.
     return abs(gap(row)) * 50 > min(int(row['power'][k]['energy_full']) for k in GAUGES)
+
+
+def percent_grid(values):
+    """Diagnostic only: is a reported mWh value within half a mWh of k% full?"""
+    now, full = (int(values[k]) for k in ('energy_now', 'energy_full'))
+    if not 0 < now <= full or now % 1000 or full % 1000:
+        return None
+    level = (100 * now + full // 2) // full
+    residual = now * 100 - full * level
+    return {'nearest_pct': level, 'residual_uWh': residual / 100,
+            'matches': abs(residual) <= 50_000, 'one_pct_uWh': full / 100}
+
+
+def grid_interval(a, b, seconds):
+    # A grid fit neither establishes the true resolution nor corrects the
+    # original readings. Use the meter's own window, including awake edges.
+    first, last = percent_grid(a), percent_grid(b)
+    if not first or not last or not first['matches'] or not last['matches'] or a['energy_full'] != b['energy_full']:
+        return None
+    return {'before': first, 'after': last, 'steps': first['nearest_pct'] - last['nearest_pct'],
+            'one_step_equivalent_W': first['one_pct_uWh'] * 0.0036 / seconds}
 
 
 def counter_fields(row, mode):
@@ -200,13 +228,17 @@ def stability(earlier, before):
         return sorted(set(errors))
     dt, _, suspended = elapsed(earlier, before)
     if not 55 <= dt <= 75 or abs(suspended) > 0.01 or any(
-            earlier[k] != before[k] for k in ('boot_id', 'current', 'kernel', 'counters', 'usb', 'displays')):
+            earlier[k] != before[k] for k in ('boot_id', 'current', 'kernel', 'counters', 'usb', 'displays', 'ucsi_sinks')):
         errors.append('not_one_stable_awake_minute')
     for name in GAUGES:
         a, b = (row['power'][name] for row in (earlier, before))
         drop = int(a['energy_now']) - int(b['energy_now'])
         if a['energy_full'] != b['energy_full'] or not 0 <= drop <= 500_000:
             errors.append(name + ':unstable_start')
+        elif name == 'BAT1' and drop == 0:
+            # SAM held an exact 80% through an earlier awake discharge.
+            # Do not require the much coarser PMIC meter to step in a minute.
+            errors.append('BAT1:no_awake_decrement')
     return errors
 
 
@@ -232,10 +264,12 @@ def paired_counters(before, after):
         if entry.get('open_interval_at_sample') or entry['status'] not in ('advanced', 'unchanged'):
             continue
         a, b = (row['firmware'][mode] for row in (before, after))
-        if entry['status'] == 'advanced' and any(
-                b['fields'][key] <= a['fields'][key] for key in ('Last Entered At', 'Last Exited At')):
-            entry['status'] = 'stale_or_reset_edges'
-            continue
+        if entry['status'] == 'advanced':
+            old_exit = a['fields']['Last Exited At']
+            entered, exited = (b['fields'][k] for k in ('Last Entered At', 'Last Exited At'))
+            if entered < old_exit or entered <= a['fields']['Last Entered At'] or exited <= old_exit:
+                entry['status'] = 'stale_or_reset_edges'
+                continue
         dt = sample_seconds(before, after, a, b)
         seconds = entry['duration_ticks_delta'] / TICKS_PER_S
         entry.update(sample_s=dt, duration_s=seconds)
@@ -244,6 +278,17 @@ def paired_counters(before, after):
         else:
             entry['status'] = 'duration_exceeds_sample'
     return result
+
+
+def apss_alignment(item, sleep):
+    # APSS may have also idled at the awake edges: its Count delta is not
+    # the number of Linux suspend cycles. Keep both durations independent.
+    if item['status'] != 'advanced' or 'sample_fraction' not in item:
+        return None
+    fields = item['after']
+    last = (fields['Last Exited At'] - fields['Last Entered At']) / TICKS_PER_S
+    return {'last_closed_s': last, 'last_minus_os_sleep_s': last - sleep,
+            'accumulated_minus_os_sleep_s': item['duration_s'] - sleep}
 
 
 def replay(rows):
@@ -276,7 +321,10 @@ def replay(rows):
     flags = stability(stable, before) if stable else ['no_settling_pair']
     if not bare(before) or not bare(after):
         flags.append('not_verified_bare')
-    for key in ('usb', 'displays', 'typec', 'attachments'):
+    require_ucsi = bool(stable) or any('ucsi_sinks' in r for r in (before, after, *later))
+    if not require_ucsi:
+        flags.append('no_ucsi_input_evidence')
+    for key in ('usb', 'displays', 'typec', 'attachments', 'ucsi_sinks'):
         if after.get(key) != before.get(key):
             flags.append(key + ':changed')
     if after.get('irq_actions') != 'pmic_pwrkey' or not (after.get('last_wake_irq') or '').isdigit():
@@ -287,11 +335,17 @@ def replay(rows):
         flags.append('long_awake_boundary')
     counters = paired_counters(before, after)
     flags.extend('unpaired:' + mode for mode, item in counters.items() if 'sample_fraction' not in item)
-    report = {'sample_s': dt, 'os_sleep_s': sleep, 'awake_s': awake,
+    alignment = apss_alignment(counters['apss'], sleep)
+    if alignment is None:
+        flags.append('no_apss_cross_check')
+    elif abs(alignment['last_minus_os_sleep_s']) > 1 or alignment['accumulated_minus_os_sleep_s'] < -1:
+        # Diagnostic tolerance, not a reason to replace the OS sleep time.
+        flags.append('apss_sleep_mismatch')
+    report = {'sample_s': dt, 'os_sleep_s': sleep, 'awake_s': awake, 'apss_alignment': alignment,
               'before_to_entry_s': first - before['mono_s'], 'exit_to_first_s': after['mono_s'] - last,
               'wake_irq': after.get('last_wake_irq'), 'irq_actions': after.get('irq_actions'),
               'firmware': counters, 'flags': flags, 'gauges': {}, 'follow_up': []}
-    errors = [r['kind'] + ':' + e for r in (before, after) for e in battery_errors(r)]
+    errors = [r['kind'] + ':' + e for r in (before, after) for e in battery_errors(r, require_ucsi=require_ucsi)]
     flags.extend(errors)
     if not errors:
         report['pmic_minus_sam_uWh'] = [gap(r) for r in (before, after)]
@@ -301,23 +355,27 @@ def replay(rows):
         for name in GAUGES:
             a, b = [r['power'][name] for r in (before, after)]
             drop = int(a['energy_now']) - int(b['energy_now'])
-            data = report['gauges'][name] = {'drop_uWh': drop}
+            # The old receipt timestamps the whole snapshot, not each meter.
+            seconds = sample_seconds(before, after, a, b) if stable or 'boot_s' in a or 'boot_s' in b else dt
+            data = report['gauges'][name] = {'drop_uWh': drop, 'sample_s': seconds}
+            if grid := grid_interval(a, b, seconds):
+                data['percent_grid_fit'] = grid
+                if 0 <= grid['steps'] <= 1:
+                    flags.append(name + ':at_most_one_grid_step')
             if a['energy_full'] != b['energy_full'] or drop <= 0 or max(int(v['capacity']) for v in (a, b)) >= 99:
                 flags.append(name + ':changed_full_plateau_or_no_drop')
                 continue
-            # The old receipt timestamps the whole snapshot, not each meter.
-            seconds = sample_seconds(before, after, a, b) if stable or 'boot_s' in a or 'boot_s' in b else dt
-            data.update(sample_s=seconds, interval_mean_W=drop * 0.0036 / seconds)
+            data['interval_mean_W'] = drop * 0.0036 / seconds
     for r, target in zip(later, (30, 60)):
         seconds, _, additional_sleep = elapsed(after, r)
         if (any(r[k] != after[k] for k in ('boot_id', 'current', 'booted', 'kernel', 'counters'))
                 or abs(seconds - target) > 5 or abs(additional_sleep) > 0.01):
             raise ValueError('follow-up includes another sleep, wrong timing or changed boot')
-        errors = battery_errors(r)
+        errors = battery_errors(r, require_ucsi=require_ucsi)
         for name in GAUGES:
             if r['power'].get(name, {}).get('energy_full') != after['power'].get(name, {}).get('energy_full'):
                 errors.append(name + ':full_reference_changed')
-        if any(after.get(k) != r.get(k) for k in ('usb', 'displays', 'typec', 'attachments')):
+        if any(after.get(k) != r.get(k) for k in ('usb', 'displays', 'typec', 'attachments', 'ucsi_sinks')):
             errors.append('topology_changed')
         if r.get('policy') and not r['policy'].get('touch_ready'):
             errors.append('touch_not_ready')

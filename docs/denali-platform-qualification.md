@@ -35,6 +35,15 @@
 - 两表睡前已差 **8.744 Wh**，醒后只差 **0.382 Wh**。耗电估计相差的 8.362 Wh 来自这个差值的变化，并非另一块电池。rc4 的 [SAM 驱动](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c) 从 BST 取余量，BIX 取满充；[Qualcomm 驱动](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c) 从固件状态取容量，两路都把 mWh 转成 µWh。47.608 / 48.580 = 97.999%，整数截断解释 97% 显示，**不解释 8.744 Wh**。不能因此推定存在 80% 充电上限或指定哪一表绝对准确。
 - [历史窗口](denali-battery-standby-next-round.md#电池实耗对照先分清拓扑和计量窗口)：11 月 30 日长测约 2.448 W；12 月 8–9 日约 2.60 W，睡前两表亦相差 10.684 Wh；旧栈无外设 30 分 49 秒约 0.43 W。时长、起始电量、外设及内核不同，不能宣称本轮已省 0.6 W，或把差额归给扩展坞。
 
+### 电量计分辨率：先按原始能量复核
+
+重新验过四组机内回执的哈希：12 月 8 日 S2 首尾、12 月 10 日两组短测（含较早的 USB Key 拔出样本与后续裸机）、12 月 15–16 日夜测。对有配对满充量的 **14 个时点**，分别用每表自己的满充量 `F` 和余量 `E` 算 `k = round(100 × E / F)`，检查 `|E − k × F / 100| ≤ 0.5 mWh`（原始字段为整数 mWh）。包括醒后复读，不是 14 个独立睡眠周期。
+
+- Qualcomm **14/14** 匹配（7 种不同的满充量/余量组合，最大残差 0.4 mWh），BAT1 **2/14** 匹配（两次恰好 80%）。这支持在这些样本中把 Qualcomm 当作粗粒度参照，不证明固件内部精度或哪个表更准。两驱动的显示百分比都是整数除法。Gen 52 的 47.608 Wh 距满充量的 98% 只差 −0.4 mWh，显示仍为 97%；不要改写显示或用最近整数百分比替代能量。
+- 12 月 10 日裸机首对 Qualcomm 41.856→41.375 Wh，满充量 48.110 Wh，约一个百分点；一格在 1,862.32 s 读表窗相当于 **0.930 W**。不能据此声称能分辨 0.30 与 0.20 W，更不能用这一格纠正 BAT1 的 0.220 Wh 下降。Gen 52 满充量 48.580 Wh 时，一格在 8 h 也相当于 0.0607 W。两表睡前的 8.744 Wh 差距远超一格，原因仍不明。
+- [SAM 驱动](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c#L209-L278)在本机的读缓存是 1,000 ms，恢复时主动重读 BIX/BST；[X1E 的 Qualcomm 路径](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L473-L536)对各属性请求状态，仍不保证固件这时更新读数。两个 sysfs 文件不是同时采样的精密电表。
+- 12 月 16 日下午同一内核、外电在线，两表都报告 48.400/48.400 Wh。Qualcomm 阈值读回 0/0，当前 `pmic-glink` DT 没有 NVMEM cell 声明；[rc4 阈值](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L677-L758)来自驱动缓存，两个设置函数即使请求失败也会返回 0。[Arch 社区的 75–80%](https://github.com/turbineBMW/surface-pro-11-linux/blob/15e590c3c3298dd75a0b79256efa815c15dc0897/rootfs/usr/local/share/doc/sp11-charge-limit/README.md)是主动设置的策略，其[配套补丁](https://github.com/turbineBMW/surface-pro-11-linux/blob/15e590c3c3298dd75a0b79256efa815c15dc0897/kernel/sp11-charge-limit-reliability.patch)修复了错误传播、加锁并在服务恢复时重设，不能解释本机是否限充。本次没有写阈值或更改充电策略。
+
 ## 下一次怎样取得能做决策的样本
 
 只在机主确认并保存工作后做。保留现有实体键策略，不改 RTC、唤醒源、充电阈值或音频保护，不设定时唤醒，不在睡中轮询。
@@ -52,9 +61,11 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --observe /var/log/denali-bar
 sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare-01.jsonl
 ```
 
-必须用新的私有回执名（不覆盖，权限 0600）。两次相隔 60 s 的预检都须通过：实际 GMU、时钟同步、WSA 等待、ACWake、PMIC 键和触控状态符合预期，四路外电离线，四个根 hub、两口无伙伴、仅内屏连接，且五项固件计数可读。把表差超过较小满充量的 2%、任一表一分钟回升或掉超过 0.5 Wh、满充量变化视为不适合比较的起点；这是排除明显跳变的工程阈值，不是电量计精度。等到显示 `Ready` 才短按电源键；90 秒清醒时间内未见完整一轮就退出，不触发睡眠、不设闹钟、不重试。等机主按键唤醒，允许时再离电 60 秒。每条记录落盘；补电要优先于测量。
+必须用新的私有回执名（不覆盖，权限 0600）。两次相隔 60 s 的预检都须通过：实际 GMU、时钟同步、WSA 等待、ACWake、PMIC 键和触控状态符合预期，四路外电和两路 UCSI 输入视图都离线，四个根 hub、两口无伙伴、仅内屏连接，且五项固件计数可读。UCSI `online` 只反映连接且处于 sink 角色，不说明端口是否对外供电。把表差超过较小满充量的 2%、任一表一分钟回升或掉超过 0.5 Wh、满充量变化、BAT1 完全不动（不要求 Qualcomm 一分钟跳格）视为不适合比较的起点；这是排除明显跳变的工程阈值，不是电量计精度。等到显示 `Ready` 才短按电源键；90 秒清醒时间内未见完整一轮就退出，不触发睡眠、不设闹钟、不重试。等机主按键唤醒，允许时再离电 60 秒。每条记录落盘；补电要优先于测量。
 
-回放的 `interval_mean_W` 使用各自读表窗口，`sample_fraction` 只表示**两次固件读取之间**的计数增量占比，含清醒边沿。开放区间、计数回退、时间边沿陈旧或不可信均不能据此报告睡中百分比。返回零表示回放成功，不代表电池夜、按键或恢复验收通过。14 项合成用例及 Gen 52 原始日志回放已过；旧回执缺少的睡前计数、IRQ 名称、+60 s 不凭空补齐。清醒态普通用户检查识别出连接的外电、外设及无权读取 debugfs，拒绝准入；**新采集器尚未实机跑睡醒**。
+回放的 `interval_mean_W` 使用各自读表窗口，`sample_fraction` 只表示**两次固件读取之间**的计数增量占比，含清醒边沿。开放区间、计数回退、时间边沿陈旧或不可信均不能据此报告睡中百分比。`percent_grid_fit` 只在两端均匹配且满充量未变时显示，`at_most_one_grid_step` 提醒不要细分一格内的差异；不改变原始耗电值或混表。`apss_alignment` 分开列出 APSS 末次闭合区间、累计增量与 OS 实睡之差，末次相差超过 1 s 或累计比实睡少超过 1 s 会标出供复核，不用固件时间覆盖 OS。12 月 10 日裸机只睡醒一次，APSS Count 却 +4，末次 1,849.111 s、累计增量 1,849.162 s，分别比 OS 少约 12 ms、多约 39 ms，不能把固件计数当作 Linux 唤醒次数。
+
+返回零表示回放成功，不代表电池夜、按键或恢复验收通过。19 项用例及 Gen 52 原始日志回放已过；旧回执缺少的睡前计数、UCSI 输入、IRQ 名称、+60 s 不凭空补齐。清醒态普通用户检查识别出连接的外电、外设及无权读取 debugfs，拒绝准入；**新采集器尚未实机跑睡醒**。
 
 **为什么值得继续：** [另一台 X Elite OLED 的对照](https://github.com/geocausa/sp11-suspend-resume-public/blob/289d4a820760059494134a77af2be3308713d04e/docs/01-standby-power-cxsd-aosd-pld.md) 在受限 QCE 和 WSA 释放、未加 PLD 时记录 0.430 Wh / 8,721 s ≈ 0.178 W，不是整夜。另一份 [5G OLED 的多晚记录](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md) 有 0.25–0.32 W、DDR 约 93%，CXSD/AOSD 仍零，也出现过 WLAN L2 超时；其电量计、外设和唤醒策略不同，部分夜间有早醒。它们说明低功耗值得验证，也说明没有一个计数或警告能代替本机电量验收。无需发送 PLD 私有消息。
 

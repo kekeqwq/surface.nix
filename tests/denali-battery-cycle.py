@@ -33,6 +33,7 @@ def sample(kind, boot, mono, energy, cycles):
                      'card1-eDP-1': 'connected', 'card1-Writeback-1': 'unknown'},
         'enabled': {'card1-DP-1': 'disabled', 'card1-DP-2': 'disabled', 'card1-eDP-1': 'enabled'},
         'typec': {'port0': 'unknown', 'port1': 'unknown'}, 'attachments': [],
+        'ucsi_sinks': {f'ucsi-source-psy-controller.{port}': '0' for port in (1, 2)},
         'firmware': {mode: {'fields': fields.copy(), 'boot_s': boot + 0.002, 'mono_s': mono + 0.002, 'read_s': 0.0002}
                      for mode in api['MODES']},
         'policy': {'board': 'microsoft,denali-oled', 'acwake': 'Y', 'gmu': 'adreno_gmu',
@@ -42,8 +43,16 @@ def sample(kind, boot, mono, energy, cycles):
     }
 
 
+def extend_sleep(rows, extra_s):
+    for row in rows[4:]:
+        for obj in [row, *row['firmware'].values(), *(row['power'][name] for name in api['GAUGES'])]:
+            obj['boot_s'] += extra_s
+        for field in ('Last Exited At', 'Accumulated Duration'):
+            row['firmware']['apss']['fields'][field] += round(api['TICKS_PER_S'] * extra_s)
+
+
 def receipt():
-    return [sample('settling', 40, 40, 38600000, 0), sample('before', 100, 100, 38400000, 0),
+    rows = [sample('settling', 40, 40, 38600000, 0), sample('before', 100, 100, 38400000, 0),
             {'MESSAGE': api['ENTRY'], '__MONOTONIC_TIMESTAMP': '110000000', '_BOOT_ID': 'thisboot',
              '__REALTIME_TIMESTAMP': '110000000'},
             {'MESSAGE': api['EXIT'], '__MONOTONIC_TIMESTAMP': '112900000', '_BOOT_ID': 'thisboot',
@@ -51,6 +60,11 @@ def receipt():
             sample('first-resume', 1913, 113, 38200000, 1),
             sample('resume-plus-30s', 1943, 143, 38100000, 1),
             sample('resume-plus-60s', 1973, 173, 38000000, 1)]
+    for row in rows[4:]:
+        apss = row['firmware']['apss']['fields']
+        apss['Last Exited At'] = apss['Last Entered At'] + 1800 * api['TICKS_PER_S']
+        apss['Accumulated Duration'] = 5000 + 1800 * api['TICKS_PER_S']
+    return rows
 
 
 class BatteryCycle(unittest.TestCase):
@@ -89,6 +103,60 @@ class BatteryCycle(unittest.TestCase):
             r['power']['BAT1'][field] = val
             self.assertIn('BAT1:outside_screen_range', preflight(r))
 
+    def test_ucsi_sinks_fail_closed_but_do_not_rewrite_old_evidence(self):
+        for state in ('1', None, 'unexpected'):
+            rows = receipt()
+            rows[4]['ucsi_sinks']['ucsi-source-psy-controller.1'] = state
+            self.assertIn('ucsi_sink_online_or_unknown', preflight(rows[4]))
+            report = replay(rows)
+            self.assertFalse(report['gauges'])
+            self.assertIn('first-resume:ucsi_sink_online_or_unknown', report['flags'])
+        rows = receipt()
+        rows[1]['ucsi_sinks'].popitem()
+        self.assertIn('ucsi_sink_online_or_unknown', stability(*rows[:2]))
+        rows = receipt()
+        del rows[4]['ucsi_sinks']
+        self.assertFalse(replay(rows)['gauges'])
+        rows = receipt()
+        rows[5]['ucsi_sinks'] = {}
+        self.assertIn('resume-plus-30s:ucsi_sink_online_or_unknown', replay(rows)['flags'])
+
+    def test_percent_grid_is_not_the_displayed_percent_or_a_correction(self):
+        grid = api['percent_grid']
+        got = grid({'energy_now': '47608000', 'energy_full': '48580000', 'capacity': '97'})
+        self.assertEqual(got, {'nearest_pct': 98, 'residual_uWh': -400, 'matches': True, 'one_pct_uWh': 485800})
+        self.assertFalse(grid({'energy_now': '19050000', 'energy_full': '48580000'})['matches'])
+        self.assertTrue(grid({'energy_now': '38404000', 'energy_full': '48005000'})['matches'])
+        self.assertTrue(grid({'energy_now': '36008000', 'energy_full': '48010000'})['matches'])
+        self.assertFalse(grid({'energy_now': '36009000', 'energy_full': '48010000'})['matches'])
+        self.assertIsNone(grid({'energy_now': '48000000', 'energy_full': '0'}))
+        self.assertIsNone(grid({'energy_now': '48000001', 'energy_full': '48110000'}))
+
+    def test_one_step_at_legacy_bare_window_is_not_fine_resolution(self):
+        rows = receipt()
+        pmic = 'qcom-battmgr-bat'
+        for row, sam, energy in ((rows[0], 41700000, 41856000), (rows[1], 41500000, 41856000),
+                                 (rows[4], 41280000, 41375000)):
+            for key, now in [('BAT1', sam), (pmic, energy)]:
+                row['power'][key].update(energy_now=str(now), energy_full='48110000', capacity=str(now // 481100))
+        extend_sleep(rows, 49.32)
+        for row in rows[4:]:
+            row['power']['BAT1']['energy_full'] = row['power'][pmic]['energy_full'] = '48110000'
+        report = replay(rows)
+        self.assertEqual(report['gauges']['BAT1']['drop_uWh'], 220000)
+        self.assertNotIn('percent_grid_fit', report['gauges']['BAT1'])
+        fit = report['gauges'][pmic]['percent_grid_fit']
+        self.assertEqual(fit['steps'], 1)
+        self.assertAlmostEqual(fit['one_step_equivalent_W'], 481100 * 0.0036 / 1862.32)
+        self.assertAlmostEqual(report['gauges'][pmic]['interval_mean_W'], 481000 * 0.0036 / 1862.32)
+        self.assertIn(pmic + ':at_most_one_grid_step', report['flags'])
+        rows[4]['power'][pmic].update(energy_now='41856000')
+        report = replay(rows)
+        self.assertEqual(report['gauges'][pmic]['percent_grid_fit']['steps'], 0)
+        self.assertNotIn('interval_mean_W', report['gauges'][pmic])
+        rows[4]['power'][pmic].update(energy_now='41280000', energy_full='48000000')
+        self.assertNotIn('percent_grid_fit', replay(rows)['gauges'][pmic])
+
     def test_require_bare_and_complete(self):
         for key, val in [('typec', {}), ('attachments', ['port0-partner']),
                          ('usb', {}), ('displays', {})]:
@@ -120,6 +188,11 @@ class BatteryCycle(unittest.TestCase):
             b['power']['BAT1']['energy_now'] = value
             self.assertIn('BAT1:unstable_start', stability(a, b))
         a, b = receipt()[:2]
+        a['power']['qcom-battmgr-bat']['energy_now'] = b['power']['qcom-battmgr-bat']['energy_now']
+        self.assertEqual(stability(a, b), [])
+        a['power']['BAT1']['energy_now'] = b['power']['BAT1']['energy_now']
+        self.assertIn('BAT1:no_awake_decrement', stability(a, b))
+        a, b = receipt()[:2]
         b['power']['BAT1']['energy_full'] = '47900000'
         self.assertIn('BAT1:unstable_start', stability(a, b))
         for key, value in [('boot_id', 'other'), ('mono_s', 90), ('counters', {'success': '1', 'fail': '0'})]:
@@ -130,7 +203,7 @@ class BatteryCycle(unittest.TestCase):
     def test_legacy_missing_counter_baseline_and_gauge_disagreement(self):
         rows = receipt()[1:-1]
         for row in (rows[0], rows[3], rows[4]):
-            for k in ('policy', 'typec', 'attachments', 'irq_actions', 'firmware'):
+            for k in ('policy', 'typec', 'attachments', 'irq_actions', 'firmware', 'ucsi_sinks'):
                 del row[k]
             for name in api['GAUGES']:
                 for field in ('boot_s', 'mono_s'):
@@ -141,7 +214,7 @@ class BatteryCycle(unittest.TestCase):
         self.assertEqual(report['gauges']['BAT1']['drop_uWh'], 200000)
         self.assertEqual(report['gauges']['qcom-battmgr-bat']['drop_uWh'], 8944000)
         for flag in ('unpaired:cxsd', 'before:meter_gap_over_2pct', 'power_key_not_verified',
-                     'no_settling_pair', 'not_verified_bare', 'incomplete_follow_up'):
+                     'no_settling_pair', 'no_ucsi_input_evidence', 'not_verified_bare', 'incomplete_follow_up'):
             self.assertIn(flag, report['flags'])
         self.assertEqual(report['firmware']['cxsd'], {'status': 'missing'})
 
@@ -156,6 +229,42 @@ class BatteryCycle(unittest.TestCase):
         rows = receipt()
         rows[4]['firmware']['ddr']['fields'] = rows[1]['firmware']['ddr']['fields'].copy()
         self.assertEqual(replay(rows)['firmware']['ddr']['sample_fraction'], 0)
+
+    def test_apss_accumulated_and_last_entry_are_not_cycle_counts(self):
+        # Dec 10 archived bare screen: actual APSS fields and Linux clock delta.
+        first = {'Count': 152, 'Last Entered At': 226792165883, 'Last Exited At': 239885615171,
+                 'Accumulated Duration': 29658049976}
+        last = {'Count': 156, 'Last Entered At': 242576750967, 'Last Exited At': 278079690563,
+                'Accumulated Duration': 65161958833}
+        # Only the raw counters and elapsed sleep are historical. Per-read
+        # timestamps in this fixture are synthetic, not a residency estimate.
+        rows = receipt()
+        extend_sleep(rows, 49.123265232)
+        for row, fields in ((rows[1], first), (rows[4], last)):
+            row['firmware']['apss']['fields'] = fields
+        report = replay(rows)
+        self.assertEqual(report['firmware']['apss']['count_delta'], 4)
+        self.assertEqual(report['firmware']['apss']['duration_ticks_delta'], 35503908857)
+        self.assertAlmostEqual(report['apss_alignment']['last_closed_s'], 35502939596 / 19_200_000)
+        self.assertAlmostEqual(report['apss_alignment']['accumulated_minus_os_sleep_s'],
+                               35503908857 / 19_200_000 - 1849.123265232)
+        self.assertNotIn('apss_sleep_mismatch', report['flags'])
+
+    def test_unusable_apss_is_not_an_os_sleep_estimate(self):
+        rows = receipt()
+        new = rows[4]['firmware']['apss']['fields']
+        new['Last Entered At'] += 5 * api['TICKS_PER_S']
+        report = replay(rows)
+        self.assertEqual(report['os_sleep_s'], 1800)
+        self.assertEqual(report['apss_alignment']['last_minus_os_sleep_s'], -5)
+        self.assertIn('apss_sleep_mismatch', report['flags'])
+        new['Last Entered At'] = 150  # older than the previous closed exit (200)
+        report = replay(rows)
+        self.assertEqual(report['firmware']['apss']['status'], 'stale_or_reset_edges')
+        self.assertIsNone(report['apss_alignment'])
+        self.assertIn('no_apss_cross_check', report['flags'])
+        rows[4]['firmware']['apss']['fields'] = rows[1]['firmware']['apss']['fields'].copy()
+        self.assertIsNone(replay(rows)['apss_alignment'])
 
     def test_no_watts_on_recharge_plateau_invalid_or_changed_reference(self):
         for key, val in [('energy_now', None), ('energy_now', '38400000'), ('energy_now', '38500000'),
