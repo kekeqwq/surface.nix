@@ -417,6 +417,11 @@
             test "$(grep -cE '^[[:space:]]int temperature;' $src)" = 1
             grep -qF 'DIV_ROUND_CLOSEST((s32)val, 10)' $src
             grep -qF 'static int qcom_battmgr_sc8280xp_convert_temp(int temperature)' $src
+            # Charge threshold setters must report the firmware result instead
+            # of an unconditional 0, so a failed Surface charge-limit write is
+            # visible to userspace. rc4 and the first three patches all keep 12
+            # such returns; the two setters add one each.
+            test "$(grep -cE '^[[:space:]]+return ret;' $src)" = 14
           ''}
           ${pkgs.lib.optionalString (!upstream) ''
             src=drivers/power/supply/qcom_battmgr.c
@@ -426,6 +431,8 @@
             test "$(grep -cF 'client_gone' $src)" = 0
             grep -qF 'devm_work_autocancel' $src
             grep -qF 'DIV_ROUND_CLOSEST(val, 10)' $src
+            # ... and both charge threshold setters still swallow the result.
+            test "$(grep -cE '^[[:space:]]+return ret;' $src)" = 12
           ''}
         '';
         installPhase = ''
