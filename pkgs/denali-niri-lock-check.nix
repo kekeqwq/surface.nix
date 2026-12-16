@@ -28,7 +28,7 @@ niri.overrideAttrs (old: {
     export LIBGL_DRIVERS_PATH=${mesa}/lib/dri
     export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=1
     export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
-    testNames="replug_during_confirmed_lock relock_after_unlock lock_surface_destroyed_before_commit relock_replaces_dead_lock"
+    testNames="replug_during_confirmed_lock relock_after_unlock lock_deadline_expires_to_fallback"
     args=(test --offline --locked --lib -p niri --jobs "$NIX_BUILD_CORES"
           --no-default-features --features ${lib.concatStringsSep "," old.buildFeatures})
     cargo "''${args[@]}" --no-run
