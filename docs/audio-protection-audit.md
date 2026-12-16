@@ -4094,3 +4094,51 @@ log `trigger_time`, then rebuilt and verified at login as recorded below.
   (4,912,441,344 bytes outside the ESP). Kept Gen20 and its private recovery
   archive, the active reference boot entry and its private build state, and
   the test reports. No reboot or system switch.
+
+## Live check of the PA cap deviation (2026-12-17)
+
+The reference-render route deliberately skips the upstream PA damage cap
+(`Spkr{Left,Right} PA Volume` limited to 6), and
+`modules/denali/fullio-reference-render.nix` is part of the daily system, so
+the property is in the booted DTB. Verified on the running machine that this
+is exactly what happens:
+
+```
+$ amixer -c 0 cget numid=4          # SpkrLeft PA Volume
+  ; type=INTEGER,...,min=0,max=31
+  : values=24
+$ amixer -c 0 cset numid=4 20       # accepted: no platform_max clamp
+  : values=20
+```
+
+`max=31` and the accepted write to 20 both confirm `platform_max` is unset,
+i.e. the cap is skipped, and `values=24` is the documented reference
+operating point (+27 dB on that control scale). The digital side is
+unchanged: `numid=23 WSA WSA_RX0 Digital Volume` reports `max=81, values=81`,
+which matches the -3 dB ceiling. After the probe the control was restored to
+24 and the PCM was still `state: RUNNING`.
+
+This is a **verification, not a defect**. It matters because it means the
+speaker protection of the daily system rests on the reference route being
+selected and validated, not on the upstream damage cap.
+
+### amixer's simple names are not the kernel's control names
+
+A trap worth recording, because it made this check look alarming at first:
+
+```
+$ amixer -c 0 scontrols | grep -i volume     # -> nothing
+$ amixer -c 0 sget 'SpkrLeft PA Volume'      # -> "Unable to find"
+```
+
+`amixer`'s simple-control view drops the trailing ` Volume` when the control
+is mono with `volume-joined`, so the same kcontrol is `SpkrLeft PA` there and
+`SpkrLeft PA Volume` in the raw namespace. `snd_soc_limit_volume()` matches
+with `snd_soc_card_get_kcontrol()`, i.e. against the **raw** name, so the
+limit does apply and `amixer scontrols` is the wrong tool to decide whether
+it did.
+
+Use `amixer -c 0 controls` / `cget numid=N` for this. On this card the two
+relevant raw controls are `numid=4,12` (`Spkr{Left,Right} PA Volume`,
+min 0 max 31, 1.5 dB step, `-9.00dB` base) and `numid=23,24`
+(`WSA WSA_RX[01] Digital Volume`, min 0 max 81, 1 dB step, `-84.00dB` base).
