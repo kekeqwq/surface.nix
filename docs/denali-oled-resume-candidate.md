@@ -97,6 +97,30 @@ locker was present, and normal unlock succeeded. Status file SHA-256
 The run also emitted Fontconfig setup errors and an upstream unused-import
 warning. It tests the scene list, not text, pixels or presentation.
 
+**Two more cases now run in the same check (2026-12-17).**
+
+- *Relock after unlock*: two full lock cycles on the same client. Both must
+  wait for the surfaces, reach `Locked`, render the locker and return to
+  `Unlocked`. This catches a stale confirmation or a leaked deadline token
+  from the first cycle.
+- *Deadline expiry*: a lock requested but never confirmed by a locker must
+  still fire niri's one-second deadline, move through `Locking`, and reach
+  `Locked` on the following render pass, with every output rendering only
+  the dark-red background. This is the fallback a slow or late locker leaves
+  on screen, i.e. the scene the red flash is attributed to.
+
+Two further cases were tried and dropped as protocol-hostile rather than
+product bugs: destroying a lock surface before it commits, and destroying the
+lock object to model a dead locker. Both make the fixture's Wayland client
+hit a protocol error (`ext_session_lock_v1` object), because the server
+expects a specific destroy ordering. They are not expressible through the
+test client and were removed rather than weakened.
+
+All three cases pass natively at `7a46c1f`: the check's `result` file carries
+`replug_during_confirmed_lock ... ok`, `relock_after_unlock ... ok` and
+`lock_deadline_expires_to_fallback ... ok`, and `tests` lists the three
+names.
+
 **Two post-26.04 upstream fixes touch exactly this path, and neither is in
 our release.** Our niri is the `v26.04` tag (2026-04-25). Two later commits
 change the code that produces the dark-red fallback:
