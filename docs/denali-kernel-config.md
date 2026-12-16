@@ -254,6 +254,50 @@ these four fixes has been booted. Runtime qualification of the probe-time
 timeout remains open, as do the runtime `EAGAIN` and standby drain, which
 these fixes do not address.
 
+## PMIC ADC and the eight deferred temp-alarms (2026-12-17)
+
+15 platform devices are unbound. Most are expected (`efivars.0`, `timer`,
+`dummy-sink`), but the PMIC block is not: `c42d000.spmi:pmic@0:adc@9000`
+has no driver and eight `temp-alarm@a00` nodes sit in
+`/sys/kernel/debug/devices_deferred`.
+
+Both trace to one cause. The DTB declares the ADC as
+`qcom,spmi-adc5-gen3` with 17 channel children under
+`soc@0/arbiter@c400000/spmi@c42d000/pmic@0/adc@9000`, but only
+`CONFIG_QCOM_SPMI_ADC5` (the **gen2** driver, which matches a different
+compatible) was built. So the ADC never bound. In turn
+`qpnp_tm_probe()` calls `devm_iio_channel_get(&pdev->dev, "thermal")`, so
+every temp-alarm waits for that channel forever. The system has **no PMIC
+thermal zone and no PMIC hwmon**, while Windows does read PMIC temperature.
+
+The fix is one option, with all its dependencies already satisfied
+(`SPMI=y`, `THERMAL=y`, `REGMAP_SPMI=y`, `AUXILIARY_BUS=y`,
+`QCOM_VADC_COMMON=m`):
+
+```
+CONFIG_QCOM_SPMI_ADC5_GEN3=m
+```
+
+Enabling it makes two more options visible, which are answered explicitly
+rather than left to a default. Both are `n` on evidence: the SPMI node
+declares only `qcom,spmi-adc5-gen3` and `qcom,spmi-temp-alarm`, so
+`CONFIG_QCOM_SPMI_MBG_TM` (`qcom,spmi-mbg-tm`) and
+`CONFIG_QCOM_SPMI_ADC_TM5_GEN3` (`qcom,spmi-adc-tm5-gen3`) would load and
+bind nothing.
+
+The resolved `.config` moves from `65f5e1fc…` to
+`2e448679a533e5f20486baccb37a91aa6ec41b67c4a2e5b9742a247350d2e8b5`, and
+`denali-mainline-kconfig` passes with the `AF_UNIX_OOB` negative control.
+`denali-pmic-adc-compile-object` builds the single object on AArch64
+(28,552 B, `Machine: AArch64`) so a future drop of the option fails with the
+driver's name instead of an opaque hash mismatch.
+
+**Not deployed.** This changes the kernel config, and a new generation would
+evict the last booted entry at limit three before Gen 54 is accepted. The
+behaviour change — PMIC zones appearing, the ADC binding — is also untested
+on hardware; `adc@9000` binding and the eight temp-alarms leaving
+`devices_deferred` are the checks to run after the next deployment.
+
 ## Historical pruning baseline (next-20261120)
 
 The following dependency review and timing predate the current ZFS
