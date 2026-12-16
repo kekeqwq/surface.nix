@@ -245,13 +245,17 @@
       # modules for this exact derivation; never mix with the old -Surface ABI.
       mainlineDailyKernel = gmuAcWakeBuildOnlyKernel.override { mainlineReleaseSuffix = ""; };
       mainlineDailyPackages = dailyPkgs.linuxPackagesFor mainlineDailyKernel;
-      compileGmuObjects = kernel: name: kernel.overrideAttrs (_: {
+      compileGmuObjects = kernel: name: upstream: kernel.overrideAttrs (old: {
         pname = name;
+        postPatch = (old.postPatch or "") + pkgs.lib.optionalString upstream (
+          pkgs.callPackage ./pkgs/denali-gmu-upstream-check.nix { }
+        );
         buildFlags =
           map (object: "drivers/gpu/drm/msm/${object}.o") [
             "adreno/a5xx_gpu"
             "adreno/a5xx_preempt"
             "adreno/a6xx_gmu"
+            "adreno/a6xx_hfi"
             "adreno/a6xx_gpu"
             "adreno/a6xx_preempt"
             "adreno/a8xx_gpu"
@@ -266,12 +270,12 @@
           ++ [ "drivers/devfreq/devfreq.o" ];
         postBuild = ''
           ${pkgs.python3}/bin/python3 ${./tests/denali-gmu-bus-halt.py} \
-            drivers/gpu/drm/msm/adreno cc
+            drivers/gpu/drm/msm/adreno cc ${pkgs.lib.optionalString upstream "--shutdown-policy cx-gx-cpu --check-boot-bw"}
         '';
         installPhase = ''
           mkdir -p "$out" "$dev" "$modules"
           cd "$buildRoot/drivers/gpu/drm/msm"
-          cp adreno/a{5,6,8}xx_{gpu,preempt}.o adreno/a6xx_gmu.o adreno/adreno_device.o msm_{drv,gpu,gpu_devfreq,iommu,ringbuffer}.o "$out/"
+          cp adreno/a{5,6,8}xx_{gpu,preempt}.o adreno/a6xx_{gmu,hfi}.o adreno/adreno_device.o msm_{drv,gpu,gpu_devfreq,iommu,ringbuffer}.o "$out/"
           cp "$buildRoot/drivers/devfreq/devfreq.o" "$out/"
         '';
         postInstall = "";
@@ -612,8 +616,9 @@
             cp ${unit.unit}/${name} "$out/overrides.conf"
           '';
         # Compile the touched translation units without building a bootable kernel.
-        denali-adreno-gmu-compile-object = compileGmuObjects gmuBindingBuildOnlyKernel "denali-adreno-gmu-compile-object";
-        denali-adreno-gmu-acwake-compile-object = compileGmuObjects gmuAcWakeBuildOnlyKernel "denali-adreno-gmu-acwake-compile-object";
+        denali-adreno-gmu-compile-object = compileGmuObjects gmuBindingBuildOnlyKernel "denali-adreno-gmu-compile-object" false;
+        denali-adreno-gmu-acwake-compile-object = compileGmuObjects gmuAcWakeBuildOnlyKernel "denali-adreno-gmu-acwake-compile-object" false;
+        denali-adreno-gmu-rc7-fixes-compile-object = compileGmuObjects mainlineDailyKernel "denali-adreno-gmu-rc7-fixes-compile-object" true;
         denali-adreno-gmu-acwake-build-payload =
           let
             dtb = "qcom/x1e80100-microsoft-denali-oled.dtb";

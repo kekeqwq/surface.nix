@@ -100,10 +100,20 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare
 
 2026-12-16 用 kernel.org 两棵树的 `git ls-remote --tags --refs` 核对：正式版 v7.3，最新 RC [v7.4-rc7 `0c2bc7e7`](https://github.com/torvalds/linux/tree/0c2bc7e77f8a46125d6da37a048612fe7dd4be24)，集成树 `next-20261215`（解引用提交 `25e3826f`）。对照当前 [rc4 `b6a9fa34`](../pkgs/surface-mainline.nix) 的源码，不按日期整体换 pin。
 
-- **rc7 有可拆分的 GPU 修复。** [575c09d24b6b](https://github.com/torvalds/linux/commit/575c09d24b6b3759c4a15e6130788ac3dd7ca509) 改 GMU 关停空闲判断，从 bit 23 到覆盖 CX/GX/CPU 的 bit 30，超时从 10 到 100 ms；[0989920b0904](https://github.com/torvalds/linux/commit/0989920b0904cc27ee79dbcdc384aef49298bde3) 在 GMU 管带宽时清除启动带宽票。本机 `43050c01` 有 BCM 和多档 OPP，值得单独核对实际带宽表。原 rc4 正常 `a6xx_gmu_stop()` 已有清票，不能断言这就是睡中 2 W。离线只对涉及的四个文件做 hunk 重放，重计本地末尾 hunk 行数后，两项上游变更与相关七个本地补丁交换顺序，输出逐字节相同；未编译或实测。现有 [故障桩](../tests/denali-gmu-bus-halt.py) 将两位都定义为 bit 23，且未验证超时，升级前须先补能区分两种条件的测试。
+- **rc7 有可拆分的 GPU 修复。** [575c09d24b6b](https://github.com/torvalds/linux/commit/575c09d24b6b3759c4a15e6130788ac3dd7ca509) 改 GMU 关停空闲判断，从 bit 23 到覆盖 CX/GX/CPU 的 bit 30，超时从 10 到 100 ms；[0989920b0904](https://github.com/torvalds/linux/commit/0989920b0904cc27ee79dbcdc384aef49298bde3) 在 GMU 管带宽时清除启动带宽票。已把它们锁到单独的[对象检查](../pkgs/denali-gmu-upstream-check.nix)，未选入普通内核或 Live，见下方验证范围。
 - **不要重复回移。** rc4 原始 `drivers/soundwire/qcom.c` 加本地已锁 [6c067677192f](../pkgs/mainline-soundwire-backports.nix) 与 rc7 该文件逐字节一致；这不覆盖另外八项回移或 FullIO。rc7 的 Denali DTSI、OLED DTS、Samsung 面板、PS883x、两套电池驱动、`qcom_stats`、PCIe host、ath12k QMI/thermal 和 `q6apm.c` 与 rc4 对应原文件相同。
 - **next 有用但非无损替换。** [PS883x](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/tree/drivers/usb/typec/mux/ps883x.c?id=25e3826fd0e2526f64bf8b664a2da5ea970c2ef0) 加复位等待及清空连接状态，针对 USB 3 反插识别，不是撤电。SAM 延迟更新移到可冻结队列，不消除两表差值。Denali 的 eDP HPD 配置变化，OLED 的 enable GPIO 是从共用树移到 OLED 子树；ADSP/CDSP 第二固件名改成 `*_dtbs.elf`，与当前提取路径不兼容。next 虽已有 GMU 独立绑定，`a6xx_gmu_destroy()` 和失败路径中仍见先 `iounmap` 后 `free_irq`，不等价于本地保护。
 - **维护风险。** Gen 52 原生构建日志中 `denali-lpass-fsgen-pm-order.patch` 和 `denali-adreno-gmu-release-irqs-before-mmio.patch` 分别用了 fuzz 2 和 1。20 个 GMU 补丁中 7 个不能直接通过 `git apply --numstat`（6 个重计行数可解析，另一个 IOMMU 标题含字面 `\n`）。这不是本次启动失败；换基线前重整格式、逐文件验证结果及零模糊匹配。OpenZFS `zfs-2.4.5` 和 [master `13be206b`](https://github.com/openzfs/zfs/blob/13be206b6537c2684c32f1d72058b61542f6571a/META) 都仍写 `Linux-Maximum: 7.3`，参见 [兼容性审计](denali-openzfs-upstream.md)。
+
+### GMU 候选检查（非部署）
+
+Gen 52 上只读比对 `/sys/class/devfreq/3d00000.gpu/available_frequencies` 和 `/sys/firmware/devicetree/base/soc@0/gpu@3d00000/opp-table/opp-*`：按大端读 `opp-hz`、`opp-supported-hw` 和 `opp-peak-kBps`。对 [43050c01 的五个候选位](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/gpu/drm/msm/adreno/a7xx_catalog.c#L376-L417)，只保留与该位相交的行，再比较**整组**频率，只有 `0x4` 匹配 300–1250 MHz 的 11 档。不能将 687 或 1100 MHz 的不同分档混用。该 GPU 有 SH0/MC0/ACV，DT 只有一条 `gfx-mem`。将上述峰值按频率排序代入实际 `a6xx_gmu_build_bw_table()`，用 OPP 首个不小于目标的查找规则，得到含关闭档在内 9 档：0、2136719、3000000、6074219、8171875、10687500、12449219、14398438、16500000 kB/s。这支持 `bcms && nr_gpu_bws > 1` 可能生效，是**重建**而非读取熔丝、GMU 内存或固件实际票值。
+
+rc4 在启动 GMU 前用 OPP 投票，成功初始化后非 legacy 路径若带宽索引非零则走 HFI，跳过后续 CPU 侧 OPP 更新。第二个修复在设初始频率后撤启动票；原 `a6xx_gmu_stop()` 正常路径本来就撤票，因而首先要看**清醒**和切换边沿，不能推导睡中节省 2 W。初始频率函数没有成功返回值，HFI 调用结果也未由此路径确认；测试只证明条件与顺序，不证明固件已接管、异常路径安全或 DMA 已隔离。
+
+从本仓库锁定的 rc4 与同一日用补丁栈复现：在原生 AArch64 上用 `nix build --no-link -L --max-jobs 1 --cores 2 .#checks.aarch64-linux.denali-adreno-gmu-rc7-fixes-compile-object`，仅检查 15 个对象（含 HFI）与[故障桩](../tests/denali-gmu-bus-halt.py)，不生成启动项。两项 kernel.org 补丁的 SHA-256 锁在上述 Nix 文件。Mac 上已对相应源文件重放补丁，抽取实际 C 函数编译运行，读取同树 XML 并对 32 个单位置位逐个检查；基线 bit 23/10 ms、候选 bit 30/100 ms、带宽表和有无 BCM/有效带宽时是否撤票均通过。交叉使用两种策略、错超时、错状态位、错 XML、错档数条件和漏撤票均被拒绝。Nix 求值不是原生对象编译，本轮未在 Surface 编译或加载候选。
+
+### 外部证据与复现
 
 社区 [Fedora 报告的范围](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/README.md#status-and-scope) 主要是 **5G OLED**，并明确没有非 5G OLED 构建报告。使用其功能分解和源码做对照，不采用其整套内核、私有镜像、固件收集方式或音频策略。
 
