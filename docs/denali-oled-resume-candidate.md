@@ -78,7 +78,9 @@ client titles, EDID or live compositor connection are needed.
 **Mechanism reproduced, not a physical diagnosis.** In
 [Niri 26.04](https://github.com/YaLTeR/niri/blob/8ed0da44d974c32c6877d2f4630c314da0717ecb/src/niri.rs),
 [waiting for lock surfaces](https://github.com/YaLTeR/niri/commit/4f16be9e4d3b13925f5fb5368f4e24cba50227c6)
-covers the initial lock. A new output in an already locked session starts
+covers the initial lock. That commit is from 2025-03-13, before v25.05, so it
+is already in 26.04; it does not cover an output added to a session that is
+already locked. A new output in an already locked session starts
 without a lock surface. The [TTY backend](https://github.com/YaLTeR/niri/blob/8ed0da44d974c32c6877d2f4630c314da0717ecb/src/backend/tty.rs)
 can remove an internal output on lid close with an external CRTC present.
 The new output has to be published, bound, configured and painted by

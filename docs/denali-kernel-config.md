@@ -163,6 +163,48 @@ selected, natively compiled into a kernel or runtime-validated. The runtime
 `EAGAIN` and standby drain are separate problems and are not addressed by
 these fixes.
 
+### Later upstream q6apm fixes are already in the daily stack (2026-12-17)
+
+A follow-up sweep of `broonie/sound` `for-7.5` found four more `q6apm` fixes
+from October 2026, all of which reach `next-20261216`:
+
+| Commit | Subject |
+| --- | --- |
+| `6977822f9daca68daf4524e3ffbe8442d8595b50` | ASoC: qcom: q6apm: Fix unmap regions response handling |
+| `43c69604271d8b54c494fde70bd4a9eaab7a974d` | ASoC: qcom: q6apm: Clear the right handle on pos buffer unmap |
+| `a51c5dd7f7fc7cdf4ae28fec4a013d8418d1cb53` | ASoC: qcom: q6apm: Unmap DSP buffers before removing the topology |
+| `ef7062864c0511bba52775d0eb3aa72d886b5f3a` | ASoC: qcom: q6apm: Guard callbacks until probe data is ready |
+
+**No action needed: the daily stack already carries all four**, and in the
+first three cases an equivalent or stronger form:
+
+- Unmap response: `apm_callback()` already reads `result->opcode` and
+  `result->status` for `APM_CMD_SHARED_MEM_UNMAP_REGIONS` rather than
+  `hdr->opcode`, and already clears the handle only when `!result->status`.
+- Position-buffer handle: `__q6apm_unmap_memory_fixed_region()` already
+  takes `bool is_pos_buf`, sets `pos_mask`, and passes
+  `graph_id | pos_mask` as the token; the callback already masks the token
+  into `graph_id` plus `is_pos_buf` and clears `pos_buf_mem_map_handle`
+  separately from `mem_map_handle`. This matters here because the FullIO
+  transport is a push/pull graph with two mapped regions per graph.
+- Teardown order: `q6apm_audio_remove()` already unmaps both regions for
+  every `graph_info_idr` entry **before** `snd_soc_tplg_component_remove()`,
+  with `remove_order = SND_SOC_COMP_ORDER_LAST`. The local comment records
+  the same reason the upstream commit gives: the card core frees PCMs after
+  removing components, so `pcm_free()` would run too late.
+- Callback guard: `ef706286` is the weaker half of the problem. It only adds
+  an early `if (!apm) return 0;`, which turns a NULL dereference into a
+  **silently dropped reply**. `next` keeps that guard **and** `822f34b6`'s
+  release/acquire pair. The daily stack already has the stronger local form
+  `if (!apm || q6apm_fullio_oob_reply(apm, data)) return 0;` in
+  `apm_callback()` and `if (!prm)` in `prm_callback()`, so adopting
+  `ef706286` alone would be a regression, not a fix.
+
+So the four-patch candidate above stands unchanged: `ef706286` is not added,
+and the three unmap fixes need no backport. Only `a5d51dee`, `822f34b6`,
+`c12be8fc` and `d585740a` remain as the distinct set, which is what
+`denali-apr-composition` checks.
+
 ## Historical pruning baseline (next-20261120)
 
 The following dependency review and timing predate the current ZFS
