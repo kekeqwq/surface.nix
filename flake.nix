@@ -637,6 +637,8 @@
             ${candidate.system.modulesTree}/lib/modules/${release}/modules.cer
           printf '%s\n' "$stock" "$experiment" > "$out"
         '';
+        denali-apr-composition =
+          pkgs.callPackage ./pkgs/denali-apr-check.nix { kernel = mainlineDailyKernel; };
         denali-ps883x = ps883xChecks.replay;
         denali-ps883x-control-compile-object = ps883xChecks.control;
         denali-ps883x-idle-xo-compile-object = ps883xChecks.idleXo;
