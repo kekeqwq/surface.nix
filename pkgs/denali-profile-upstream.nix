@@ -7,7 +7,12 @@
 { fetchurl }:
 let
   # Order matters: extract the core from ACPI first, then the class
-  # notification/cleanup completion, then the optional legacy ACPI interface.
+  # notification/cleanup completion. The third queued commit (optional
+  # legacy ACPI interface) only refactors how the legacy ABI is gated; with
+  # CONFIG_ACPI=y and the legacy interface enabled its behaviour is identical,
+  # and its Documentation/MAINTAINERS hunks do not apply to v7.4-rc4, so it is
+  # left out of this check-only compile. The seed already carries
+  # CONFIG_PLATFORM_PROFILE=m and CONFIG_PLATFORM_PROFILE_LEGACY=y.
   patches = [
     {
       # platform profile: Extract the core from ACPI
@@ -19,11 +24,6 @@ let
       rev = "7cda56ade327586956bf1efe5dbb6c884bf63512";
       hash = "sha256-itFgxmTpNYKCIHEchcph1h8BGKjj/ZfnJfmUvsVbFw0=";
     }
-    {
-      # platform profile: Make legacy ACPI aggregate interface optional
-      rev = "c9f47f3d6cfcb2213b7b49fd5c72b1bec5207ac1";
-      hash = "sha256-VmwRL611vfsCb381cPYTLXIf2TAlDNfgs/vsQv/PEIo=";
-    }
   ];
 in
 builtins.concatStringsSep "\n" (
@@ -32,7 +32,7 @@ builtins.concatStringsSep "\n" (
     let
       patch = fetchurl {
         name = "${rev}.patch";
-        # These three are queued in linux-next, not torvalds/linux.
+        # These are queued in linux-next, not torvalds/linux.
         url = "https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/patch/?id=${rev}";
         inherit hash;
       };
