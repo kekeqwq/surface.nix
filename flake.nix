@@ -363,6 +363,7 @@
       gmuAcWakeIceDtbs = pkgs.callPackage ./pkgs/denali-ice-disabled-dtb-candidate.nix { dtbs = gmuAcWakeQceDtbs; };
       qceExperiment = import ./modules/denali/qce-experiment.nix {
         inherit mkPanelDtbs;
+        mkIrisDtbs = dtbs: pkgs.callPackage ./pkgs/denali-iris-dtb.nix { inherit dtbs; };
         inherit
           stockQceDtbs
           nativeQceDtbs
@@ -774,6 +775,22 @@
           tools = nixpkgs.legacyPackages.${toolSystem};
         in
         {
+          denali-iris = tools.mkShellNoCC {
+            packages = with tools; [
+              python3
+              dtc
+              ffmpeg
+              gst_all_1.gstreamer
+            ];
+            DENALI_GST_PLUGINS = tools.lib.makeSearchPath "lib/gstreamer-1.0" (
+              with tools.gst_all_1;
+              [
+                gstreamer.out
+                gst-plugins-base
+                gst-plugins-good
+              ]
+            );
+          };
           surface-live = tools.mkShellNoCC {
             packages = with tools; [
               python3

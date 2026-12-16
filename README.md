@@ -100,6 +100,14 @@ The script leaves the MSI untouched and writes a private firmware tree and hash 
 
 On boot the activation script makes the private/public firmware union available **before root coldplug**. The boot installer adds the private zap to the embedded initrd on the local ESP, outside Nix. Treat installed private UKIs as owner-only files; do not redistribute them. Use `nixos-rebuild switch --flake <system-flake>#<host>` and retain an independently verified recovery UKI. Recovery entries must not be named `nixos-*.conf` or store their payload under `/EFI/nixos/`, where the ordinary NixOS boot installer performs cleanup.
 
+## Iris video (experimental, off by default)
+
+The [Denali Iris procedure](docs/denali-iris.md) adds only the video firmware
+name and enable flag to the final guarded OLED DTB. It requires a separate
+opt-in, a matching owner-staged MBN and a normal reboot. Default MSI staging
+and Live still use three files. The VP9 software control and DTB checks pass;
+hardware decoding, application use and idle power are not yet qualified.
+
 ## Bluetooth
 
 Some Denali WCN7850 controllers report a placeholder address, so the kernel

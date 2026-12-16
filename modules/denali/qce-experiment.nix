@@ -2,6 +2,7 @@
   kernel,
   stockQceDtbs,
   mkPanelDtbs,
+  mkIrisDtbs,
   nativeQceDtbs,
   nativeQceIceDtbs,
   nativeQceIceThermalDtbs,
@@ -22,6 +23,8 @@ let
   dtbs = if variant == null then baseDtbs else variant.dtbs;
 in
 {
+  imports = [ (import ./iris.nix { inherit kernel; }) ];
+
   options.surface.devices.denali.power = {
     disableUnusedQce = lib.mkEnableOption ''
       the Denali OLED power experiment which disables the unused QCE device tree node
@@ -60,8 +63,9 @@ in
           else if cfg.power.disableUnusedUfsIce then dtbs.nativeQceIceDtbs
           else if cfg.touchscreen.native.enable then dtbs.nativeQceDtbs
           else dtbs.stockQceDtbs;
+        parent = if cfg.touchscreen.native.enable && cfg.touchscreen.native.panelRecovery then mkPanelDtbs base else base;
       in
-      if cfg.touchscreen.native.enable && cfg.touchscreen.native.panelRecovery then mkPanelDtbs base else base
+      if cfg.iris.enable then mkIrisDtbs parent else parent
     );
   };
 }

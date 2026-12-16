@@ -1,6 +1,6 @@
 # Denali OLED 整机适配与验收路线（2026-12-16）
 
-范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。没有更换内核、写设备、再次挂起或启用新功能。
+范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。没有更换内核、写设备、再次挂起或在实机启用新功能。待机配对采集器和 Iris 实验已在 Mac 实现，实机验收另计。
 
 ## 顺序与完成条件
 
@@ -73,8 +73,8 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare
 ### 1. Iris 视频编解码：优先的独立功能候选
 
 - 当前 `CONFIG_VIDEO_QCOM_IRIS=m`，`qcom-iris.ko.zst` 有 `qcom,sm8550-iris` 匹配，VideoCC 已绑定。读取 Gen 52 部署 DTB（SHA-256 `587d1a856358e562c262141da016bcf0cf2d0bb1c01c1eee363b83065e08c379`）：`/soc@0/video-codec@aa00000` 有时钟、供电域、ICC、IOMMU、OPP 和保留内存，但 `disabled` 且没有 `firmware-name`，运行树亦禁用。没有 `/dev/video*`。这与 3D 加速是不同通路。
-- [linux-next Denali DTSI](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/tree/arch/arm64/boot/dts/qcom/x1-microsoft-denali.dtsi?id=25e3826fd0e2526f64bf8b664a2da5ea970c2ef0) 和 [社区 OLED DTS](https://github.com/FadyAckad/linux-sp11/blob/b7793e2fa5ffecffc18ace2fd02472be1ef81f73/arch/arm64/boot/dts/qcom/x1e80100-microsoft-denali-oled.dts) 都选 `qcom/x1e80100/microsoft/Denali/qcvss8380.mbn`。已有官方 MSI 清单含 `SurfaceUpdate/qcdx/qcvss8380.mbn`，不是 `_pa.mbn`；现有 [提取器](../scripts/surface-install-usb.py) 只允许三件，尚未提取/校验视频固件。
-- 实施时先做显式选项、离线 allowlist、格式与哈希、缺件失败和私有部署检查。只对最终 Denali DTB 的 Iris 节点改两项，验证去掉差异后和原树一致，保留 touch、温控、FullIO、QCE/ICE。先尝试沿用现内核，不为硬解先换整棵 next。确认签名固件加载后，先比较 VP9 profile 0 测试片硬解与软解的帧数和内容，再测 H.264/H.265 格式协商、编码、实际播放器/浏览器、功耗和关闭后 runtime suspend。V4L2 节点不代表应用使用硬解。
+- [linux-next Denali DTSI](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/tree/arch/arm64/boot/dts/qcom/x1-microsoft-denali.dtsi?id=25e3826fd0e2526f64bf8b664a2da5ea970c2ef0) 和 [社区 OLED DTS](https://github.com/FadyAckad/linux-sp11/blob/b7793e2fa5ffecffc18ace2fd02472be1ef81f73/arch/arm64/boot/dts/qcom/x1e80100-microsoft-denali-oled.dts) 都选 `qcom/x1e80100/microsoft/Denali/qcvss8380.mbn`。已有官方 MSI 清单含 `SurfaceUpdate/qcdx/qcvss8380.mbn`，不是 `_pa.mbn`；[提取器](../scripts/surface-install-usb.py) 默认仍只允许三件，`--with-iris` 显式增加第四件；尚未取得第四件实物哈希或完成固件加载。
+- [Iris 实施与复现](denali-iris.md)：已实现显式选项、离线格式与哈希检查和部署前检查。对 Gen 52 的真实部署 DTB 离线试改，确认仅两项差异，撤回后排序 DTS 完全一致。Mac 软件对照 120 帧逐帧一致；日用配置及内核不变。确认签名固件加载后，先比较 VP9 profile 0 测试片硬解与软解的帧数和内容，再测 H.264/H.265 格式协商、编码、实际播放器/浏览器、功耗和关闭后 runtime suspend。V4L2 节点不代表应用使用硬解。
 
 ### 2. 手写笔：保留原生手指路径
 
