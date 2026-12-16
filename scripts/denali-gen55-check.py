@@ -20,8 +20,18 @@ THERMAL = Path('/sys/class/thermal')
 MODULES = Path('/lib/modules')
 ENTRIES = Path('/boot/loader/entries')
 SUPPLY = Path('/sys/class/power_supply')
-# Eight PMIC temp-alarm nodes ship in the DTB (pmic@1-6, 8, 9).
+# Eight PMIC temp-alarm nodes ship in the DTB (pmic@1-6, 8, 9). The DTB
+# declares 59 thermal zones; 51 register today (50 of those plus
+# qcom-battmgr-bat, which has no DT node). The nine PMIC zones below are the
+# missing ones: they wait on the alarms, which wait on the gen3 ADC's thermal
+# IIO channel.
 TEMP_ALARMS = 8
+PMIC_ZONES = ('pm8010-thermal', 'pm8550-thermal', 'pm8550ve-2-thermal',
+              'pm8550ve-8-thermal', 'pm8550ve-9-thermal',
+              'pmc8380-3-thermal', 'pmc8380-4-thermal',
+              'pmc8380-5-thermal', 'pmc8380-6-thermal')
+# The live boot registers 51 zones; these ten are the ones waiting on the ADC.
+BASELINE_ZONES = 51
 
 
 def read(path):
@@ -51,6 +61,16 @@ def deferred_names():
 
 def hwmon_names():
     return {read(h / 'name') for h in sorted(HWMON.glob('hwmon*'))} - {''}
+
+
+def zone_types(root=THERMAL):
+    """Thermal zone types; the PMIC ones only exist once the ADC binds."""
+    types = set()
+    for zone in sorted(Path(root).glob('thermal_zone*')):
+        name = read(zone / 'type')
+        if name:
+            types.add(name)
+    return types
 
 
 def boot_versions(root=ENTRIES):
@@ -86,6 +106,7 @@ def snapshot():
         'deferred': deferred,
         'hwmon': sorted(hwmon_names()),
         'thermal_zones': len(zones),
+        'zone_types': sorted(zone_types()),
         'entries': boot_versions(),
         'mem_sleep': read('/sys/power/mem_sleep'),
         'capacity': read(SUPPLY / 'BAT1' / 'capacity'),
@@ -122,11 +143,14 @@ def check(facts):
                       f'the thermal IIO channel the gen3 ADC provides: '
                       f'{", ".join(alarms)}')
 
-    pmic = [n for n in facts['hwmon'] if 'pmic' in n.lower() or 'spmi' in n.lower()
-            or 'qpnp' in n.lower()]
-    if not pmic:
-        errors.append(f'no PMIC hwmon appeared (have: '
-                      f'{", ".join(facts["hwmon"]) or "none"})')
+    # The PMIC zones are named after their DT nodes, so hwmon names follow the
+    # zone types. Matching on "pmic"/"spmi" in the hwmon name is wrong: it
+    # also hits ucsi_source_psy_pmic_glink, which is unrelated.
+    present = set(facts.get('zone_types') or [])
+    missing = [z for z in PMIC_ZONES if z not in present]
+    if missing:
+        errors.append(f'{len(missing)} PMIC thermal zone(s) still missing: '
+                      f'{", ".join(missing)}')
 
     if len(facts['entries']) != 4:
         notes.append(f'{len(facts["entries"])} boot entries, expected 4 '
@@ -161,7 +185,10 @@ def main(argv=None):
     print(f'adc@9000     : {facts["adc_driver"] or "UNBOUND"}')
     print(f'deferred     : {len(facts["deferred"])}')
     print(f'hwmon        : {", ".join(facts["hwmon"]) or "none"}')
-    print(f'thermal zones: {facts["thermal_zones"]}')
+    print(f'thermal zones: {facts["thermal_zones"]} (51 today, 60 once the ADC binds)')
+    zones = facts.get('zone_types') or []
+    found = [z for z in PMIC_ZONES if z in zones]
+    print(f'pmic zones   : {len(found)}/{len(PMIC_ZONES)}')
     print(f'boot entries : {", ".join(facts["entries"]) or "none"}')
     print(f'mem_sleep    : {facts["mem_sleep"] or "?"}')
     for note in notes:

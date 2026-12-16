@@ -18,7 +18,8 @@ def good():
         'adc5_gen3': True,
         'adc_driver': 'qcom-spmi-adc5-gen3',
         'deferred': [],
-        'hwmon': ['surface_thermal', 'pmic_adc'],
+        'hwmon': ['surface_thermal', 'pm8550_thermal'],
+        'zone_types': sorted(api['PMIC_ZONES']) + ['cpu0-0-top-thermal'],
         'thermal_zones': 51,
         'entries': ['52', '53', '54', '55'],
         'mem_sleep': 's2idle [deep]',
@@ -41,12 +42,14 @@ class Gen55Check(unittest.TestCase):
         facts['deferred'] = [f'c42d000.spmi:pmic@{n}:temp-alarm@a00'
                              for n in (1, 2, 3, 4, 5, 6, 8, 9)]
         facts['hwmon'] = ['surface_thermal']
+        facts['zone_types'] = ['cpu0-0-top-thermal']
         errors, _ = api['check'](facts)
         self.assertTrue(any('not been followed by a reboot' in e for e in errors))
         self.assertTrue(any('predates Gen 55' in e for e in errors))
         self.assertTrue(any('unbound' in e for e in errors))
         self.assertTrue(any('8 temp-alarm(s) still deferred' in e for e in errors))
-        self.assertTrue(any('no PMIC hwmon' in e for e in errors))
+        self.assertTrue(any('9 PMIC thermal zone(s) still missing' in e
+                            for e in errors))
 
     def test_wrong_driver_on_the_adc_node_is_rejected(self):
         facts = good()
@@ -80,12 +83,24 @@ class Gen55Check(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertTrue(any('expected 4' in n for n in notes))
 
-    def test_pmic_hwmon_matched_by_several_spellings(self):
-        for name in ('pmic_adc', 'spmi_adc', 'qpnp-tm'):
+    def test_pmic_zones_matched_by_their_dt_names(self):
+        # Each declared zone is required individually; a subset fails.
+        for zone in api['PMIC_ZONES']:
             facts = good()
-            facts['hwmon'] = [name]
+            facts['zone_types'] = [z for z in api['PMIC_ZONES'] if z != zone]
             errors, _ = api['check'](facts)
-            self.assertEqual(errors, [], name)
+            self.assertTrue(any('PMIC thermal zone(s) still missing' in e
+                                for e in errors), zone)
+
+    def test_ucsi_pmic_hwmon_is_not_a_pmic_thermal_zone(self):
+        # ucsi_source_psy_pmic_glink contains "pmic" but is unrelated, so a
+        # name match on it must not satisfy the check.
+        facts = good()
+        facts['hwmon'] = ['ucsi_source_psy_pmic_glink.ucsi.01']
+        facts['zone_types'] = ['cpu0-0-top-thermal']
+        errors, _ = api['check'](facts)
+        self.assertTrue(any('PMIC thermal zone(s) still missing' in e
+                            for e in errors))
 
     def test_adc5_gen3_detected_in_a_modules_tree(self):
         with tempfile.TemporaryDirectory() as temp:
