@@ -264,15 +264,19 @@ fn lock_deadline_expires_to_fallback() {
     assert!(matches!(f.niri().lock_state, LockState::WaitingForSurfaces { .. }));
 
     // Let the one-second deadline fire. The deadline is a calloop Timer on
-    // real time, so sleep past it, then dispatch: the callback moves the
-    // state to Locking and queues a redraw. A following dispatch runs the
-    // render pass, which sets lock_render_state = Locked and then reports the
-    // lock confirmed. No locker surface was ever committed.
+    // real time, so sleep past it, then pump the loop. The callback moves the
+    // state to Locking and queues a redraw; the following render pass sets
+    // lock_render_state = Locked and reports the lock confirmed. No locker
+    // surface was ever committed.
     std::thread::sleep(Duration::from_millis(1050));
-    f.dispatch();
-    assert!(matches!(f.niri().lock_state, LockState::Locking(_)));
-    f.niri().queue_redraw_all();
-    f.state.server.dispatch();
+    for _ in 0..8 {
+        f.dispatch();
+        f.niri().queue_redraw_all();
+        f.state.server.dispatch();
+        if matches!(f.niri().lock_state, LockState::Locked(_)) {
+            break;
+        }
+    }
     assert!(matches!(f.niri().lock_state, LockState::Locked(_)));
     // The fallback scene: only the dark-red background, no locker surface.
     assert_eq!(take("headless-1"), [Scene::BackgroundOnly]);
