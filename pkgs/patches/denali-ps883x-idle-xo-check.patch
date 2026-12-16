@@ -1,0 +1,145 @@
+Subject: [CHECK ONLY] usb: typec: ps883x: pair idle reset with the Denali OLED reference clock
+
+Apply after the upstream reset timing and status clearing fixes, and
+the proposed firmware handoff and balanced regulator cleanup changes.
+Keep XO through active links and transient SAFE. Drop it only where the
+driver already asserts reset and drops all supplies. A failed clock
+reacquisition unwinds the supplies without releasing reset or writing
+registers. No system sleep callbacks, role changes or VBUS control.
+
+diff --git a/drivers/usb/typec/mux/ps883x.c b/drivers/usb/typec/mux/ps883x.c
+--- a/drivers/usb/typec/mux/ps883x.c
++++ b/drivers/usb/typec/mux/ps883x.c
+@@ -81,6 +81,8 @@
+ 	enum typec_orientation orientation;
+ 	bool in_reset;
+ 	bool disable_usb4;
++	bool gate_idle_xo;
++	bool xo_enabled;
+ };
+ 
+ static bool ps883x_should_disable_usb4(void)
+@@ -164,12 +166,48 @@
+ 	regulator_disable(retimer->vdd33_supply);
+ }
+ 
++/* Probe owns XO until reset; only the Denali experiment releases it there. */
++static int ps883x_enable_xo(struct ps883x_retimer *retimer)
++{
++	int ret;
++
++	if (retimer->xo_enabled)
++		return 0;
++
++	ret = clk_prepare_enable(retimer->xo_clk);
++	if (!ret)
++		retimer->xo_enabled = true;
++
++	return ret;
++}
++
++static void ps883x_disable_xo(struct ps883x_retimer *retimer)
++{
++	if (!retimer->xo_enabled)
++		return;
++
++	clk_disable_unprepare(retimer->xo_clk);
++	retimer->xo_enabled = false;
++}
++
++/* Never add idle clock gating after an uncertain reset transition. */
++static void ps883x_check_reset(struct ps883x_retimer *retimer, int ret)
++{
++	if (ret && retimer->gate_idle_xo) {
++		dev_warn(&retimer->client->dev,
++			 "reset error %d: keeping XO across idle\n", ret);
++		retimer->gate_idle_xo = false;
++	}
++}
++
+ static void ps883x_reset(struct ps883x_retimer *retimer)
+ {
+ 	if (retimer->in_reset)
+ 		return;
+ 
+-	gpiod_set_value(retimer->reset_gpio, 1);
++	ps883x_check_reset(retimer, gpiod_set_value(retimer->reset_gpio, 1));
++	if (retimer->gate_idle_xo)
++		ps883x_disable_xo(retimer);
+ 	ps883x_disable_vregs(retimer);
+ 	retimer->in_reset = true;
+ }
+@@ -180,7 +218,7 @@
+ 	/* Let VDD IO stabilize before releasing reset */
+ 	msleep(20);
+ 
+-	gpiod_set_value(retimer->reset_gpio, 0);
++	ps883x_check_reset(retimer, gpiod_set_value(retimer->reset_gpio, 0));
+ 
+ 	/* firmware initialization delay */
+ 	msleep(60);
+@@ -201,6 +239,13 @@
+ 		ret = ps883x_enable_vregs(retimer);
+ 		if (ret)
+ 			return ret;
++
++		ret = ps883x_enable_xo(retimer);
++		if (ret) {
++			dev_err(dev, "failed to re-enable XO: %d\n", ret);
++			ps883x_disable_vregs(retimer);
++			return ret;
++		}
+ 
+ 		ps883x_release_reset(retimer);
+ 
+@@ -447,6 +492,9 @@
+ 		return -ENOMEM;
+ 
+ 	retimer->client = client;
++	retimer->gate_idle_xo = of_machine_is_compatible("microsoft,denali-oled") &&
++				of_machine_is_compatible("qcom,x1e80100") &&
++				of_device_is_compatible(dev->of_node, "parade,ps8830");
+ 
+ 	retimer->disable_usb4 = ps883x_should_disable_usb4();
+ 	if (retimer->disable_usb4)
+@@ -493,7 +541,7 @@
+ 	if (ret)
+ 		goto err_mux_put;
+ 
+-	ret = clk_prepare_enable(retimer->xo_clk);
++	ret = ps883x_enable_xo(retimer);
+ 	if (ret) {
+ 		dev_err(dev, "failed to enable XO: %d\n", ret);
+ 		goto err_vregs_disable;
+@@ -502,9 +550,11 @@
+ 	/* skip resetting if already configured */
+ 	if (regmap_test_bits(retimer->regmap, REG_USB_PORT_CONN_STATUS_0,
+ 			     CONN_STATUS_0_CONNECTION_PRESENT) == 1) {
+-		gpiod_direction_output(retimer->reset_gpio, 0);
++		ps883x_check_reset(retimer,
++				   gpiod_direction_output(retimer->reset_gpio, 0));
+ 	} else {
+-		gpiod_direction_output(retimer->reset_gpio, 1);
++		ps883x_check_reset(retimer,
++				   gpiod_direction_output(retimer->reset_gpio, 1));
+ 
+ 		ps883x_release_reset(retimer);
+ 
+@@ -550,7 +600,7 @@
+ err_switch_unregister:
+ 	typec_switch_unregister(retimer->sw);
+ err_clk_disable:
+-	clk_disable_unprepare(retimer->xo_clk);
++	ps883x_disable_xo(retimer);
+ err_vregs_disable:
+ 	ps883x_reset(retimer);
+ err_mux_put:
+@@ -570,7 +620,7 @@
+ 
+ 	gpiod_set_value(retimer->reset_gpio, 1);
+ 
+-	clk_disable_unprepare(retimer->xo_clk);
++	ps883x_disable_xo(retimer);
+ 
+ 	/* Already disabled by ps883x_reset() if the retimer is powered off */
+ 	if (!retimer->in_reset)

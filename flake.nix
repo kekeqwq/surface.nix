@@ -245,6 +245,7 @@
       # modules for this exact derivation; never mix with the old -Surface ABI.
       mainlineDailyKernel = gmuAcWakeBuildOnlyKernel.override { mainlineReleaseSuffix = ""; };
       mainlineDailyPackages = dailyPkgs.linuxPackagesFor mainlineDailyKernel;
+      ps883xChecks = pkgs.callPackage ./pkgs/denali-ps883x-check.nix { kernel = mainlineDailyKernel; };
       compileGmuObjects = kernel: name: upstream: kernel.overrideAttrs (old: {
         pname = name;
         patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
@@ -609,6 +610,9 @@
             ${candidate.system.modulesTree}/lib/modules/${release}/modules.cer
           printf '%s\n' "$stock" "$experiment" > "$out"
         '';
+        denali-ps883x = ps883xChecks.replay;
+        denali-ps883x-control-compile-object = ps883xChecks.control;
+        denali-ps883x-idle-xo-compile-object = ps883xChecks.idleXo;
         denali-wcn7850-board =
           let
             fw = "lib/firmware/ath12k/WCN7850/hw2.0";
