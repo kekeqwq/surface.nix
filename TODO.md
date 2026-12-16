@@ -10,7 +10,7 @@
 - [ ] **优先：约 8 h 裸机电池夜。** 启动回归正常后，机主选时间、保存工作、移除外电和两口附件，固定键盘姿态；按[预检和读表步骤](docs/denali-platform-qualification.md)复核电量、双表、拓扑、实际启动与当前系统、PM 基数。不沿用短测的代号或计数。就绪后尽快按实体电源键，次日按键唤醒，保持离电到 +60 s。记录连续性、耗电和各外设恢复，另选一晚独立复验。
 - [ ] **之后按证据选单变量对照。** 如需拆分日用负载，先只恢复原上口坞和 DP-2 dummy，不接 U 盘、Key 或外电，有人值守短测；另轮才单独测存储。记录开盖时内屏首帧，不专门为闪红重复挂起。
 - [ ] **有合格候选才约重启。** 先做原生构建、补丁和模块检查、ESP 空间与旧代/救援入口核对。按需要逐项验证 USB-C 对照与空闲时钟、GPU、笔或 Iris，单轮不混入多个变量。每次由机主配合正常重启、解锁及真机交互；保留已知可用代。构建通过不等于已部署或已通过睡醒回归。
-- [ ] **已备好的内核配置改动，等下一次部署窗口。** `CONFIG_QCOM_SPMI_ADC5_GEN3=m` 已写入代码并通过 kconfig（新哈希 `2e448679…`）和对象编译，但**未部署**，因为新代会顶掉限三下最旧的已启动项。DTB 把 PMIC ADC 声明为 `qcom,spmi-adc5-gen3`，之前只编了 gen2 驱动，所以 ADC 从未绑定，八个 `temp-alarm@a00` 因等不到 `thermal` IIO 通道而**永久 deferred**，整机没有 PMIC 温度区。部署并重启后要核对的就三件：`adc@9000` 有 driver、八个 temp-alarm 离开 `devices_deferred`、出现 PMIC 热区/hwmon。见[原因与依赖](docs/denali-kernel-config.md#pmic-adc-and-the-eight-deferred-temp-alarms-2026-12-17)。
+- [ ] **已备好的内核配置改动，等下一次部署窗口。** `CONFIG_QCOM_SPMI_ADC5_GEN3=m` 已写入代码并通过 kconfig（新哈希 `2e448679…`）和对象编译，但**未部署**，因为新代会顶掉限三下最旧的已启动项。DTB 把 PMIC ADC 声明为 `qcom,spmi-adc5-gen3`，之前只编了 gen2 驱动，所以 ADC 从未绑定，八个 `temp-alarm@a00` 因等不到 `thermal` IIO 通道而**永久 deferred**，所以没有 PMIC 温度区。温度**不是**无人看守：SoC 有 **51** 个热区，SAM 已经绑定 `surface_thermal`（12 路 EC 温度，但其中 `temp1`/`temp12` 稳定读 **−273.1 °C** 的 0 K 哨兵值，无 trip 点）和 `surface_fan`。真正的缺口是**电气读数**：那 17 个通道是电压/电流，没有别的来源。部署并重启后要核对的就三件：`adc@9000` 有 driver、八个 temp-alarm 离开 `devices_deferred`、出现 PMIC 热区/hwmon。见[原因与依赖](docs/denali-kernel-config.md#pmic-adc-and-the-eight-deferred-temp-alarms-2026-12-17)。
 
 ## TODO-#1：长期修复 `deep` 提前醒与高耗电
 

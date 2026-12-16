@@ -267,8 +267,29 @@ Both trace to one cause. The DTB declares the ADC as
 `CONFIG_QCOM_SPMI_ADC5` (the **gen2** driver, which matches a different
 compatible) was built. So the ADC never bound. In turn
 `qpnp_tm_probe()` calls `devm_iio_channel_get(&pdev->dev, "thermal")`, so
-every temp-alarm waits for that channel forever. The system has **no PMIC
-thermal zone and no PMIC hwmon**, while Windows does read PMIC temperature.
+every temp-alarm waits for that channel forever.
+
+**What that does and does not cost, measured rather than assumed.** The
+system is **not** blind to temperature. 51 `thermal_zone*` entries cover the SoC,
+and the Surface Aggregator stack already binds `surface_temp` to a 12-channel
+hwmon plus `surface_fan`:
+
+```
+/sys/class/hwmon/hwmon58  surface_thermal   temp1..temp12
+/sys/class/hwmon/hwmon57  surface_fan       fan1_input
+```
+
+So the gap is not thermal safety; it is the **electrical** side. The PMIC
+ADC's 17 channels are voltages and currents, and those have no other source.
+One caveat found while measuring: on `surface_thermal`, `temp1_input` and
+`temp12_input` read **-273100 mC** steadily across repeated samples — the
+0 K sentinel for "unavailable" — while the rest read 24.3–29.1 °C. They carry
+no trip points, so they are noise rather than a hazard, but they are also
+not a real reading and must not be treated as one.
+
+Windows does read PMIC temperature on top of the EC, so enabling the ADC
+closes a genuine difference; it is simply a smaller difference than "no
+thermal monitoring" would suggest.
 
 The fix is one option, with all its dependencies already satisfied
 (`SPMI=y`, `THERMAL=y`, `REGMAP_SPMI=y`, `AUXILIARY_BUS=y`,
