@@ -23,6 +23,7 @@ MODES = ('apss', 'cxsd', 'aosd', 'ddr', 'adsp')
 TICKS_PER_S = 19_200_000  # Denali X1E, not a generic Qualcomm timebase
 ENTRY, EXIT = 'PM: suspend entry (deep)', 'PM: suspend exit'
 JOURNAL_FIELDS = ('MESSAGE', '_BOOT_ID', '__MONOTONIC_TIMESTAMP', '__REALTIME_TIMESTAMP')
+TOPOLOGY_KEYS = ('usb', 'displays', 'enabled', 'typec', 'attachments', 'ucsi_sinks', 'port1_power_role')
 
 
 def read(path):
@@ -82,7 +83,7 @@ def policy():
     }
 
 
-def snapshot(kind):
+def snapshot(kind, *, dp2_only=False):
     row = {'kind': kind, 'wall': datetime.now().astimezone().isoformat(), **clock()}
     power = {}
     for name in GAUGES:
@@ -114,23 +115,44 @@ def snapshot(kind):
         typec={p.name: read(p / 'orientation') for p in typec if re.fullmatch(r'port\d+', p.name)},
         attachments=[p.name for p in typec if re.search(r'-(partner|cable|plug)', p.name)],
     )
+    if dp2_only:
+        row['requested_topology'] = 'dp2-only'
+        row['port1_power_role'] = read(SYS / 'class/typec/port1/power_role')
     return row
 
 
-def bare(row):
-    # The two hosts each expose one HS and one SS root hub. Missing is not empty.
+def topology(row, *, dp2_only=False):
+    # Both profiles exclude all non-root USB devices, including storage and FIDO keys.
     hubs = row.get('usb', {})
-    displays = [(name.split('-', 1)[1], state, row.get('enabled', {}).get(name))
-                for name, state in row.get('displays', {}).items()
-                if re.fullmatch(r'card\d+-(?:eDP|DP)-\d+', name)]
-    return (len(hubs) == 4 and all(re.fullmatch(r'usb\d+', name) for name in hubs)
+    if not (len(hubs) == 4 and all(re.fullmatch(r'usb\d+', name) for name in hubs)
             and list(hubs.values()).count(['1d6b', '0002']) == 2
-            and list(hubs.values()).count(['1d6b', '0003']) == 2
-            and len(displays) == 3
-            and ('DP-1', 'disconnected', 'disabled') in displays
-            and ('DP-2', 'disconnected', 'disabled') in displays
-            and any(('eDP-1', 'connected', v) in displays for v in ('enabled', 'disabled'))
-            and row.get('typec') == {'port0': 'unknown', 'port1': 'unknown'} and row.get('attachments') == [])
+            and list(hubs.values()).count(['1d6b', '0003']) == 2):
+        return False
+    # Ignore the non-physical writeback connector, not an unexpected second card or output.
+    displays = {k: (v, row.get('enabled', {}).get(k)) for k, v in row.get('displays', {}).items()
+                if not re.fullmatch(r'card\d+-Writeback-\d+', k)}
+    panels = [k for k in displays if re.fullmatch(r'card\d+-eDP-1', k)]
+    if len(displays) != 3 or len(panels) != 1:
+        return False
+    panel, = panels
+    prefix = panel.removesuffix('eDP-1')
+    off = ('disconnected', 'disabled')
+    if (displays[panel] not in (('connected', 'enabled'), ('connected', 'disabled'))
+            or displays.get(prefix + 'DP-1') != off):
+        return False
+    dp2 = displays.get(prefix + 'DP-2')
+    if not dp2_only:
+        return (dp2 == off and row.get('typec') == {'port0': 'unknown', 'port1': 'unknown'}
+                and row.get('attachments') == [] and 'port1_power_role' not in row)
+    # The owner identifies the dock and dummy. Do not collect EDIDs or serials.
+    return (dp2 == ('connected', 'enabled')
+            and any(row.get('typec') == {'port0': 'unknown', 'port1': v} for v in ('normal', 'reverse'))
+            and row.get('attachments') == ['port1-partner']
+            and row.get('port1_power_role') == '[source] sink')
+
+
+def bare(row):
+    return topology(row)
 
 
 def battery_errors(row, *, require_ucsi=True):
@@ -205,7 +227,7 @@ def timely(row, stamp):
         return False
 
 
-def preflight(row):
+def preflight(row, *, dp2_only=False):
     errors = battery_errors(row)
     for name in GAUGES:
         if not timely(row, row['power'].get(name)):
@@ -216,8 +238,10 @@ def preflight(row):
             errors.append('BAT1:outside_screen_range')
         if separated(row):
             errors.append('meter_gap_over_2pct')
-    if not bare(row):
-        errors.append('not_bare_or_incomplete_inventory')
+    if not topology(row, dp2_only=dp2_only):
+        errors.append('not_dp2_only_or_incomplete_inventory' if dp2_only else 'not_bare_or_incomplete_inventory')
+    if row.get('requested_topology', 'bare') != ('dp2-only' if dp2_only else 'bare'):
+        errors.append('unexpected_topology_request')
     if (not row.get('boot_id') or not row['kernel'].endswith('-Surface')
             or row['current'] != row['booted'] or not row['current'].startswith('/nix/store/')
             or row['mem_sleep'] != 's2idle [deep]' or '[none]' not in (row['pm_test'] or '').split()
@@ -241,13 +265,13 @@ def elapsed(first, last):
     return dt, awake, dt - awake
 
 
-def stability(earlier, before):
-    errors = preflight(earlier) + preflight(before)
+def stability(earlier, before, *, dp2_only=False):
+    errors = preflight(earlier, dp2_only=dp2_only) + preflight(before, dp2_only=dp2_only)
     if errors:
         return sorted(set(errors))
     dt, _, suspended = elapsed(earlier, before)
-    if not 55 <= dt <= 75 or abs(suspended) > 0.01 or any(
-            earlier[k] != before[k] for k in ('boot_id', 'current', 'kernel', 'counters', 'usb', 'displays', 'ucsi_sinks')):
+    stable_keys = ('boot_id', 'current', 'kernel', 'counters', *TOPOLOGY_KEYS)
+    if not 55 <= dt <= 75 or abs(suspended) > 0.01 or any(earlier.get(k) != before.get(k) for k in stable_keys):
         errors.append('not_one_stable_awake_minute')
     for name in GAUGES:
         a, b = (row['power'][name] for row in (earlier, before))
@@ -379,13 +403,21 @@ def replay(rows):
     dt, awake, sleep = elapsed(before, after)
     if sleep <= 0 or not before['mono_s'] <= first < last <= after['mono_s']:
         raise ValueError('invalid sleep or journal timestamps outside samples')
-    flags = stability(stable, before) if stable else ['no_settling_pair']
-    if not bare(before) or not bare(after):
+    profile = before.get('requested_topology', 'bare')
+    dp2_only = profile == 'dp2-only'
+    if (profile not in ('bare', 'dp2-only') or (dp2_only and not stable)
+            or any(r.get('requested_topology', 'bare') != profile for r in (stable, after, *later) if r)):
+        raise ValueError('unknown, mixed or unpaired topology request')
+    flags = stability(stable, before, dp2_only=dp2_only) if stable else ['no_settling_pair']
+    if dp2_only:
+        if not all(topology(r, dp2_only=True) for r in (before, after)):
+            flags.append('not_verified_dp2_only')
+    elif not bare(before) or not bare(after):
         flags.append('not_verified_bare')
     require_ucsi = bool(stable) or any('ucsi_sinks' in r for r in (before, after, *later))
     if not require_ucsi:
         flags.append('no_ucsi_input_evidence')
-    for key in ('usb', 'displays', 'typec', 'attachments', 'ucsi_sinks'):
+    for key in TOPOLOGY_KEYS:
         if after.get(key) != before.get(key):
             flags.append(key + ':changed')
     if after.get('irq_actions') != 'pmic_pwrkey' or not (after.get('last_wake_irq') or '').isdigit():
@@ -408,6 +440,8 @@ def replay(rows):
               'before_to_entry_s': first - before['mono_s'], 'exit_to_first_s': after['mono_s'] - last,
               'wake_irq': after.get('last_wake_irq'), 'irq_actions': after.get('irq_actions'),
               'firmware': counters, 'flags': flags, 'gauges': {}, 'follow_up': []}
+    if dp2_only:
+        report['requested_topology'] = profile
     errors = [r['kind'] + ':' + e for r in (before, after) for e in battery_errors(r, require_ucsi=require_ucsi)]
     flags.extend(errors)
     if not errors:
@@ -438,7 +472,7 @@ def replay(rows):
         for name in GAUGES:
             if r['power'].get(name, {}).get('energy_full') != after['power'].get(name, {}).get('energy_full'):
                 errors.append(name + ':full_reference_changed')
-        if any(after.get(k) != r.get(k) for k in ('usb', 'displays', 'typec', 'attachments', 'ucsi_sinks')):
+        if any(after.get(k) != r.get(k) for k in TOPOLOGY_KEYS):
             errors.append('topology_changed')
         if r.get('policy') and not r['policy'].get('touch_ready'):
             errors.append('touch_not_ready')
@@ -468,7 +502,7 @@ def events(stream, deadline):
     raise ValueError('no complete deep cycle within 90 awake seconds')
 
 
-def observe(out):
+def observe(out, *, dp2_only=False):
     rows = []
 
     def emit(row):
@@ -476,30 +510,36 @@ def observe(out):
         print(json.dumps(row), file=out, flush=True)
         os.fsync(out.fileno())
 
-    earlier = snapshot('settling')
+    earlier = snapshot('settling', dp2_only=dp2_only)
     emit(earlier)
-    if errors := preflight(earlier):
+    if errors := preflight(earlier, dp2_only=dp2_only):
         raise ValueError(', '.join(errors))
     print('Leave the unplugged Surface awake and untouched for one minute.', flush=True)
-    time.sleep(60)
+    time.sleep(50)
+    print('10 seconds until the final check. Stay by the power key; do not press yet.', flush=True)
+    time.sleep(10)
     journal = ['journalctl', '-k', '-b', '0', '--no-pager']
     cursor = json.loads(subprocess.check_output(journal + ['-n', '1', '-o', 'json']))['__CURSOR']
-    before = snapshot('before')
+    before = snapshot('before', dp2_only=dp2_only)
     emit(before)
-    if errors := stability(earlier, before):
+    if errors := stability(earlier, before, dp2_only=dp2_only):
         raise ValueError(', '.join(errors))
     cmd = journal + ['--after-cursor=' + cursor, '--follow', '--lines=all', '-o', 'json',
                      '--grep=^PM: suspend (entry|exit)']
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0) as follower:
         try:
-            print('Ready: press the physical power button once to suspend. Observer never requests sleep.', flush=True)
+            ready = clock()
+            age = ready['boot_s'] - before['boot_s']
+            if not (0 <= age <= 5 and abs(ready['mono_s'] - before['mono_s'] - age) <= 0.01):
+                raise ValueError('stale pre-suspend snapshot; do not press the power key')
+            print('Ready: briefly press the power key now (within 10 s). Observer never requests sleep.', flush=True)
             messages = events(follower.stdout, time.monotonic() + 90)
             for expected in (ENTRY, EXIT):
                 event = next(messages)
                 emit(event)
                 if event['MESSAGE'] != expected or event['_BOOT_ID'] != before['boot_id'].replace('-', ''):
                     raise ValueError('unexpected PM edge or boot')
-            emit(snapshot('first-resume'))
+            emit(snapshot('first-resume', dp2_only=dp2_only))
             if rows[-1]['counters'] == before['counters']:
                 raise ValueError('suspend counters did not advance')
         finally:
@@ -507,7 +547,7 @@ def observe(out):
     wake = rows[-1]['mono_s']
     for seconds in (30, 60):
         time.sleep(max(0, wake + seconds - time.monotonic()))
-        emit(snapshot(f'resume-plus-{seconds}s'))
+        emit(snapshot(f'resume-plus-{seconds}s', dp2_only=dp2_only))
     return replay(rows)
 
 
@@ -516,7 +556,11 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--replay', type=Path, metavar='JSONL', help='offline, no hardware or journal access')
     mode.add_argument('--observe', type=Path, metavar='NEW_JSONL', help='attended only; wait for manual power key')
+    parser.add_argument('--dp2-only', action='store_true',
+                        help='attended comparison: upper port DP-2 active, no USB peripherals or external power')
     args = parser.parse_args()
+    if args.replay and args.dp2_only:
+        parser.error('replay reads the requested topology from the receipt')
     try:
         if args.replay:
             report = replay([json.loads(line) for line in args.replay.read_text().splitlines()])
@@ -524,10 +568,10 @@ def main():
             if os.geteuid() != 0:
                 parser.error('root access is required for the paired debugfs and kernel journal reads')
             with os.fdopen(os.open(args.observe, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as out:
-                report = observe(out)
+                report = observe(out, dp2_only=args.dp2_only)
         else:
-            row = snapshot('check')
-            errors = preflight(row)
+            row = snapshot('check', dp2_only=args.dp2_only)
+            errors = preflight(row, dp2_only=args.dp2_only)
             print(json.dumps({'sample': row, 'errors': errors}, indent=2))
             return 1 if errors else 0
         print(json.dumps(report, indent=2, allow_nan=False))

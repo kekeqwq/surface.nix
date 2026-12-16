@@ -3,11 +3,12 @@ import io
 import json
 import os
 import runpy
+import sys
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 api = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/denali-battery-cycle.py'))
 preflight, stability, replay = (api[k] for k in ('preflight', 'stability', 'replay'))
@@ -64,6 +65,17 @@ def receipt():
         apss = row['firmware']['apss']['fields']
         apss['Last Exited At'] = apss['Last Entered At'] + 1800 * api['TICKS_PER_S']
         apss['Accumulated Duration'] = 5000 + 1800 * api['TICKS_PER_S']
+    return rows
+
+
+def dp2_receipt(orientation='normal', internal='enabled'):
+    rows = receipt()
+    for r in rows:
+        if 'kind' in r:
+            r.update(requested_topology='dp2-only', port1_power_role='[source] sink', attachments=['port1-partner'])
+            r['typec']['port1'] = orientation
+            r['displays']['card1-DP-2'] = 'connected'
+            r['enabled'].update({'card1-DP-2': 'enabled', 'card1-eDP-1': internal})
     return rows
 
 
@@ -285,6 +297,75 @@ class BatteryCycle(unittest.TestCase):
             r[key][item] = val
             self.assertTrue(preflight(r))
 
+    def test_dp2_is_a_separate_requested_profile_not_a_bare_sample(self):
+        for direction in ('normal', 'reverse'):
+            for internal in ('enabled', 'disabled'):
+                rows = dp2_receipt(direction, internal)
+                self.assertFalse(api['bare'](rows[0]))
+                self.assertIn('not_bare_or_incomplete_inventory', preflight(rows[0]))
+                self.assertFalse(stability(*rows[:2], dp2_only=True))
+                report = replay(rows)
+                self.assertEqual(report['requested_topology'], 'dp2-only')
+                self.assertEqual(report['flags'], [])
+        self.assertNotIn('requested_topology', replay(receipt()))
+        self.assertIn('not_dp2_only_or_incomplete_inventory', preflight(receipt()[0], dp2_only=True))
+        with self.assertRaisesRegex(ValueError, 'unpaired topology'):
+            replay(dp2_receipt()[1:])
+        for i in (0, 1, 4, 5, 6):
+            rows = dp2_receipt()
+            del rows[i]['requested_topology']
+            with self.assertRaisesRegex(ValueError, 'mixed'):
+                replay(rows)
+        with (patch.object(sys, 'argv', ['test', '--dp2-only', '--replay', 'unused']),
+              redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as rc):
+            api['main']()
+        self.assertEqual(rc.exception.code, 2)
+
+    def test_dp2_requires_one_active_upper_port_and_no_other_loads(self):
+        for k, v in [('port1_power_role', None), ('port1_power_role', 'source [sink]'),
+                     ('attachments', ['port0-partner']), ('attachments', []),
+                     ('attachments', ['port0-partner', 'port1-partner']),
+                     ('attachments', ['port1-cable', 'port1-partner']),
+                     ('typec', {'port0': 'normal', 'port1': 'normal'}),
+                     ('typec', {'port0': 'unknown', 'port1': 'unknown'}),
+                     ('requested_topology', 'bare')]:
+            r = dp2_receipt()[0]
+            r[k] = v
+            self.assertTrue(preflight(r, dp2_only=True), (k, v))
+        for section, key, val in [('displays', 'card1-DP-1', 'connected'), ('enabled', 'card1-DP-2', 'disabled'),
+                                  ('displays', 'card1-DP-2', 'unknown'), ('displays', 'card1-eDP-1', 'disconnected'),
+                                  ('usb', '3-1', ['0781', '557d']), ('usb', '1-1', ['0b05', '1ace']),
+                                  ('usb', 'usb3', ['1d6b', None]), ('ucsi_sinks', 'ucsi-source-psy-controller.2', '1'),
+                                  ('power', 'ADP1', {'online': '1'})]:
+            r = dp2_receipt()[0]
+            r[section][key] = val
+            self.assertTrue(preflight(r, dp2_only=True), (section, key, val))
+        for dp2 in (False, True):
+            r = (dp2_receipt if dp2 else receipt)()[0]
+            for key in ('displays', 'enabled'):
+                r[key]['card2-DP-1'] = r[key].pop('card1-DP-1')
+            self.assertTrue(preflight(r, dp2_only=dp2))
+            r = (dp2_receipt if dp2 else receipt)()[0]
+            r['displays']['card1-HDMI-A-1'] = 'connected'
+            self.assertTrue(preflight(r, dp2_only=dp2))
+
+    def test_dp2_changes_are_not_hidden_by_reconnection(self):
+        for key, field, value in [('typec', 'port1', 'reverse'), ('enabled', 'card1-eDP-1', 'disabled')]:
+            rows = dp2_receipt()
+            rows[1][key][field] = value
+            self.assertIn('not_one_stable_awake_minute', stability(*rows[:2], dp2_only=True))
+        rows = dp2_receipt()
+        rows[4]['enabled']['card1-DP-2'] = 'disabled'
+        flags = replay(rows)['flags']
+        for flag in ('not_verified_dp2_only', 'enabled:changed', 'resume-plus-30s:topology_changed'):
+            self.assertIn(flag, flags)
+        rows = dp2_receipt()
+        rows[6]['port1_power_role'] = None
+        self.assertIn('resume-plus-60s:topology_changed', replay(rows)['flags'])
+        rows = dp2_receipt()
+        rows[4]['ucsi_sinks']['ucsi-source-psy-controller.2'] = '1'
+        self.assertFalse(replay(rows)['gauges'])
+
     def test_real_boot_and_policy_not_suffix_only(self):
         for key, value in [('kernel', '7.4.0-rc4-Surface-ACWake'), ('boot_id', ''),
                            ('booted', '/nix/store/stale'), ('pm_test', 'none [devices]'),
@@ -454,25 +535,42 @@ class BatteryCycle(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'no complete'):
                 next(messages)
 
+    def test_stale_or_interrupted_final_check_never_says_ready(self):
+        for boot, mono in [(105.1, 105.1), (104, 100.1), (99, 99)]:
+            output, prompts = io.StringIO(), io.StringIO()
+            output.fileno = lambda: 33
+            with (patch.dict(api['observe'].__globals__, snapshot=Mock(side_effect=receipt()[:2]),
+                             clock=Mock(return_value={'boot_s': boot, 'mono_s': mono})),
+                  patch('os.fsync'), patch('time.sleep'), patch('subprocess.Popen') as journal,
+                  redirect_stdout(prompts), patch('subprocess.check_output', return_value=b'{"__CURSOR":"mock"}'),
+                  self.assertRaisesRegex(ValueError, 'stale pre-suspend')):
+                api['observe'](output)
+            self.assertNotIn('Ready:', prompts.getvalue())
+            journal.return_value.__enter__.return_value.terminate.assert_called_once()
+
     def test_observe_fsync_and_no_request(self):
-        rows = receipt()
-        target = api['observe'].__globals__
-        output = io.StringIO()
-        output.fileno = lambda: 33
-        follower = Mock()
-        with patch.dict(target, snapshot=Mock(side_effect=[*rows[:2], *rows[4:]]),
-                        events=Mock(return_value=iter(rows[2:4]))), patch('os.fsync') as sync, \
-                patch('time.sleep'), patch('subprocess.Popen') as journal, redirect_stdout(io.StringIO()), \
-                patch('subprocess.check_output', return_value=b'{"__CURSOR":"mock"}') as cursor:
-            journal.return_value.__enter__.return_value = follower
-            self.assertEqual(api['observe'](output)['flags'], [])
-            self.assertEqual(sync.call_count, len(rows))
-            self.assertEqual(cursor.call_args.args[0][0], 'journalctl')
-            self.assertEqual(journal.call_count, 1)
-            self.assertEqual(journal.call_args.args[0][0], 'journalctl')
-            self.assertIn('--after-cursor=mock', journal.call_args.args[0])
-            follower.terminate.assert_called_once()
-        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()], rows)
+        for dp2, rows in ((False, receipt()), (True, dp2_receipt())):
+            output, prompts = io.StringIO(), io.StringIO()
+            output.fileno = lambda: 33
+            read = Mock(side_effect=[*rows[:2], *rows[4:]])
+            follower = Mock()
+            with (patch.dict(api['observe'].__globals__, snapshot=read, events=Mock(return_value=iter(rows[2:4])),
+                             clock=lambda: {'boot_s': 100.1, 'mono_s': 100.1}),
+                  patch('os.fsync') as sync, patch('time.sleep') as wait, patch('subprocess.Popen') as journal,
+                  redirect_stdout(prompts),
+                  patch('subprocess.check_output', return_value=b'{"__CURSOR":"mock"}') as cursor):
+                journal.return_value.__enter__.return_value = follower
+                self.assertEqual(api['observe'](output, dp2_only=dp2)['flags'], [])
+                self.assertEqual(sync.call_count, len(rows))
+                self.assertEqual(cursor.call_args.args[0][0], 'journalctl')
+                self.assertEqual(journal.call_count, 1)
+                self.assertEqual(journal.call_args.args[0][0], 'journalctl')
+                self.assertIn('--after-cursor=mock', journal.call_args.args[0])
+                follower.terminate.assert_called_once()
+                self.assertEqual(wait.call_args_list[:2], [call(50), call(10)])
+                self.assertEqual(read.call_args_list, [call(r['kind'], dp2_only=dp2) for r in rows if 'kind' in r])
+            self.assertLess(prompts.getvalue().index('do not press yet'), prompts.getvalue().index('Ready:'))
+            self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()], rows)
 
 
 if __name__ == '__main__':
