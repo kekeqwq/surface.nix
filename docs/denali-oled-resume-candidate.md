@@ -118,13 +118,23 @@ in `master` alongside a Smithay upgrade (`ee50accd57`) that they depend on
 for SolidColor scanout. That makes a 26.04 backport a dependency change, not
 a small patch. They are therefore a candidate for the **next niri release**,
 not something to splice into the daily compositor now. There is also no
-claim here that they fix the observed flash. `master` still defines
-`CLEAR_COLOR_LOCKED` as `[0.3, 0.1, 0.1, 1.]` and still creates an output's
-state with `lock_surface: None`, so the dark-red fallback remains the
-documented behaviour when a new output has no lock surface yet. The two
-commits change scanout storage and scanout-state tracking, which could
-alter how that fallback reaches the panel. Reproducing the fixture against
-`master` is the way to tell, and it has not been run.
+claim here that they fix the observed flash. Comparing the two sources
+directly, the fallback is **identical in `master`**: both versions create the
+output state with `lock_surface: None`, both define
+`CLEAR_COLOR_LOCKED` as `[0.3, 0.1, 0.1, 1.]`, and both push
+`SolidColorRenderElement::from_buffer(&state.lock_color_buffer, …, Kind::Unspecified)`
+and then `return` when the locked render has no lock surface. Only
+`underlying_storage()` differs, from `None` to
+`Some(UnderlyingStorage::SolidColor(self.color))`.
+
+That change is an optimisation, not a behavioural fix: it lets the renderer
+scan a solid colour out directly instead of compositing it. Whether that
+alters the transition on freedreno is untested, and it cannot change the
+fact that a new output in a locked session has no lock surface and therefore
+gets the dark-red background. So the next niri release should **not** be
+expected to remove the fallback by itself. Reproducing the fixture against
+`master` would only show whether the scene list differs, and it has not been
+run; the source comparison above already shows the scene list does not.
 
 The scheduled server-first iteration is **one possible order**, not evidence
 of the actual locker commit, DRM submission, completed scanout or emitted
