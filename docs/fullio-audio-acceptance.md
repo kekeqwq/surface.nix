@@ -2478,3 +2478,25 @@ is **byte-identical** between rc4 and `next-20261216`, and
 `sound/soc/codecs/wsa884x.c` likewise. The PMIC ADC work therefore needs
 only the config change, and our WSA884x protection code has no upstream
 divergence to chase.
+
+### The keeper is a user unit, not a system unit
+
+Checking it with `systemctl` without `--user` reports `inactive` and
+`is-enabled` returns `not-found`, because the unit lives in the user manager:
+
+```
+$ systemctl is-active fullio-endpoint-keeper.service          # inactive  <- wrong scope
+$ systemctl --user is-active fullio-endpoint-keeper.service   # active
+$ systemctl --user show -p NRestarts --value fullio-endpoint-keeper.service   # 0
+```
+
+Its cgroup confirms it:
+`/user.slice/user-1000.slice/user@1000.service/app.slice/fullio-endpoint-keeper.service`.
+The journal tag is the bare unit name, so a `journalctl` grep for
+`fullio-endpoint-keeper` finds its output either way, which is exactly how
+the two can disagree and look contradictory.
+
+State on 2026-12-17: **active, enabled, 0 restarts**, running since
+2026-12-15 20:59:45, with the last successful arm on
+`trigger_time=52021.183754413`. That is the healthy case: one long-lived
+keeper, no restart loop.
