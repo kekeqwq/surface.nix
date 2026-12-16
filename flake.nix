@@ -641,16 +641,21 @@
               python3 -IB tests/denali-wifi-journal.py
               touch "$out"
             '';
-        denali-battery-cycle = pkgs.runCommand "denali-battery-cycle-tests" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-          mkdir scripts tests
-          cp ${./scripts/denali-suspend-readout.py} scripts/denali-suspend-readout.py
-          cp ${./scripts/denali-battery-cycle.py} scripts/denali-battery-cycle.py
-          cp ${./tests/denali-suspend-readout.py} tests/denali-suspend-readout.py
-          cp ${./tests/denali-battery-cycle.py} tests/denali-battery-cycle.py
-          python3 -IB tests/denali-suspend-readout.py
-          python3 -IB tests/denali-battery-cycle.py
-          touch "$out"
-        '';
+        denali-battery-cycle =
+          pkgs.runCommand "denali-battery-cycle-tests" { nativeBuildInputs = [ pkgs.python3 ]; }
+            ''
+              mkdir scripts tests
+              cp ${./scripts/denali-suspend-readout.py} scripts/denali-suspend-readout.py
+              cp ${./scripts/denali-battery-cycle.py} scripts/denali-battery-cycle.py
+              cp ${./scripts/denali-apss-window.py} scripts/denali-apss-window.py
+              cp ${./tests/denali-suspend-readout.py} tests/denali-suspend-readout.py
+              cp ${./tests/denali-battery-cycle.py} tests/denali-battery-cycle.py
+              cp ${./tests/denali-apss-window.py} tests/denali-apss-window.py
+              python3 -IB tests/denali-suspend-readout.py
+              python3 -IB tests/denali-battery-cycle.py
+              python3 -IB tests/denali-apss-window.py
+              touch "$out"
+            '';
         denali-fullio-suspend =
           let
             lib = dailyPkgs.lib;
