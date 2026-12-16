@@ -2366,9 +2366,9 @@ shared DSP resource driven by capture payload.
 
 ## Forward-compat: upstream removed the default channel-mapping helper (2026-12-17)
 
-The FullIO stack pins `v7.4-rc4`. When the baseline eventually moves, one
-piece of our backport will stop applying, and it is worth knowing exactly
-which and why before that happens.
+The FullIO stack pins `v7.4-rc4`. When the baseline eventually moves, part of
+our backport will stop applying, and it is worth knowing exactly which parts
+and why before that happens.
 
 `audioreach_set_default_channel_mapping()` is a **rc4** helper that fills
 `channel_map` with the conventional FL/FR (and FL/FR/LS/RS) layout. rc4's
@@ -2388,10 +2388,11 @@ Measured 2026-12-17 by applying our FullIO patch to
 `next-20261216`'s `audioreach.c` with GNU patch 2.8.1
 `--batch --forward --fuzz=0`: **hunk 5 FAILS** (the helper and its
 `EXPORT_SYMBOL_GPL`), while hunks 6–15 apply at a uniform −16 line offset.
-So this is not a semantic incompatibility with FullIO — it is one context
-block that upstream deleted. The rebase is mechanical: drop the
+In that file this is not a semantic incompatibility with FullIO — it is one
+context block that upstream deleted. The rebase is mechanical: drop the
 `audioreach_set_default_channel_mapping()` call from our hunk and let
-upstream's own channel-map computation stand.
+upstream's own channel-map computation stand. `q6apm-dai.c` is a separate
+matter; see the table below.
 
 Two facts that make this low-risk rather than alarming:
 
@@ -2400,6 +2401,37 @@ Two facts that make this low-risk rather than alarming:
   about formats we do not use.
 - Nothing here changes today's pinned stack. `v7.4-rc4` still has the
   helper, and every FullIO check still passes on it.
+
+### How much of the FullIO stack survives a baseline move
+
+Measured 2026-12-17 by laying out `next-20261216`'s copies of every file each
+patch touches and applying the **whole** patch with GNU patch 2.8.1
+`--dry-run --batch --forward --fuzz=0 -p1`:
+
+| Patch | Files | Failing hunks |
+| --- | --- | --- |
+| `lpass-micarray` | 4 | **none — all clean** |
+| `wsa-speaker-protection` | 2 | **none — all clean** |
+| `audioreach-fullio` | 9 | 5 hunks in 2 files: `audioreach.c` 1/19 (hunk 5, the removed `audioreach_set_default_channel_mapping`) and `q6apm-dai.c` 4/29 |
+| `asoc-denali-routing` | 3 | 3 of 8 hunks in `include/sound/soc-dai.h` |
+| `soundwire-transport` | 3 | 11 of 29 hunks in `drivers/soundwire/qcom.c` |
+
+A single-file spot check is **not** enough here: testing only the first target
+of each patch made `soundwire-transport` and `asoc-denali-routing` look
+clean, which they are not. The numbers above come from the full patch against
+a tree containing every one of its targets.
+
+The useful conclusion is the split. The two patches that carry our speaker
+protection and the MicArray capture work — the parts that took the longest to
+get right — are the ones that still apply verbatim. The failures sit in the
+transport/routing plumbing and in the removed channel-map helper, which is
+plumbing that upstream has been actively reworking (`c3409cbf` above,
+`d3ad9ee48425` generalising the GPR service domain, `67605cbf8dfe` adding
+topology-driven Audio IF).
+
+So a baseline move means rebasing three of five patches, not redoing the
+audio bring-up. It is still work, and it is still gated on a boot with the
+new baseline — but it is bounded.
 
 Also confirmed on the same pass: `drivers/thermal/qcom/qcom-spmi-temp-alarm.c`
 is **byte-identical** between rc4 and `next-20261216`, and
