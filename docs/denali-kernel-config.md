@@ -1,5 +1,46 @@
 # Denali OLED kernel configuration audit
 
+## Reproduce the rc4 daily configuration (2026-12-16)
+
+The source pin is Linux `b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f`,
+with the daily patch stack and the compiler from the locked
+`daily-kernel-nixpkgs` input. Use the repository, not a config copied from
+another machine. Run on AArch64 Linux, on external power:
+
+```sh
+nix build --no-link -L --max-jobs 1 --cores 2 .#checks.aarch64-linux.denali-mainline-patch-stack
+nix build --no-link -L --max-jobs 1 --cores 2 --print-out-paths .#checks.aarch64-linux.denali-mainline-kconfig
+```
+
+The second check runs the normal patched kernel's manual configuration
+phase, then `listnewconfig` on the **input**. Removing `AF_UNIX_OOB`
+must make the outstanding question visible. Finally it checks the complete
+resolved config, not just individual drivers. Its output is a text file,
+not a kernel. No MSI, previous installation, private receipt or device
+access is required. Expected SHA-256:
+
+- [Input](../pkgs/config-denali-mainline.aarch64): `0fbe8fb9f50fa9b97d30fe15cebaf92892491c387ae0630e7c9ef101da07352d`.
+- Resolved rc4 config: `65f5e1fc40801e1023e21130e8679c96dd8fbbefd54a587ec900d6009297ff2e`
+  (also verified against Gen 52's embedded and kernel development configs).
+
+The first native PS883x control object built, but Kconfig prompted 17 times
+and reported EOF on noninteractive stdin. The old seed
+`8353b827fcc8a31b7e463bef2e80a056dc0cf05167821297311b26d02be013ac`
+had the wrong ASIX symbol for rc4. The seed now records the actual
+`USB_NET_AX88179_178A=m`, `AF_UNIX_OOB=y`, `RAID6_PQ_BENCHMARK=y`
+and 14 disabled choices. These were already the resolved settings, not
+new features or fixes for power draw. The inactive cutoff seed stays
+identical except for its own module option. A changed derivation still
+requires a coherent rebuild, not reuse of old external modules. For any
+intentional config/toolchain change, review the resolved diff before
+updating the digest.
+
+## Historical pruning baseline (next-20261120)
+
+The following dependency review and timing predate the current ZFS
+installation. They are **not** instructions to install a test boot entry,
+replace an input or reproduce the old filesystem layout.
+
 `pkgs/config-denali-mainline.aarch64` targets the **native Surface test desktop** in
 `nixosConfigurations.surface`. It is not a general arm64 distro configuration.
 The benchmark is a full compile on the Surface, not an incremental Kbuild run.
@@ -39,24 +80,7 @@ built in, which covers LUKS2 and a touch-only FIDO2 token. This does not
 convert `NIXOS_ROOT`, enroll a key, or make the current generation boot a
 Btrfs root. Do not point `fileSystems` at LUKS/Btrfs until that volume exists.
 
-## Build and checks
-
-On the Surface use the proxy for both Nix client and daemon. Preload sources
-and build dependencies, but not the kernel outputs. Run from the audited
-main flake, pointing at the hardware checkout if not yet published:
-
-```sh
-bash ~/Repos/surface.nix/scripts/time-full-build.sh ~/Repos/flakes ~/surface-build-timing/new
-```
-
-The script rejects existing kernel outputs, disables kernel substitutes and
-remote builders, and measures kernel plus desktop closure/boundary check time.
-The acceptance threshold is under **600 seconds** with a prepared dependency
-store; this is hardware-specific, not a promise for a cold Nix store. Then run
-`tests/denali-kernel-config.py` against the built kernel's resolved `.config`
-and an evaluated feature audit, and boot a one-shot UKI to check the real
-screen, GPU, input, networking, and firmware. Build time alone is not boot or
-hardware acceptance.
+## Historical build timing
 
 On the 12-core Surface with prepared dependencies and no compiler cache,
 `next-20261120` completed the full kernel build in **514 s** and the system

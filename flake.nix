@@ -542,6 +542,33 @@
           echo 'be1b830bcd0d861dabc7ec456300b9086ab7169fc8cb83fe340f44f1444db8ca  postimages.sha256' | sha256sum -c -
           cp postimages.sha256 "$out"
         '';
+        # Use the pinned, patched source and its normal manual-config phase.
+        # listnewconfig must inspect the seed, not the already resolved .config.
+        denali-mainline-kconfig = mainlineDailyKernel.overrideAttrs (_: {
+          pname = "denali-mainline-kconfig";
+          buildPhase = ''
+            seed=${./pkgs/config-denali-mainline.aarch64}
+            checkNew() {
+              make -s "''${makeFlags[@]}" KCONFIG_CONFIG="$1" listnewconfig
+            }
+            checkNew "$seed" > "$buildRoot/new-options"
+            if grep '^CONFIG_' "$buildRoot/new-options"; then
+              echo 'Denali kernel config has unanswered options' >&2
+              exit 1
+            fi
+            # Negative control: the test must notice even a default-y prompt.
+            grep -v '^CONFIG_AF_UNIX_OOB=' "$seed" > "$buildRoot/missing-option"
+            checkNew "$buildRoot/missing-option" > "$buildRoot/negative-control"
+            grep -Fx 'CONFIG_AF_UNIX_OOB=y' "$buildRoot/negative-control"
+            echo "65f5e1fc40801e1023e21130e8679c96dd8fbbefd54a587ec900d6009297ff2e  $buildRoot/.config" | sha256sum -c -
+          '';
+          installPhase = ''
+            mkdir -p "$dev" "$modules"
+            cp "$buildRoot/.config" "$out"
+          '';
+          postInstall = "";
+          dontFixup = true;
+        });
         denali-deep-ac-wake-compile =
           mainlineDailyPackages.callPackage ./pkgs/denali-deep-ac-wake-compile.nix { };
         denali-deep-ac-wake-selection =
