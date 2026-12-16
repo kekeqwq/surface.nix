@@ -190,6 +190,18 @@ sudo -n python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-b
 
 实机有 POS 平板模式开关、`/dev/fastrpc-adsp`，本地 Linux QRTR 名称表已登记 `(service=400, instance=1, node=5)`，对应 SSC；**不是已读到加速度**。普通 IIO 无设备。MSI 的 `SurfaceUpdate/prosnscfgcrd/` 含 65 个 JSON、`json.lst` 和 `sns_reg_config`。不能靠只装 `iio-sensor-proxy` 或直接接管 DSP 的总线解决。
 
+**硬件/内核侧已核实无传感器节点（2026-12-17）**：
+
+- IIO 设备数 **0**（`/sys/bus/iio/devices/` 为空；无加速度计、无环境光）。
+- Denali DTSI（`x1-microsoft-denali.dtsi`）只引用 `&remoteproc_adsp` 和 `&remoteproc_cdsp` 两个 remoteproc；**没有 SLPI/SSC 节点**，也没有任何 `imu`/`accel`/`light`/`prox`/`sensor` 节点。
+- 上游 `next-20261216` 的同一 DTSI 也**只有 adsp/cdsp**（1108/1115 行，rc4 1406 行 vs next 1410 行，节点集无新增）；base `x1e80100.dtsi` 在任何树里都**没有 remoteproc_* 节点**（板级文件负责），也没有 SLPI 驱动在 `drivers/remoteproc/` 里。也就是说上游目前没有为 Denali/X1E80100 声明任何传感器硬件。
+- 四个 TID=2 SAM 实例（`01:15:02:01:00`/`02:00`/`03:00`/`05:00`）全部绑定 `surface_hid`，对应的四个 HID 设备（`045E:09AE` 键盘、`09AF` 触控板/鼠标、`09B0` 键盘、`09D3` SAM 聚合器）的 report descriptor 里**都没有 usage page 0x20（Sensor）**。唯一无输入节点的 `09D3` 用途页是 `0xFF00`/`0xFF0B` 厂商自定义，用 `hid-generic`。
+- SAM 注册表（`surface_aggregator_registry.c`）：`microsoft,denali` 用 `ssam_node_group_sp11`，这个组里**没有 `ssam_node_hid_sam_sensors`**（`sl6`/`sls1` 组才有）；该节点的 UID 是 `ssam:01:15:01:06:00`（**TID=1**），而实机 SAM 只暴露 TID=2 的四个实例。
+
+结论：自动旋转要的加速度计、环境亮度要的 AMC，**在当前上游 Surface 平台驱动 + 内核 DTS 里对 Denali 就没有注册传感器节点**。这不是少开某个 `CONFIG_`，换配置/补选项变不出来；要动就得改 SAM 注册表（往 `ssam_node_group_sp11` 加传感器节点）或板级 DTS 加 sensor 节点，属于上游行为变更，风险高于收益，且无公开的传感器寄存器/校准可复现。因此记为**观察项**，不作为待办；真正的传感器路径仍卡在上游未提供，而不是本地配置。
+
+**上游没有 Qualcomm 传感器 IIO 驱动（2026-12-17）**：`next-20261216` 的 `drivers/iio/`（含 `accel/`、`magnetometer/`、`light/`、`proximity/`、`pressure/`、`gyro/`、`temperature/`、`humidity/`、`chemical/`、`position/`）里**没有任何 QCOM/SSL/ADSP 传感器驱动符号**（逐目录查 Kconfig 均无 `config IIO_*QCOM*`）。内核唯一的 QCOM IIO 是 ADC（`qcom-spmi-adc5*`、`qcom-vadc*`、`qcom-pm8xxx-xoadc` 等），不是惯性/光/磁传感器。也就是说：即使把传感器节点加进 DTS，**也没有现成驱动可绑定**，除非走 ADSP 传感器框架（QRTR service 400 / libssc over fastrpc）的用户态方案——正是下段 MSI 路径。
+
 [5G OLED 方案](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sensors.md) 使用按机导出的注册表和校准，报告拒写曾导致 ADSP 崩溃循环；[LCD 方案](https://github.com/GeneralPawz/sp11-sensors/tree/46f434e7c1d0ace1d79f41d04e79abbfb6b48e19) 报告用驱动包和独立可写 persist 可工作，但 SoC 不同。先离线验证 MSI-only 初始化、换行、路径限制、原子改名、缺件和失败退出；不复制异机校准、冒用 SoC ID、停 ADSP 或盲启 daemon。无可复现的安全初始化就不进日用。
 
 先拿到可信 lux 和方向数据，再用 libssc、支持 SSC 的代理、POS 和 Niri 联动，只旋转内屏与对应输入，保留方向锁。睡前必须有界停止传感器流、醒后按需恢复，复查音频、电池、网络与待机，不能靠不断重启代理维持工作。
