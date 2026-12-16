@@ -298,6 +298,23 @@ behaviour change — PMIC zones appearing, the ADC binding — is also untested
 on hardware; `adc@9000` binding and the eight temp-alarms leaving
 `devices_deferred` are the checks to run after the next deployment.
 
+### The other unbound devices, and why they stay that way
+
+Two more of the 15 deserve an explicit answer.
+
+`10c3000.rng` is unbound because `CONFIG_HW_RANDOM_QCOM` is not set. That is
+**not** a defect: the system already uses `smccc_trng`, and
+`rng_quality` reads **1024**, the same value `QCOM_TRNG_QUALITY` defines. The
+DTB node lists `qcom,x1e80100-trng` then `qcom,trng`, and `qcom-rng.c`
+matches only the latter, so enabling the option would bind the block and add
+it to `rng_available` without changing the default source (tie at 1024,
+SMCCC registers first). Entropy is correct today, so this is left alone
+rather than bundled into the same config change as the PMIC ADC.
+
+`10001000.ctcu` and `c42d000.spmi:pmic@N:temp-alarm@a00` are covered above
+or by their parents; `efivars.0`, `rtc-efi.0`, `timer` and `dummy-sink` are
+normal on an EFI-booted AArch64 system.
+
 ## Historical pruning baseline (next-20261120)
 
 The following dependency review and timing predate the current ZFS
