@@ -29,14 +29,17 @@ niri.overrideAttrs (old: {
     export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=1
     export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
     testNames="replug_during_confirmed_lock relock_after_unlock lock_deadline_expires_to_fallback"
+    printf '%s\n' $testNames > names
     args=(test --offline --locked --lib -p niri --jobs "$NIX_BUILD_CORES"
           --no-default-features --features ${lib.concatStringsSep "," old.buildFeatures})
     cargo "''${args[@]}" --no-run
-    for testName in $testNames; do
+    # Accumulate every test's output; tee would overwrite the previous one.
+    : > result
+    while read -r testName; do
       name="tests::denali_lock::$testName"
-      timeout 30 cargo "''${args[@]}" -- --exact "$name" --test-threads=1 | tee result
+      timeout 30 cargo "''${args[@]}" -- --exact "$name" --test-threads=1 >> result
       grep -Fx "test $name ... ok" result
-    done
+    done < names
     runHook postBuild
   '';
   # Only save the test statuses. No runtime output from the test build.
@@ -44,11 +47,13 @@ niri.overrideAttrs (old: {
   doInstallCheck = false;
   installPhase = ''
     mkdir -p "$out" "$doc"
-    for testName in $testNames; do
+    # names is a build artefact, so recreate the list here.
+    printf '%s\n' replug_during_confirmed_lock relock_after_unlock \
+      lock_deadline_expires_to_fallback > "$out/tests"
+    while read -r testName; do
       name="tests::denali_lock::$testName"
-      grep -Fx "test $name ... ok" result > "$out/result"
-      printf '%s\n' "$name" >> "$out/tests"
-    done
+      grep -Fx "test $name ... ok" result >> "$out/result"
+    done < "$out/tests"
   '';
   postInstall = "";
   dontFixup = true;
