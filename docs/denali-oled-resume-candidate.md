@@ -136,6 +136,34 @@ expected to remove the fallback by itself. Reproducing the fixture against
 `master` would only show whether the scene list differs, and it has not been
 run; the source comparison above already shows the scene list does not.
 
+### A configuration lever exists, with a real cost
+
+`should_disable_laptop_panels()` in `src/backend/tty.rs` only returns true
+when **all** of these hold: the lid is closed, `debug.keep_laptop_panel_on_when_lid_is_closed`
+is false, and some non-laptop connector is present in the DRM scanner. So
+setting that flag makes niri keep eDP alive while the lid is closed, and the
+output is then never torn down and never has to be reconstructed.
+
+It is called from two places that matter here. The per-CRTC cleanup path
+(around line 1081) disables panels that `should_disable` rejects. The other
+is `on_output_config_changed()` (around line 2373): when the session is
+inactive it only sets `update_output_config_on_resume`, and
+`on_session_event()` re-runs `on_output_config_changed()` once the session
+becomes active again (around line 722). That is the path that runs on wake,
+which is why the flash needs an external display present: without one,
+`should_disable_laptop_panels()` is false anyway and eDP survives.
+
+This is the only lever found so far that removes the reconstruction cycle
+**structurally** rather than trying to hide its first frame. It is not
+enabled, for three reasons. It sits under `debug`, so upstream treats it as
+a diagnostic and the option has existed since 0.1.10 without being promoted.
+Keeping the panel enabled while the lid is closed means the OLED stays lit
+for every headless session, which costs power and risks burn-in on the exact
+display we are trying to qualify for battery life. And it diverges from the
+laptop behaviour Windows and every other compositor use. Whether it is worth
+it is an owner decision about the dummy-DP-2 Sunshine setup, not something
+to switch on silently.
+
 The scheduled server-first iteration is **one possible order**, not evidence
 of the actual locker commit, DRM submission, completed scanout or emitted
 light. A transient fallback need not mean locker death. Keep authenticated

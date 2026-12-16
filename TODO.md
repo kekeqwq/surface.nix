@@ -19,6 +19,7 @@
 - 原装 Surface Connect 外电七次提前返回（实睡约 4 h 16 min～5 h 27 min）。Gen 22 的 LPASS → 电池 `0x81` 是 Linux 首先看见的投递，不是固件唤醒原因。12 月 7 日取消订阅后仍在 **03:42** 合盖醒，**08:07** 才开盖；该实验不再重复。[AC 夜时间线与否定结果](docs/denali-early-wake-route.md)。
 - 11 月 30 日纯电池 `deep` **6 h 45 min、47.520 → 30.990 Wh、约 2.448 W**，直到电源键唤醒：没有早醒也能很耗电。另一配置的 36 min / ~0.38 W 不能替代同栈长测。[两组功耗记录](docs/denali-power-touch-no-reboot.md#overnight-battery-deep-on-mainline-and-zfs-2026-11-30)。
 - 已保留 [OLED 点亮后再用剩余 A1 重试的触控恢复](docs/denali-oled-resume-candidate.md)，有过机主手指实测。内屏在开盖亮起瞬间闪红单列；DP-2 是 Sunshine 无头输出，无外屏视觉对照。仅内屏的两次断电仍提前醒，但开盖均未红闪。12 月 16 日 Gen 52 裸机按键醒后机主反馈一切正常、未见闪红；**没接外屏，不算闪红已修复**。[三次红闪的日志与 Niri 隔离复现](docs/denali-oled-resume-candidate.md#locked-output-reconnection)：锁屏期间重建内屏时可以先出现暗红背景，尚无实机提交或扫描输出证据。跨屏鼠标移动的非红闪烁另查，不改唤醒策略来掩盖。
+- [ ] **闪红的取舍需要你定。** 源码里只有一个能把重建周期**从结构上去掉**的开关：`debug.keep-laptop-panel-on-when-lid-is-closed`。它在 26.04 里判断为“合盖 + 未开此开关 + 有非内屏连接器”时才会拆内屏，而 `on_resume` 就在恢复时调用它，所以只有接外屏才会闪。打开后内屏不再被拆，也就不再重建。代价是：合盖且外屏在时 OLED 会**一直亮着**（功耗与烧屏，正撞我们正在量的电池目标），且上游把它放在 `debug` 下，Windows 也不这样做。没有开关，也没接外屏时不会闪。要不要为了 Sunshine 无头场景接受这个代价，你定；不定就继续只记录。
 - **可能隐患（偶发、难复现，暂只观察）**：曾在清醒使用时无正常关机记录而重启；另一次在执行 `sudo poweroff` 后约 16 秒启动新内核，未能确认曾彻底断电。两件事不并案，也不算已证实关机后自行开机。下次正常关机时观察屏幕是否熄灭后立即重亮；不专门复现。[取证记录](docs/denali-awake-reset-diagnostics.md)。
 
 **按条件逐项执行（不是今晚全做）**
