@@ -321,20 +321,38 @@ on hardware; `adc@9000` binding and the eight temp-alarms leaving
 
 ### The other unbound devices, and why they stay that way
 
-Two more of the 15 deserve an explicit answer.
+A full census of every unbound device on the booted system, taken
+2026-12-17. Nothing outside this list is unbound.
 
-`10c3000.rng` is unbound because `CONFIG_HW_RANDOM_QCOM` is not set. That is
-**not** a defect: the system already uses `smccc_trng`, and
-`rng_quality` reads **1024**, the same value `QCOM_TRNG_QUALITY` defines. The
-DTB node lists `qcom,x1e80100-trng` then `qcom,trng`, and `qcom-rng.c`
-matches only the latter, so enabling the option would bind the block and add
-it to `rng_available` without changing the default source (tie at 1024,
-SMCCC registers first). Entropy is correct today, so this is left alone
-rather than bundled into the same config change as the PMIC ADC.
+**Platform devices (14):**
 
-`10001000.ctcu` and `c42d000.spmi:pmic@N:temp-alarm@a00` are covered above
-or by their parents; `efivars.0`, `rtc-efi.0`, `timer` and `dummy-sink` are
-normal on an EFI-booted AArch64 system.
+- `10c3000.rng` is unbound because `CONFIG_HW_RANDOM_QCOM` is not set. That is
+  **not** a defect: the system already uses `smccc_trng`, and
+  `rng_quality` reads **1024**, the same value `QCOM_TRNG_QUALITY` defines. The
+  DTB node lists `qcom,x1e80100-trng` then `qcom,trng`, and `qcom-rng.c`
+  matches only the latter, so enabling the option would bind the block and add
+  it to `rng_available` without changing the default source (tie at 1024,
+  SMCCC registers first). Entropy is correct today, so this is left alone
+  rather than bundled into the same config change as the PMIC ADC.
+- `c42d000.spmi:pmic@0:adc@9000` and its eight
+  `c42d000.spmi:pmic@N:temp-alarm@a00` children: the gen3 ADC fix above.
+- `10001000.ctcu`, `efivars.0`, `rtc-efi.0`, `timer` and `dummy-sink` are
+  normal on an EFI-booted AArch64 system; `10001000.ctcu` is the cluster
+  timer unit that needs no driver.
+
+**Surface aggregator (1):** `ssam:01:03:01:00:01`, the platform-profile
+TMP/SAM instance, covered by the section below.
+
+**Everything else is bound.** The two PS883x retimers (`i2c-1-0008`,
+`i2c-3-0008`, both `parade,ps8830` under `soc@0/geniqup@bc0000/i2c@b8c000`
+and `…b9c000/typec-mux@8`) bind `ps883x_retimer`. The only SPI device,
+`spi0.0` (`spi:mshw0485`), binds `mshw0485-touch`, the native finger path.
+The `i2c-N` entries themselves are controller adapters, not devices, and do
+not take a device driver. WLAN, NVMe, audio, GPU, touch, keyboard, the
+battery/AC pair and all 51 thermal zones (none with an `unknown` type) are
+present and working. Of the eleven SAM instances, ten are bound and only
+`01:03:01:00:01` is not.
+
 
 ## Platform profile is blocked by the ACPI core, not by the device (2026-12-17)
 
