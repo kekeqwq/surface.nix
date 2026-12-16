@@ -35,6 +35,61 @@ requires a coherent rebuild, not reuse of old external modules. For any
 intentional config/toolchain change, review the resolved diff before
 updating the digest.
 
+## Gen 55 deployment: the ADC gen3 module, and a retention fix (2026-12-17)
+
+Gen 55 was built and switched on 2026-12-17. It carries exactly one
+deployed-behaviour change — `CONFIG_QCOM_SPMI_ADC5_GEN3=m` — plus a boot
+retention fix that had to land first.
+
+### The retention hazard this deployment exposed
+
+Three generations existed (`configurationLimit = 3`) and **Gen 52, the
+oldest, is the one currently booted**. Deploying Gen 55 under the old limit
+would have pruned the UKI of the running system mid-switch, leaving the
+machine booting from a generation whose payload had just been deleted.
+
+So `flakes` `ac4eafd` raised the limit to 4, which keeps the booted
+generation plus three rollback entries. The ESP arithmetic was checked
+first: each generation UKI is about 55 MiB (Gen 52 56.2, Gen 53 and 54
+54.7), the ESP also holds 134 MiB of `Image`/`initrd` files that **no boot
+entry references**, and 309 MiB of 888 MiB was in use. Four UKIs project to
+about 361 MiB used and 527 MiB free.
+
+`configurationLimit` is baked into `systemd-boot-builder.py` at **build**
+time, so the new generation's own builder prunes to four and Gen 52 survives
+in a single switch — no two-step dance was needed.
+
+### Result
+
+```
+before: booted Gen 52, current Gen 54, 3 entries, ESP 579M free
+after : booted Gen 52, current Gen 55, 4 entries, ESP 458M free
+entries: 55 (default), 54, 53, 52 (selected)
+```
+
+- **Gen 52's UKI survived** (`generation-d32612a5…efi`, 56.2 MiB, still
+  present), which is the whole point of the change.
+- ESP went from 579 MiB to 458 MiB free — 121 MiB, close to the 56 MiB
+  predicted for one UKI plus systemd-boot's staging copy.
+- 0 failed units, `mem_sleep` still `s2idle [deep]`, suspend 2/0, touch
+  `mshw0485-touch`, eDP connected, WLAN connected, all four ZFS datasets
+  mounted, ALSA card 0 with MultiMedia1 playback and MultiMedia3 capture.
+
+### The ADC fix is verified present but not yet running
+
+The new closure contains `qcom-spmi-adc5-gen3.ko.zst`; Gen 54 and Gen 52 do
+**not**. Because the running kernel is still Gen 52's, the three runtime
+checks cannot pass yet and were not reported as passing:
+
+| Check | State |
+| --- | --- |
+| `c42d000.spmi:pmic@0:adc@9000` bound | still UNBOUND (old kernel) |
+| eight `temp-alarm@a00` out of `devices_deferred` | still 8 deferred |
+| PMIC thermal zone / hwmon appears | absent; 51 zones, none PMIC |
+
+These are **post-reboot** checks. A switch changes what will boot, not what
+is running.
+
 ## Gen 54 deployment (2026-12-16)
 
 The formal host at `flakes` `8aedf280c84cfeb1af0bad1232689a72e3083ef4`
