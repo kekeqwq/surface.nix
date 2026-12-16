@@ -350,13 +350,15 @@
         postBuild = ''
           ${pkgs.lib.optionalString upstream ''
             # Only markers absent before the patch are asserted by presence.
+            # postBuild runs in the source dir; built objects live under
+            # $buildRoot because the kernel uses O=$buildRoot.
             grep -qF 'class_register(&platform_profile_class)' drivers/platform/profile/core.c
             grep -qF 'platform_profile_compat_kobj' drivers/platform/profile/core.c
-            # The legacy ACPI aggregate interface is now optional and compiled
-            # alongside the same module; the class must still init without ACPI.
-            test -f drivers/platform/profile/acpi.o
+            # The legacy ACPI aggregate interface is still compiled alongside
+            # the same module; the class must still init without ACPI.
+            test -f "$buildRoot/drivers/platform/profile/acpi.o"
             # The ACPI-gated core must be gone.
-            test ! -f drivers/acpi/platform_profile.o
+            test ! -f "$buildRoot/drivers/acpi/platform_profile.o"
           ''}
           ${pkgs.lib.optionalString (!upstream) ''
             # Negative control: the unpatched core still carries the gate that
