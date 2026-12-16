@@ -57,3 +57,25 @@ Surface 已正式使用 `deep`，不回退到 `s2idle`，不启用磁盘休眠�
 - 早期基线曾验证 85°C 被动温控配置；此后安装的分级温控和实测见[温控记录](docs/denali-power-touch-no-reboot.md)。醒后短时 FullIO/MicArray 双工已实测；已配对蓝牙设备重连、HHKB 等完整外设矩阵未留齐证据。活动音频或无法关闭的播放 PCM 仍可使单次挂起被安全拒绝。
 
 详细数据见 [电源与唤醒记录](docs/denali-power-touch-no-reboot.md)和 [固件诊断记录](docs/denali-standby-firmware-case.md)。
+
+## ⚠ Charge-limit probe left firmware in a new state (2026-12-17)
+
+While probing the Surface charge-limit parity feature I wrote
+`charge_control_end_threshold` and discovered the driver has **no disable
+path**: `qcom_battmgr_set_charge_control()` always sends `enable=1`, and the
+sysfs threshold attributes cannot express "off". The original readback `0/0`
+was the driver's zero-initialized "no limit configured" cache, not a read
+firmware value (the Denali DTS wires no `charge_limit_*` nvmem cells, so
+`thresholds_init()` never runs). I restored the closest practical equivalent,
+**95/100** (charge to full, 5 % resume hysteresis), which is functionally the
+normal charging behaviour.
+
+This is a **firmware state change that outlives the process**. It must be
+verified after the next reboot:
+- If the firmware persists it, the battery will still use 95/100 and the
+  driver cache will read 0/0 at boot (the cache is not a firmware read).
+- If it does not persist, the firmware returns to its power-on default.
+
+Either outcome is benign (charge to full either way), but the state is not
+what it was before the probe. Do not assume `0/0` is recoverable — there is
+no API for it.
