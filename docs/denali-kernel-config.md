@@ -81,14 +81,29 @@ The new closure contains `qcom-spmi-adc5-gen3.ko.zst`; Gen 54 and Gen 52 do
 **not**. Because the running kernel is still Gen 52's, the three runtime
 checks cannot pass yet and were not reported as passing:
 
-| Check | State |
+| Check | State now |
 | --- | --- |
-| `c42d000.spmi:pmic@0:adc@9000` bound | still UNBOUND (old kernel) |
-| eight `temp-alarm@a00` out of `devices_deferred` | still 8 deferred |
-| PMIC thermal zone / hwmon appears | absent; 51 zones, none PMIC |
+| `c42d000.spmi:pmic@0:adc@9000` bound to `qcom-spmi-adc5-gen3` | UNBOUND |
+| eight `temp-alarm@a00` out of `devices_deferred` | 8 still deferred |
+| nine PMIC thermal zones present | 0 of 9 |
+
+The third check was previously written as "PMIC thermal zone / hwmon
+appears", which was too vague to test. Measured precisely on 2026-12-17:
+the DTB declares **59** thermal zones, **51** register today, and the nine
+that do not are `pm8010-thermal`, `pm8550-thermal`, `pm8550ve-2/-8/-9-thermal`
+and `pmc8380-3/-4/-5/-6-thermal`. (`50` of the registered zones plus
+`qcom-battmgr-bat`, which has no DT node, make up the 51; once the ADC binds
+the count should reach **60**.)
+
+The hwmon names are *not* the evidence: `thermal_hwmon.c` copies the zone
+type into the hwmon name, so a zone-name match is the real test, and matching
+`pmic` in an hwmon name would also hit `ucsi_source_psy_pmic_glink`.
 
 These are **post-reboot** checks. A switch changes what will boot, not what
-is running.
+is running. `scripts/denali-gen55-check.py` gathers all three read-only and
+separates them from context that must not be read as a pass; it is tested
+with 13 cases and supports `--check <saved-json>` so the logic is verifiable
+without the hardware.
 
 ## Gen 54 deployment (2026-12-16)
 
