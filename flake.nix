@@ -672,6 +672,7 @@
               python3 -IB tests/denali-wifi-journal.py
               touch "$out"
             '';
+        denali-niri-lock-scene = pkgs.callPackage ./pkgs/denali-niri-lock-check.nix { };
         denali-battery-cycle =
           pkgs.runCommand "denali-battery-cycle-tests" { nativeBuildInputs = [ pkgs.python3 ]; }
             ''
