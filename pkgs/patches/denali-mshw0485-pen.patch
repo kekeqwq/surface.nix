@@ -1,0 +1,131 @@
+--- a/mshw0485_touch.c
++++ b/mshw0485_touch.c
+@@ -6,6 +6,7 @@
+ #include <linux/acpi.h>
+ #include <linux/delay.h>
+ #include <linux/gpio/consumer.h>
++#include <linux/hid.h>
+ #include <linux/hid-over-spi.h>
+ #include <linux/input.h>
+ #include <linux/input/mt.h>
+@@ -244,8 +245,11 @@
+ 	int active_slots[G6TS_MAX_CONTACTS];
+ };
+ 
++#include "denali-pen.h"
++
+ struct g6ts {
+ 	struct spi_device *spi;
++	struct denali_pen pen;
+ 	struct input_dev *input;
+ 	struct touchscreen_properties prop;
+ 	/* Serializes transport, initialization, recovery, and power changes. */
+@@ -2218,6 +2222,7 @@
+ 
+ 	if (ts->last_class != DATA)
+ 		return;
++	denali_pen_report(&ts->pen, ts->last_content_id, payload, ts->last_content_len);
+ 	/*
+ 	 * Heat is demand-driven on this panel: the first frame may not exist until
+ 	 * a finger reaches the glass.  Phase 77 therefore opens the response path
+@@ -2341,6 +2346,7 @@
+ 					 bool schedule_recovery)
+ {
+ 	ts->reset_notifications++;
++	denali_pen_invalidate(&ts->pen);
+ 	ts->mode_enabled = false;
+ 	ts->awaiting_ready_heat = false;
+ 	g6ts_release_contacts(ts);
+@@ -2361,6 +2367,7 @@
+ 	else
+ 		ts->irq_transport_errors++;
+ 	ts->last_host_fault = error;
++	denali_pen_invalidate(&ts->pen);
+ 
+ 	/*
+ 	 * A fresh hardware recovery is allowed to use the transport again.  A new
+@@ -2627,6 +2634,7 @@
+ 	ret = g6ts_parse_feature06(ts, content, ts->last_content_len);
+ 	if (ret)
+ 		return ret;
++	memcpy(ts->pen.next.metadata, content, sizeof(ts->pen.next.metadata));
+ 
+ 	ts->initialization_stage = G6TS_INIT_FEEDBACK_A1;
+ 	g6ts_build_clean_feedback_a1(feedback);
+@@ -2753,6 +2761,7 @@
+ 	ts->mode_enabled = false;
+ 	ts->awaiting_ready_heat = false;
+ 	ts->expected_report_descriptor_len = 0;
++	denali_pen_invalidate(&ts->pen);
+ 	ts->initialization_stage = G6TS_INIT_IDLE;
+ 
+ 	ts->hardware_recovery_attempts++;
+@@ -2811,9 +2820,12 @@
+ 		goto out;
+ 	}
+ 
++	memcpy(ts->pen.next.descriptor, ts->body + HIDSPI_INPUT_BODY_HEADER_SIZE,
++	       sizeof(ts->pen.next.descriptor));
+ 	ret = g6ts_clean_touch_attach_locked(ts);
+ 	if (ret)
+ 		goto out;
++	denali_pen_attach(&ts->pen);
+ 	return 0;
+ out:
+ 	ts->mode_enabled = false;
+@@ -2973,6 +2985,7 @@
+ 
+ 	spin_lock_init(&ts->panel_lock);
+ 	mutex_init(&ts->io_lock);
++	denali_pen_init(&ts->pen, &spi->dev, &ts->io_lock, pm_mode == G6TS_PM_OFF);
+ 	INIT_DELAYED_WORK(&ts->recovery_work, g6ts_recovery_work);
+ 	if (!drm_is_panel_follower(&spi->dev))
+ 		return dev_err_probe(&spi->dev, -ENODEV, "missing OLED panel reference\n");
+@@ -3049,6 +3062,7 @@
+ 	WRITE_ONCE(ts->mode_enabled, false);
+ 	disable_irq(ts->interrupt_irq);
+ 	cancel_delayed_work_sync(&ts->recovery_work);
++	denali_pen_quiesce(&ts->pen);
+ 	mutex_lock(&ts->io_lock);
+ 	g6ts_release_contacts(ts);
+ 	if (was_active && !ts->fatal_transport_error)
+@@ -3069,6 +3083,7 @@
+ 	WRITE_ONCE(ts->mode_enabled, false);
+ 	disable_irq(ts->interrupt_irq);
+ 	cancel_delayed_work_sync(&ts->recovery_work);
++	denali_pen_quiesce(&ts->pen);
+ 
+ 	mutex_lock(&ts->io_lock);
+ 	g6ts_release_contacts(ts);
+@@ -3190,7 +3205,30 @@
+ 	.probe = g6ts_probe,
+ 	.remove = g6ts_remove,
+ };
+-module_spi_driver(g6ts_driver);
++
++static int __init g6ts_init(void)
++{
++	int ret;
++
++	ret = hid_register_driver(&denali_pen_driver);
++	denali_pen_registered = !ret;
++	if (ret)
++		pr_warn("denali: pen registration failed (%d); retaining native touch\n", ret);
++
++	ret = spi_register_driver(&g6ts_driver);
++	if (ret && denali_pen_registered)
++		hid_unregister_driver(&denali_pen_driver);
++	return ret;
++}
++module_init(g6ts_init);
++
++static void __exit g6ts_exit(void)
++{
++	spi_unregister_driver(&g6ts_driver);
++	if (denali_pen_registered)
++		hid_unregister_driver(&denali_pen_driver);
++}
++module_exit(g6ts_exit);
+ 
+ MODULE_DESCRIPTION("Microsoft Surface G6 MSHW0485 touchscreen driver");
+ MODULE_AUTHOR("SP11 reverse-engineering project");

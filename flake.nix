@@ -309,6 +309,16 @@
         '';
       });
       touchPanelRetry = mkTouchPanelRetry mainlineDailyPackages;
+      touchPen = touchPanelRetry.overrideAttrs (old: {
+        pname = "denali-pen-mshw0485-touch";
+        patches = old.patches ++ [ ./pkgs/patches/denali-mshw0485-pen.patch ];
+        patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
+        postPatch = old.postPatch + ''
+          cp ${./pkgs/denali-pen.h} denali-pen.h
+          echo '4baa736221a953dff6dec55e19768f9e200f9e9d53470d4e1e53e295265813f3  mshw0485_touch.c' | sha256sum -c -
+        '';
+      });
+      penIptsd = pkgs.callPackage ./pkgs/denali-pen-iptsd.nix { };
       mkPanelDtbs = dtbs: pkgs.callPackage ./pkgs/denali-touch-panel-dtb.nix { inherit dtbs; };
       touchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
         dtbs = dailyBoot.hardware.deviceTree.package;
@@ -326,7 +336,7 @@
         dtbs = gmuAcWakeBoot.hardware.deviceTree.package;
       };
       nativeTouch = import ./modules/denali/native-touch.nix {
-        inherit touchModule touchA1Diagnostic touchPanelRetry touchDtbs mkPanelDtbs;
+        inherit touchModule touchA1Diagnostic touchPanelRetry touchPen touchDtbs mkPanelDtbs;
         kernel = mainlineDailyKernel;
         additionalVariants = [
           {
@@ -489,6 +499,8 @@
         denali-touch-candidate = touchModule;
         denali-touch-a1-diagnostic = touchA1Diagnostic;
         denali-touch-panel-retry = touchPanelRetry;
+        denali-touch-pen = touchPen;
+        denali-pen-iptsd = penIptsd;
         denali-touch-dtb-candidate = touchDtbs;
         denali-qce-disabled-dtb-candidate = stockQceDtbs;
         denali-native-touch-qce-disabled-dtb-candidate = nativeQceDtbs;
@@ -662,6 +674,14 @@
         denali-panel-retry = dailyPkgs.runCommandCC "denali-panel-retry-state" { } ''
           $CC -std=c11 -Wall -Wextra -Werror -include stdbool.h \
             -include ${./pkgs/denali-panel-retry.h} -o check ${./tests/denali-panel-retry.c}
+          ./check
+          touch "$out"
+        '';
+        denali-pen-rules = pkgs.callPackage ./pkgs/denali-pen-rules.nix { };
+        denali-pen-bridge = dailyPkgs.runCommandCC "denali-pen-bridge" { } ''
+          cp ${./pkgs/denali-pen.h} denali-pen.h
+          $CC -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -UNDEBUG \
+            -I. -o check ${./tests/denali-pen-bridge.c}
           ./check
           touch "$out"
         '';

@@ -1,0 +1,54 @@
+--- a/src/apps/daemon/daemon.hpp
++++ b/src/apps/daemon/daemon.hpp
+@@ -15,6 +15,7 @@
+ 
+ #include <spdlog/spdlog.h>
+ 
++#include <stdexcept>
+ #include <vector>
+ 
+ namespace iptsd::apps::daemon {
+@@ -31,15 +32,14 @@
+ 	Daemon(const core::Config &config, const core::DeviceInfo &info)
+ 		: core::Application(config, info)
+ 	{
+-		const bool create_touch =
+-			(m_info.is_touchscreen() && !m_config.touchscreen_disable) ||
+-			(m_info.is_touchpad() && !m_config.touchpad_disable);
++		// Never synthesize a second finger device, even with absent or stale config.
++		if (!m_info.is_touchscreen() || m_info.vendor != 0x045e || m_info.product != 0x0c83 ||
++		    !m_info.meta || m_info.meta->rows != 46 || m_info.meta->columns != 68 ||
++		    !m_config.touchscreen_disable || !m_config.touchpad_disable || m_config.stylus_disable)
++			throw std::runtime_error("Denali pen requires the OLED G6 and pen-only config");
+ 
+-		if (create_touch)
+-			m_touch.emplace(config, info);
+-
+-		if (m_info.is_touchscreen() && !m_config.stylus_disable)
+-			m_stylus.emplace(config, info);
++		m_parser.on_touch = nullptr;
++		m_stylus.emplace(config, info);
+ 	}
+ 
+ 	void on_start() override
+--- a/src/core/linux/runner.hpp
++++ b/src/core/linux/runner.hpp
+@@ -72,7 +72,8 @@
+ 		const ConfigLoader loader {info};
+ 		m_application.emplace(loader.config(), info, std::move(args)...);
+ 
+-		m_buffer.resize(m_ipts.buffer_size());
++		// HID field lengths exclude the leading report ID on the G6.
++		m_buffer.resize(m_ipts.buffer_size() + 1);
+ 
+ 		const u16 vendor = info.vendor;
+ 		const u16 product = info.product;
+@@ -144,7 +145,7 @@
+ 				const gsl::span<u8> data {m_buffer.data(), size};
+ 
+ 				// Does this report contain touch data?
+-				if (!m_ipts.is_touch_data(m_buffer))
++				if (!m_ipts.is_touch_data(data))
+ 					continue;
+ 
+ 				m_application->process(data);

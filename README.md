@@ -108,6 +108,13 @@ opt-in, a matching owner-staged MBN and a normal reboot. Default MSI staging
 and Live still use three files. The VP9 software control and DTB checks pass;
 hardware decoding, application use and idle power are not yet qualified.
 
+## Pen (experimental, off by default)
+
+The [Denali pen experiment](docs/denali-pen.md) keeps native G6 finger
+input and OLED-gated cold recovery. A separate HIDRAW child and a pen-only
+iptsd handle the stylus. Synthetic DFT replay passes; the module, udev
+lifecycle, physical pen and sleep behavior still need native testing.
+
 ## Bluetooth
 
 Some Denali WCN7850 controllers report a placeholder address, so the kernel

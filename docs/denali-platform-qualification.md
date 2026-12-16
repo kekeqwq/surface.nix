@@ -1,12 +1,12 @@
 # Denali OLED 整机适配与验收路线（2026-12-16）
 
-范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。没有更换内核、写设备、再次挂起或在实机启用新功能。待机配对采集器和 Iris 实验已在 Mac 实现，实机验收另计。
+范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。没有更换内核、写设备、再次挂起或在实机启用新功能。待机配对采集器、Iris 和笔实验已在 Mac 实现，实机验收另计。
 
 ## 顺序与完成条件
 
 1. **先解决离电待机。** 当前能整夜留在 `deep`，但接着 DP-2 和 U 盘时，电池消耗远超目标。下一次只测同栈无外设的待机，先把电量计和固件统计的采样窗口对齐。不要把两口物理断电设为前置条件。
 2. **把恢复质量纳入每次验收。** 一次睡醒既要核对系统和电量，也要验内屏、触控、键盘、声卡、网络、USB-C 和根盘。稳定启动、回退、救援和扬声器保护不能降级。
-3. **按依赖补功能。** Iris 硬解最接近可试；笔需要保留现有手指驱动并加数据通路；旋转和亮度须先解决传感器配置与休眠；相机单独做 CAMSS 项目。HDR、CDSP/NPU、TPM 不与这些实验捆绑。
+3. **按依赖补功能。** Iris 硬解和保留原生手指的笔通路各自独立试验；旋转和亮度须先解决传感器配置与休眠；相机单独做 CAMSS 项目。HDR、CDSP/NPU、TPM 不与这些实验捆绑。
 
 每次只改变一个可回退项。硬件支持和诊断在 `surface.nix`，默认不改变普通启动；主机选择、桌面策略和输入锁在消费仓库 `flakes`。本机结果优先于其他系统的功能表。
 
@@ -89,9 +89,9 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare
 
 ### 2. 手写笔：保留原生手指路径
 
-[当前选项](../modules/denali/native-touch.nix) 明确是 finger-only，关闭 iptsd。本机只有 G6 Touch，没有笔输入节点；[当前驱动的能力说明](https://github.com/geocausa/SP11X1e-touchscreen/blob/1cb0ce2b3cc95821433410081b6cbba634eddc41/docs/TOUCH_PEN_PARITY.md) 也区分手指压力估算与真实笔压。不能靠打开服务或增加空输入设备解决。
+[当前部署](../modules/denali/native-touch.nix) 仍是 finger-only，关闭通用 iptsd。本机只有 G6 Touch，没有笔输入节点；[当前驱动的能力说明](https://github.com/geocausa/SP11X1e-touchscreen/blob/1cb0ce2b3cc95821433410081b6cbba634eddc41/docs/TOUCH_PEN_PARITY.md) 也区分手指压力估算与真实笔压。不能靠打开服务或增加空输入设备解决。
 
-[另一实现源码](https://github.com/FadyAckad/linux-sp11/blob/b7793e2fa5ffecffc18ace2fd02472be1ef81f73/drivers/input/touchscreen/mshw0485_touch.c) 让原生驱动独占控制器和手指处理，只通过 HIDRAW 子设备把描述符和 DFT 报告交给 iptsd，挂起时销毁子设备、恢复后重建。先分离协议、IRQ 节奏和重绑生命周期，不能直接替换冷初始化和面板重试。验证单一手指事件源、笔悬停/笔压/倾斜/侧键/橡皮、掌拒、旋转后映射及多次睡醒无重复设备；蓝牙快捷键和触觉另列。
+[另一实现源码](https://github.com/FadyAckad/linux-sp11/blob/b7793e2fa5ffecffc18ace2fd02472be1ef81f73/drivers/input/touchscreen/mshw0485_touch.c) 让原生驱动独占控制器和手指处理，只通过 HIDRAW 子设备把描述符和 DFT 报告交给 iptsd，挂起时销毁子设备、恢复后重建。本仓库的[默认关闭实验](denali-pen.md)保留 IRQ、冷初始化和面板重试，只复制四种报告，独立绑定每一代 HID 子设备。17 项 Nix 求值、桥接故障模拟和真实 iptsd 3.1.1 合成 DFT 回放已过。尚需原生构建，实测单一手指事件源、笔悬停/笔压/倾斜/侧键/橡皮、掌拒、旋转后映射及多次睡醒无重复设备；蓝牙快捷键和触觉另列。
 
 ### 3. 自动旋转和环境亮度：先解决 ADSP 文件服务
 

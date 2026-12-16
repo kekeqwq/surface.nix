@@ -1,0 +1,6 @@
+# $id is the matching HID ancestor, NOT the reusable hidraw minor. Never
+# probe another touchscreen, the magnetic keyboard or its touchpad.
+ACTION=="add|change", SUBSYSTEM=="hidraw", SUBSYSTEMS=="hid", KERNELS=="001C:045E:0C83.*", DRIVERS=="denali-g6-pen", \
+  OWNER:="root", GROUP:="root", MODE:="0600", TAG-="uaccess", TAG+="systemd", \
+  SYMLINK+="surface/denali/pen/$id", ENV{SYSTEMD_ALIAS}+="/dev/surface/denali/pen/$id", \
+  ENV{SYSTEMD_WANTS}+="denali-pen@$id.service"

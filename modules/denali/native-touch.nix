@@ -3,6 +3,7 @@
   touchModule,
   touchA1Diagnostic ? null,
   touchPanelRetry,
+  touchPen,
   mkPanelDtbs,
   touchDtbs,
   additionalVariants ? [ ],
@@ -22,9 +23,11 @@ let
   panelRetry = if variant == null then null else variant.touchPanelRetry or null;
 in
 {
+  imports = [ (import ./pen.nix { inherit kernel; }) ];
+
   options.surface.devices.denali.touchscreen.native = {
     enable = lib.mkEnableOption ''
-      the experimental Denali OLED kernel finger-touch driver (no iptsd; no pen support)
+      the experimental Denali OLED kernel finger-touch driver (pen is a separate opt-in)
     '';
     a1Diagnostic = lib.mkEnableOption "failure-only touch Display-On A1 diagnostics on the mainline kernel";
     panelRecovery = lib.mkEnableOption ''
@@ -65,7 +68,8 @@ in
       in if cfg.touchscreen.native.panelRecovery then mkPanelDtbs base else base
     );
     boot.extraModulePackages = lib.optional (variant != null) (
-      if cfg.touchscreen.native.panelRecovery then panelRetry
+      if cfg.touchscreen.native.pen.enable then touchPen
+      else if cfg.touchscreen.native.panelRecovery then panelRetry
       else if cfg.touchscreen.native.a1Diagnostic then diagnostic
       else variant.touchModule
     );
