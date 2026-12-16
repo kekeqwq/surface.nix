@@ -119,8 +119,9 @@ lifecycle, physical pen and sleep behavior still need native testing.
 
 The [WCN7850 recovery notes](docs/denali-wifi-recovery.md) cover the
 non-5G OLED's board lookup, PCIe and DMA warnings, and a read-only check
-for association and IPv4 address creation after a completed battery cycle.
-Neither marker proves that applications could already reach the network.
+for NetworkManager's last scan, association and IPv4 address creation
+after a completed battery cycle. An optional journal reader reports only
+event labels and timing. Neither tool tests application connectivity.
 
 ## Bluetooth
 

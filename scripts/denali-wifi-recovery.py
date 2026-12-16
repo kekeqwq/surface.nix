@@ -9,9 +9,11 @@ import hashlib
 import json
 import math
 import os
+import re
 import runpy
 import socket
 import struct
+import subprocess
 from pathlib import Path
 
 battery = runpy.run_path(str(Path(__file__).with_name('denali-battery-cycle.py')))
@@ -127,6 +129,30 @@ def ipv4(index):
     return markers[0]
 
 
+def nm_last_scan(index):
+    # Do not use "nmcli device wifi list": it can request a fresh scan.
+    # Allow only a device object and one signed BOOTTIME value out of busctl.
+    nm = 'org.freedesktop.NetworkManager'
+
+    def query(*args):
+        result = subprocess.run(['busctl', '--system', '--auto-start=no', '--timeout=1', *args],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                check=True, timeout=1.5)
+        return result.stdout.strip()
+
+    try:
+        path = query('call', nm, '/org/freedesktop/NetworkManager', nm,
+                     'GetDeviceByIpIface', 's', socket.if_indextoname(index))
+        match = re.fullmatch(rb'o "(/org/freedesktop/NetworkManager/Devices/[0-9]+)"', path)
+        if match:
+            value = query('get-property', nm, match[1].decode('ascii'), nm + '.Device.Wireless', 'LastScan')
+            if re.fullmatch(rb'x (?:-1|[0-9]{1,19})', value):
+                return int(value[2:])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def identify():
     if ('1c08000.pcie' not in WLAN.resolve(strict=True).parts
             or (WLAN / 'driver').resolve(strict=True).name != 'ath12k_wifi7_pci'
@@ -162,11 +188,13 @@ def collect(after, last_sample, digest):
     # after the battery window closes; never run as a sleep or wake hook.
     assoc = station(index)
     created, updated = ipv4(index)
+    scan = nm_last_scan(index)
     if identify() != (index, changes):
         raise ValueError('wireless interface or carrier changed during query')
     end = same_cycle(after, last_sample)
     return {'cycle_sha256': digest, 'begin': start, 'end': end,
-            'assoc_boot_ns': assoc, 'ipv4_created_cs': created, 'ipv4_updated_cs': updated}
+            'assoc_boot_ns': assoc, 'ipv4_created_cs': created, 'ipv4_updated_cs': updated,
+            'nm_last_scan_boot_ms': scan}
 
 
 def correlate(after, exit_us, last_sample, digest, markers):
@@ -212,10 +240,42 @@ def correlate(after, exit_us, last_sample, digest, markers):
             flags.append('ipv4_creation_outside_first_minute')
     if radio is not None and ip is not None and ip < radio:
         flags.append('ipv4_predates_latest_association_or_clock_skew')
-    return {'association_after_exit_s': round(radio, 6) if radio is not None else None,
-            'ipv4_creation_after_exit_approx_s': round(ip, 3) if ip is not None else None,
-            'ipv4_after_association_approx_s': round(ip - radio, 3) if not flags else None,
-            'observed_after_exit_s': round(end['mono_s'] - exit_mono, 3), 'flags': flags}
+    report = {'association_after_exit_s': round(radio, 6) if radio is not None else None,
+              'ipv4_creation_after_exit_approx_s': round(ip, 3) if ip is not None else None,
+              'ipv4_after_association_approx_s': round(ip - radio, 3) if not flags else None,
+              'observed_after_exit_s': round(end['mono_s'] - exit_mono, 3), 'flags': flags}
+    # LastScan can be overwritten long after recovery. Do not let its absence
+    # invalidate an independent association/address pair or invent a duration.
+    if 'nm_last_scan_boot_ms' in markers:
+        scan = markers['nm_last_scan_boot_ms']
+        report.update(nm_last_scan_after_exit_s=None, association_after_nm_last_scan_s=None)
+        if scan is None or (type(scan) is int and scan == -1):
+            flags.append('no_nm_last_scan')
+        elif type(scan) is not int or not 0 < scan <= end['boot_s'] * 1000:
+            raise ValueError('invalid LastScan timestamp')
+        elif not 0 <= (delta := scan / 1000 - (exit_mono + offset)) <= WINDOW:
+            flags.append('nm_last_scan_outside_first_minute')
+        else:
+            report['nm_last_scan_after_exit_s'] = round(delta, 3)
+            if radio is not None:
+                if radio < delta:
+                    flags.append('nm_last_scan_after_association')
+                else:
+                    report['association_after_nm_last_scan_s'] = round(radio - delta, 3)
+    return report
+
+
+def cycle_data(path):
+    raw = path.read_bytes()
+    rows = [json.loads(line) for line in raw.splitlines()]
+    battery['replay'](rows)
+    # The first Gen 52 recorder ended at +30s. New paired receipts must
+    # include the completed +60s follow-up before we query the radio.
+    if rows[-1]['kind'] != ('resume-plus-60s' if rows[0]['kind'] == 'settling' else 'resume-plus-30s'):
+        raise ValueError('incomplete battery cycle')
+    entry, exit_event = [r for r in rows if 'kind' not in r]
+    after, = [r for r in rows if r.get('kind') == 'first-resume']
+    return after, entry, exit_event, rows[-1]['mono_s'], hashlib.sha256(raw).hexdigest()
 
 
 def main():
@@ -224,17 +284,8 @@ def main():
     parser.add_argument('--replay', type=Path, help='prior result JSON instead of querying this boot')
     args = parser.parse_args()
     try:
-        raw = args.cycle.read_bytes()
-        digest = hashlib.sha256(raw).hexdigest()
-        rows = [json.loads(line) for line in raw.splitlines()]
-        battery['replay'](rows)
-        # The first Gen 52 recorder ended at +30s. New paired receipts must
-        # include the completed +60s follow-up before we query the radio.
-        if rows[-1]['kind'] != ('resume-plus-60s' if rows[0]['kind'] == 'settling' else 'resume-plus-30s'):
-            raise ValueError('incomplete battery cycle')
-        last_sample = rows[-1]['mono_s']
-        after, = [r for r in rows if r.get('kind') == 'first-resume']
-        exit_us, = [int(r['__MONOTONIC_TIMESTAMP']) for r in rows if r.get('MESSAGE') == battery['EXIT']]
+        after, _, exit_event, last_sample, digest = cycle_data(args.cycle)
+        exit_us = int(exit_event['__MONOTONIC_TIMESTAMP'])
         if args.replay:
             markers = json.loads(args.replay.read_text())['markers']
         else:
@@ -243,8 +294,8 @@ def main():
         if not args.replay:
             report['markers'] = markers
         print(json.dumps(report, indent=2, allow_nan=False))
-    except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError, OverflowError, struct.error) as exc:
-        parser.exit(2, f'Wi-Fi markers unavailable: {exc}\n')
+    except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError, OverflowError, struct.error):
+        parser.exit(2, 'Wi-Fi markers unavailable: check completed cycle, boot, clocks and station.\n')
 
 
 if __name__ == '__main__':

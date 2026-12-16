@@ -8,11 +8,12 @@ PM exit 取电池回执中 `PM: suspend exit` 的 journal `__MONOTONIC_TIMESTAMP
 
 | 仍存的标记 | 相对 PM exit | 限制 |
 |---|---:|---|
+| NetworkManager 仍保存的 `LastScan` | **+16.366 s** | 距下项约 **258 ms**。是管理器扫描状态的标记，不是射频扫描的起止或耗时 |
 | mac80211 最近一次 `AUTH → ASSOC` | **+16.624 s** | `iw 6.17` 与直接读 nl80211 的时间一致。不同于开始认证、四次握手完成和地址就绪 |
 | 当前 IPv4 地址对象创建 | **约 +18.90 s** | 与上项相隔约 2.28 s。不是 DHCP 事务用时、DNS 或端到端连通时间 |
-| IPv4 地址对象最近更新 | 约 +6 h | 与创建相隔约 21600 s；不把更新当成创建，也不靠这个数字猜租约 |
+| IPv4 地址对象最近更新 | 两次分别约 +6 h、+11 h 27 min | 更新戳已改变，创建戳与关联戳保持不变；不把更新当成创建，也不靠这个数字猜租约 |
 
-两个时间点都落在第一分钟，**不证明那是最早一次重连**，也不排除期间另有一次连接或短暂断线。没有拿到这次用户态阶段日志。优先细分关联前的时间，而非直接把 16.6 s 归给 DHCP、内核、扫描或某个固件警告。外部 [5G OLED 报告](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md)不能代替这台的时间线。
+前三项都落在第一分钟，**不证明那是最早一次重连**，也不排除期间另有一次连接或短暂断线。没有拿到这次用户态阶段日志。优先细分关联前的时间，而非直接把 16.6 s 归给 DHCP、内核、扫描或某个固件警告。外部 [5G OLED 报告](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md)不能代替这台的时间线。
 
 ### 手工查询与离线回放
 
@@ -25,11 +26,27 @@ sudo python3 -IB scripts/denali-wifi-recovery.py /var/log/denali-bare-01.jsonl >
 sudo python3 -IB scripts/denali-wifi-recovery.py /var/log/denali-bare-01.jsonl --replay wifi-01.json
 ```
 
-[脚本](../scripts/denali-wifi-recovery.py)先回放一轮 `deep`，检查 PM 边沿、计数、系统及双时钟。新格式要求 +60 s；最初 Gen 52 旧格式只有 +30 s，仍要求清醒满一分钟再查。只向本地内核查询家族、接口、一次 station dump 和一次 IPv4 dump；不扫描、不发网络探测包、不改连接或日志级别。`ath12k_mac_op_sta_statistics()` **可能向固件查询 RSSI**，故不得在待机测量窗口内轮询。只输出回执 SHA-256、时钟、时间戳及判读，不输出连接名称、对端、地址、原始包或日志。`--replay` 不打开套接字，校验原回执字节摘要并重新计算，不信任保存的结论。回执及摘要仍留在私下。
+[脚本](../scripts/denali-wifi-recovery.py)先回放一轮 `deep`，检查 PM 边沿、计数、系统及双时钟。新格式要求 +60 s；最初 Gen 52 旧格式只有 +30 s，仍要求清醒满一分钟再查。向本地内核查询家族、接口、一次 station dump 和一次 IPv4 dump，用 `busctl --auto-start=no` 查当前设备的 `LastScan`；不扫描、不发网络探测包、不改连接或日志级别。`ath12k_mac_op_sta_statistics()` **可能向固件查询 RSSI**，故不得在待机测量窗口内轮询。只输出回执 SHA-256、时钟、时间戳及判读，不输出连接名称、对端、地址、原始包或日志。`--replay` 不打开套接字，校验原回执字节摘要并重新计算，不信任保存的结论。回执及摘要仍留在私下。
 
+- [NetworkManager 1.58.1](https://github.com/NetworkManager/NetworkManager/blob/7406dfbcc35beed79bf2734e3e7376ead320bd99/src/core/devices/wifi/nm-device-wifi.c#L448-L490) 的 `LastScan` 是 BOOTTIME 毫秒，未设置为 −1。退出扫描状态时更新时间戳；尚无值时，**首次进入**也可赋值。状态合并了请求、D-Bus 请求完成后的 500 ms 保护窗口和 [supplicant 的扫描标记](https://github.com/NetworkManager/NetworkManager/blob/7406dfbcc35beed79bf2734e3e7376ead320bd99/src/core/supplicant/nm-supplicant-interface.c#L514-L542)，后者还可等 BSS 初始化。不能从差值里扣除固定 500 ms。若标记缺失、落在首分钟外或晚于关联，单独标记，不破坏关联与地址间的比较。
 - `net/mac80211/sta_info.c` 在 `AUTH → ASSOC` 记录 `ktime_get_boottime_ns()`，`net/wireless/nl80211.c` 输出 `NL80211_STA_INFO_ASSOC_AT_BOOTTIME`。换算：`assoc_ns / 1e9 − (exit_mono + first_resume.boot_s − first_resume.mono_s)`。不能直接用 `connected time`，也不能减开机以来的墙钟时长。
 - `net/ipv4/devinet.c` 的 `IFA_CACHEINFO.cstamp` 是 `(jiffies − INITIAL_JIFFIES) × 100 / HZ`，`tstamp` 可后续改变。用 `cstamp / 100 − exit_mono` **近似**，不再减去睡眠时长。受开机 tick 相位、百分之一秒量化及 journal 接收时延影响。接近 32 位计数回绕不做跨圈推断。
 - 接口或 carrier 计数变化、跨 boot、额外睡眠、慢读、中断/截断的 dump、多站点或多地址等不作配对。无授权站点、无 IPv4、超过第一分钟、地址早于本次关联分别标记；保留独立有效项，禁止拼出时差。`flags=[]` 也不是可上网或电池夜合格的证明。
+
+### 可选：仅从已有 journal 提取阶段
+
+[阶段脚本](../scripts/denali-wifi-journal.py)与上面的内核标记查询相互独立。经机主允许，在同一 boot、同一轮采样结束后有 journal 读取权限时执行。沿用上面的私有输出和不覆盖设置；无需预先启动任何服务。
+
+```sh
+sudo python3 -IB scripts/denali-wifi-journal.py /var/log/denali-bare-01.jsonl > wifi-events-01.json
+sudo python3 -IB scripts/denali-wifi-journal.py /var/log/denali-bare-01.jsonl --replay wifi-events-01.json
+```
+
+- 一次性在本机筛选内核、wpa_supplicant 和 NetworkManager 消息。核对原回执两个 PM 边沿（含 boot、单调与实时时戳），只留 entry 至 exit 后 60 秒内的事件。输出回执摘要、固定标签和相对微秒；不保存原始消息。查询超时、超过 4096 条匹配、PM 边沿缺失或冲突均失败。回放无须读 journal，不信任已保存的汇总。
+- `events_us_from_pm_exit` 是 journald 处理消息时的单调时刻减 PM exit 的同类时刻，负值表示先于这个锚点记账。冻结期间积压的消息可能一起记账，**相邻日志间隔不等于硬件操作耗时**。重复、失败、断线和未见阶段单列；不跨尝试拼接。DHCP 新租约、地址冲突检测待定或冲突、地址创建和激活分别看。
+- `printk_us_from_kernel_pm_exit` 仅用内核消息各自的源时间减 **内核** PM exit 源时间。[systemd 262.2](https://github.com/systemd/systemd/blob/v262.2/src/journal/journald-kmsg.c#L259-L269) 把同一 kmsg 数字写入 `_SOURCE_BOOTTIME_TIMESTAMP` 和 `_SOURCE_MONOTONIC_TIMESTAMP`；[rc4 printk](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/kernel/printk/printk.c#L2296) 取 `local_clock()`。二者不是独立交叉验证，也不能当作 nl80211 的 BOOTTIME。缺字段、两名不同值、倒序或 PM 跨度相差超过 1 s 就不报这条时间线。绝不把两列相减测延迟。
+- 实机事后查 NM 日志级别为 **WARN**，而 `nm-manager.c` 的 wake、`nm-device-wifi.c` 的 supplicant 状态、`nm-dhcp-client.c` 的租约和 `nm-device.c` 的激活成功都是 INFO。不能从今天的级别倒推当时的配置。[wpa_supplicant 2.12.2](https://w1.fi/releases/wpa_supplicant-2.12.2.tar.gz) 的扫描开始/结果走 `wpa_msg_ctrl()`，不像 `CTRL-EVENT-CONNECTED` 的 `wpa_msg()` 还会走日志；**没见消息不等于没执行**。不调高等级、不开监听、不发探测包。
+- 源码核对使用上述两份 nixpkgs 锁定的发布包，NM 1.58.1、wpa_supplicant 2.12.2 的 SHA-256（SRI）分别为 `sha256-Jihkz9GYEj0+Xb6Rk3RBuX7pBZ1tcS4aW/uxxUZo0U0=`、`sha256-aTVculQYsb7vuwqx3uhRathjsZq6uUKyJTW2zREwEsU=`。既有节选仅核对到 WLAN L2 超时、重训、QMI 请求拆分、目标能力这四类消息；没有原始 kmsg 时间戳或完整用户态日志，未运行特权查询。
 
 ## 选板：不要直接把 3378 当成本机用的板数据
 
@@ -88,12 +105,13 @@ sudo python3 -IB scripts/denali-wifi-recovery.py /var/log/denali-bare-01.jsonl -
 
 ```sh
 python3 -IB tests/denali-wifi-recovery.py
+python3 -IB tests/denali-wifi-journal.py
 nix build --no-link -L --max-jobs 1 --cores 2 \
   .#checks.aarch64-linux.denali-wcn7850-board \
   .#checks.aarch64-linux.denali-wcn7850-qmi \
   .#checks.aarch64-linux.denali-wifi-recovery
 ```
 
-Mac 的两版公开容器回放、直接 DMA/QMI 合成回放、Clang ASan/UBSan、[13 项时钟和 netlink 用例](../tests/denali-wifi-recovery.py)、旧回执加实机标记离线复算、三个 Nix check 求值已过。原生 Linux 构建及新电池周期未做。12 月 16 日重查官方标签仍为 v7.3、v7.4-rc7、next-20261215，稳定系列 v7.3.9。`wireless` `08d0d57c8b4e` 的 `qmi.c`、`thermal.c`、`core.c` 与 rc4/rc7 一致。`ath/ath` for-next `6c17058df513`、`wireless-next` `7aee823b8369` 这三文件与 next-20261215 一致：thermal 不变，非固定区的 `alloc_chunk` 和响应函数不变，`alloc_target_mem_chunk` 只在不支持的类型清零 size，不是对 type 1 的修复。
+Mac 的两版公开容器回放、直接 DMA/QMI 合成回放、Clang ASan/UBSan、[15 项时钟、D-Bus 和 netlink 用例](../tests/denali-wifi-recovery.py)、[8 项合成日志测试](../tests/denali-wifi-journal.py)、旧回执加实机标记离线复算、三个 Nix check 求值已过。原生 Linux 构建及新电池周期未做。12 月 16 日重查官方标签仍为 v7.3、v7.4-rc7、next-20261215，稳定系列 v7.3.9。`wireless` `08d0d57c8b4e` 的 `qmi.c`、`thermal.c`、`core.c` 与 rc4/rc7 一致。`ath/ath` for-next `6c17058df513`、`wireless-next` `7aee823b8369` 这三文件与 next-20261215 一致：thermal 不变，非固定区的 `alloc_chunk` 和响应函数不变，`alloc_target_mem_chunk` 只在不支持的类型清零 size，不是对 type 1 的修复。
 
 下一轮沿用同一 Wi-Fi/蓝牙配置，不为此单独挂起。取得机主许可后只按同一 boot、接口与 PM exit 单调时间窗核对认证、关联、supplicant 完成、DHCP、NetworkManager 激活；分开记录重试、旧租约、地址冲突检测和实际应用首次成功。蓝牙配对回连、USB-C、NVMe、FullIO 及离电功耗仍独立验收。

@@ -7,6 +7,7 @@ import os
 import runpy
 import socket
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -74,6 +75,43 @@ class WirelessMarkers(unittest.TestCase):
         m['assoc_boot_ns'] += 120000000000
         self.assertEqual(api['correlate'](after, EXIT_US, 173, DIGEST, m), data)
 
+    def test_scan_is_a_separate_boottime_marker(self):
+        data = correlate(nm_last_scan_boot_ms=1929142)
+        self.assertEqual(data['nm_last_scan_after_exit_s'], 16.242)
+        self.assertEqual(data['association_after_nm_last_scan_s'], 0.258)
+        self.assertEqual(data['flags'], [])
+        data = correlate(nm_last_scan_boot_ms=1929142, assoc_boot_ns=None)
+        self.assertIsNone(data['association_after_nm_last_scan_s'])
+        self.assertEqual(data['nm_last_scan_after_exit_s'], 16.242)
+        for value, flag in [(None, 'no_nm_last_scan'), (-1, 'no_nm_last_scan'),
+                            (1912800, 'nm_last_scan_outside_first_minute'),
+                            (1980000, 'nm_last_scan_outside_first_minute'),
+                            (1930000, 'nm_last_scan_after_association')]:
+            data = correlate(nm_last_scan_boot_ms=value)
+            self.assertIn(flag, data['flags'])
+            self.assertIsNone(data['association_after_nm_last_scan_s'])
+            self.assertEqual(data['ipv4_after_association_approx_s'], 1.71)
+        for value in (0, False, -1.0, 1500.0, 2701011, -2, 'x'):
+            with self.assertRaises(ValueError):
+                correlate(nm_last_scan_boot_ms=value)
+
+    def test_nm_reads_one_property_without_starting_service_or_scan(self):
+        path = b'o "/org/freedesktop/NetworkManager/Devices/4"\n'
+        with (patch.object(socket, 'if_indextoname', return_value='test0'),
+              patch.object(subprocess, 'run', side_effect=[Mock(stdout=path), Mock(stdout=b'x 1929142\n')]) as run):
+            self.assertEqual(api['nm_last_scan'](4), 1929142)
+            cmd, prop = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(cmd[-3:], ['GetDeviceByIpIface', 's', 'test0'])
+            self.assertEqual(prop[-2:], ['org.freedesktop.NetworkManager.Device.Wireless', 'LastScan'])
+            for args in (cmd, prop):
+                self.assertIn('--auto-start=no', args)
+                self.assertNotIn('RequestScan', args)
+        for fake in ([Mock(stdout=SECRET)], [Mock(stdout=path), Mock(stdout=b'x 100\n' + SECRET)],
+                     [FileNotFoundError()], [subprocess.TimeoutExpired('busctl', 1)]):
+            with (patch.object(socket, 'if_indextoname', return_value='test0'),
+                  patch.object(subprocess, 'run', side_effect=fake)):
+                self.assertIsNone(api['nm_last_scan'](4))
+
     def test_stale_or_later_association_is_not_first_connect(self):
         for value in (110000000000, 1912899999999, 1972900000001, 2100100000000):
             data = correlate(assoc_boot_ns=value)
@@ -136,7 +174,8 @@ class WirelessMarkers(unittest.TestCase):
         for changed in ((5, 4), (4, 6)):
             with (patch.dict(ns, identify=Mock(side_effect=[(4, 4), changed]),
                              same_cycle=Mock(return_value=markers()['begin']),
-                             station=Mock(return_value=1929400000000), ipv4=Mock(return_value=(13111, 82122))),
+                             station=Mock(return_value=1929400000000), ipv4=Mock(return_value=(13111, 82122)),
+                             nm_last_scan=Mock(return_value=None)),
                   self.assertRaisesRegex(ValueError, 'carrier')):
                 api['collect'](receipt()[4], 173, DIGEST)
 
@@ -195,14 +234,14 @@ class WirelessMarkers(unittest.TestCase):
             fake = Mock(side_effect=[*generic([peers()]), [address()]])
             stamps = Mock(side_effect=[markers()['begin'], markers()['end']])
             argv = ['test', str(cycle)]
-            with (patch.dict(ns, same_cycle=stamps, identify=lambda: (4, 4), replies=fake),
+            with (patch.dict(ns, same_cycle=stamps, identify=lambda: (4, 4), replies=fake, nm_last_scan=lambda _: 1929142),
                   patch.object(sys, 'argv', argv), redirect_stdout(stdout)):
                 main()
             data = json.loads(stdout.getvalue())
             self.assertNotIn(SECRET.decode(), stdout.getvalue())
             digest = hashlib.sha256(cycle.read_bytes()).hexdigest()
-            self.assertEqual(data.pop('markers'), markers() | {'cycle_sha256': digest})
-            self.assertEqual(data, correlate())
+            self.assertEqual(data.pop('markers'), markers() | {'cycle_sha256': digest, 'nm_last_scan_boot_ms': 1929142})
+            self.assertEqual(data, correlate(nm_last_scan_boot_ms=1929142))
             self.assertEqual(fake.call_count, 4)
             report.write_text(stdout.getvalue())
             replay = io.StringIO()

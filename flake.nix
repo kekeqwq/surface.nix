@@ -633,9 +633,12 @@
               cp ${./scripts/denali-suspend-readout.py} scripts/denali-suspend-readout.py
               cp ${./scripts/denali-battery-cycle.py} scripts/denali-battery-cycle.py
               cp ${./scripts/denali-wifi-recovery.py} scripts/denali-wifi-recovery.py
+              cp ${./scripts/denali-wifi-journal.py} scripts/denali-wifi-journal.py
               cp ${./tests/denali-battery-cycle.py} tests/denali-battery-cycle.py
               cp ${./tests/denali-wifi-recovery.py} tests/denali-wifi-recovery.py
+              cp ${./tests/denali-wifi-journal.py} tests/denali-wifi-journal.py
               python3 -IB tests/denali-wifi-recovery.py
+              python3 -IB tests/denali-wifi-journal.py
               touch "$out"
             '';
         denali-battery-cycle = pkgs.runCommand "denali-battery-cycle-tests" { nativeBuildInputs = [ pkgs.python3 ]; } ''

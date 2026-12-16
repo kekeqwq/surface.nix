@@ -20,7 +20,7 @@
 | 实睡 | `ΔCLOCK_BOOTTIME − ΔCLOCK_MONOTONIC` = 35,660.875 s（9:54:20.875）。APSS 末次退出减进入，按 19.2 MHz 为 35,660.864 s | 相差约 11 ms，不把 journal 跨度或整段读表时间当实睡 |
 | 电源与拓扑 | 睡前、醒后首样和 +30 s：ADP1、Qualcomm AC/USB/WLS 均离线，两表均放电。DP-2 和 eDP-1 均 `connected`，USB 除四个根集线器外有 `3-1 0781:557d` | 是离电样本，**不是裸机样本**。夜间只记连接状态；下午 DP-2 enabled、eDP disabled、SanDisk active 不证明睡中状态或耗电 |
 | 固件驻留 | 下午同 boot 补读 CXSD/AOSD/DDR 累计 32,054.097 / 31,518.033 / 32,735.337 s；三者末次退出时间与 APSS 末次退出时间相差 0.225 / 0.051 / 1.024 ms | 与恢复边沿吻合；没有同轮睡前计数，不能报告单夜驻留率或唤醒频率 |
-| 恢复 | 睡前 `GRAPH_CLOSE`、UNMAP ACK、SoundWire 停钟、WSA suspended；回来触控初始化成功，FullIO 静音回读及 SP/SPVI 校验通过，08:07:19 GainStep 和 unmute 均 ACK。稍后 `mode_enabled=1`、恢复失败 0，keeper、holder、PipeWire、WirePlumber、Sunshine active，Wi-Fi up，ZFS 池健康 | 软件链路有证据；未实测当次手指、可听播放、独立录音、蓝牙重连、屏幕首帧或首次可用联网；[同 boot 补读](denali-wifi-recovery.md)最近关联 +16.624 s、当前 IPv4 创建约 +18.90 s |
+| 恢复 | 睡前 `GRAPH_CLOSE`、UNMAP ACK、SoundWire 停钟、WSA suspended；回来触控初始化成功，FullIO 静音回读及 SP/SPVI 校验通过，08:07:19 GainStep 和 unmute 均 ACK。稍后 `mode_enabled=1`、恢复失败 0，keeper、holder、PipeWire、WirePlumber、Sunshine active，Wi-Fi up，ZFS 池健康 | 软件链路有证据；未实测当次手指、可听播放、独立录音、蓝牙重连、屏幕首帧或首次可用联网；[同 boot 补读](denali-wifi-recovery.md) NM `LastScan` +16.366 s、最近关联 +16.624 s、当前 IPv4 创建约 +18.90 s |
 
 ### 恢复瞬间能确认什么
 
