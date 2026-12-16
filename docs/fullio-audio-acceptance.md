@@ -2363,3 +2363,46 @@ macro registers establishes what `num_channels=4` means to `msPP`.
 Keep the map unchanged. Data-plane aliasing into VI is a hypothesis,
 not a finding; a validated passive live tap could distinguish it from a
 shared DSP resource driven by capture payload.
+
+## Forward-compat: upstream removed the default channel-mapping helper (2026-12-17)
+
+The FullIO stack pins `v7.4-rc4`. When the baseline eventually moves, one
+piece of our backport will stop applying, and it is worth knowing exactly
+which and why before that happens.
+
+`audioreach_set_default_channel_mapping()` is a **rc4** helper that fills
+`channel_map` with the conventional FL/FR (and FL/FR/LS/RS) layout. rc4's
+`q6apm_dai_hw_params` calls it before handing the map to the DSP, and the
+same file rejects `num_channels > 4` outright. Our
+`pkgs/patches/fullio/audioreach-fullio.patch` keeps that call site as
+patch **context** and adds FullIO work around it.
+
+Upstream commit
+[`c3409cbf70ac`](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/commit/?id=c3409cbf70ac824510c011f1874fe13ef11c71d2)
+("ASoC: qcom: audioreach: support multichannel PCM formats") removes both
+the four-channel cap and the helper, computing active channel maps from
+`channel_map` instead. It touches `audioreach.c`, `audioreach.h`,
+`q6apm-dai.c` and `q6apm-lpass-dais.c`, and is in `next-20261216`.
+
+Measured 2026-12-17 by applying our FullIO patch to
+`next-20261216`'s `audioreach.c` with GNU patch 2.8.1
+`--batch --forward --fuzz=0`: **hunk 5 FAILS** (the helper and its
+`EXPORT_SYMBOL_GPL`), while hunks 6–15 apply at a uniform −16 line offset.
+So this is not a semantic incompatibility with FullIO — it is one context
+block that upstream deleted. The rebase is mechanical: drop the
+`audioreach_set_default_channel_mapping()` call from our hunk and let
+upstream's own channel-map computation stand.
+
+Two facts that make this low-risk rather than alarming:
+
+- Our speakers are a **2-channel** FullIO endpoint, so the removed
+  four-channel cap never applied to us. The multichannel work upstream is
+  about formats we do not use.
+- Nothing here changes today's pinned stack. `v7.4-rc4` still has the
+  helper, and every FullIO check still passes on it.
+
+Also confirmed on the same pass: `drivers/thermal/qcom/qcom-spmi-temp-alarm.c`
+is **byte-identical** between rc4 and `next-20261216`, and
+`sound/soc/codecs/wsa884x.c` likewise. The PMIC ADC work therefore needs
+only the config change, and our WSA884x protection code has no upstream
+divergence to chase.
