@@ -51,6 +51,25 @@ QMI 告警和目标能力两条 printk 相距 **7.707 ms**，均早于 PM exit�
 
 裸机同样有 14 个日志标签、9 个 printk 源时间。按 printk，L2 超时 −2.258877 s、PCIe link up −1.403818 s、QMI 延迟分配 −0.869744 s、目标能力 −0.862302 s；QMI 两条间隔 **7.442 ms**。authenticate +16.625372 s 至 associated +16.660615 s 相距 **35.243 ms**。按 journal，SME 到 CONNECTED 相距 **250.863 ms**。退出后同样未见重复、错误或断线标签，仍缺 NM 唤醒、扫描、完成、DHCP 和激活阶段。**这段认证前的等待不需要有坞才能出现**，但两次的相似时长不能证明是固定超时，也未测到首次可用网络。
 
+### 认证前 16.4 秒落在哪里（2026-12-17，本机 journal，不新增挂起）
+
+在 Gen 52 当前 boot 上取该 boot 已有两次 `deep` 周期，只读 `journalctl`。两次形态一致，取最新一次：exit 51869.486 → SME 51885.914，共 **16.429 s**。窗口内每条消息都核过，不是抽样。
+
+| 阶段（相对 PM exit） | 周期 A | 周期 B |
+|---|---:|---:|
+| `CTRL-EVENT-REGDOM-CHANGE init=DRIVER type=WORLD` | +0.239 | +0.290 |
+| 第一次 `type=COUNTRY alpha2=CN` | +7.477 | +7.527 |
+| 第二次 `type=COUNTRY alpha2=CN` | +16.384 | +16.425 |
+| `SME: Trying to authenticate` | +16.387 | +16.429 |
+| 两段间隔 | **7.24 + 8.91** | **7.24 + 8.90** |
+
+两段间隔在两次周期里相差不超过 **10 ms**，不是随机抖动，也不是单一固定超时。窗口里**没有**任何扫描、错误、重连或 DHCP 标签：内核在 +0.37 s（`FullIO clock-off audit` 之后）即静默，此后 16 s 只有 userspace 事件，所以不能把这段时间归给驱动或音频。逐条消息可见的三类内容是：（1）exit 后 0.3 s 内的 unit thaw、`sleep-actions`、waybar 重载和 FullIO 恢复；（2）+7.5 s 和 +16.4 s 两次 regdom；（3）`tailscaled` 在 +1.1 s 报告 `network down`、+5.0/+10.1/+15.4 s 三次握手失败。`tailscaled` 是**跟随**结果，不是原因。
+
+机制上，`CTRL-EVENT-REGDOM-CHANGE` 是 **wpa_supplicant 自己打印**的用户态事件，不是内核行，所以它只能证明“收到了驱动侧的监管域变更通知”，不能证明是哪条路径发出的。两种可能都与“扫描在进行”相容：驱动在恢复后重新下发 current country（`ath12k_mac_op_reconfig_complete()` 里可见该调用），或扫描扫到了带 country IE 的信标而触发 `__reg_process_hint_country_ie()`。现有 journal **不能区分这两种**，也没有 supplicant 的扫描阶段日志。NetworkManager 的 `LastScan` 在两次回执里分别是 +16.366 / +16.409，**几乎与 SME 同一时刻**；`LastScan` 在退出扫描状态时更新，所以等待主体是**扫描完成**，而不是认证或密钥协商。这也解释了为什么拔掉扩展坞仍要等同样久：等待发生在无线侧，不在 USB/DP 侧。
+
+驱动侧的候选常量是 `ATH12K_RECONFIGURE_TIMEOUT_HZ (10 * HZ)` 和 `ATH12K_USERPD_READY_TIMEOUT (10 * HZ)`，但实测的 8.90 s **不等于** 10 s 超时，且两次完全一致，因此更可能是固件对扫描命令的实际处理时长，**不是超时后继续**。这一条尚未证实：缺少 supplicant 的 `SCAN`/`SCAN_RESULTS` 与 `wpa_state` 时序。NM 当前 `level=WARN`、`wifi.backend=wpa_supplicant`，所以 journal 里看不到扫描阶段。提高日志级别属于策略改动，**未做**；也不因这段等待去改扫描参数、频段或省电策略。
+
+
 ### 手工查询与离线回放
 
 只在机主已授权并完成[电池采样](denali-platform-qualification.md)后，在 Surface 本机终端执行。等 **+60 s 随访完成且采集器已退出**；不是挂起前准备命令，也不做成服务。使用未占用的私有输出文件；电池回执若为 root 专用，第一条 Python 命令须有相应读取权限。
