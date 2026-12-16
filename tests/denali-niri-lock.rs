@@ -206,3 +206,115 @@ fn replug_during_confirmed_lock() {
     f.double_roundtrip(id);
     assert!(matches!(f.niri().lock_state, LockState::Unlocked));
 }
+
+// A second lock request after an unlock must go through the same waiting path
+// and reach Locked again, with both outputs repainted by the new locker. This
+// catches a stale confirmation or a leaked deadline token from the first cycle.
+#[test]
+fn relock_after_unlock() {
+    let mut f = Fixture::new();
+    f.niri_state().backend.headless().add_renderer().unwrap();
+    f.add_output(1, (640, 480));
+    f.add_output(2, (800, 600));
+    let id = f.add_client();
+    let manager = RegistryData::default();
+    let c = f.client(id);
+    let _registry = c.display.get_registry(&c.qh, manager.clone());
+    f.double_roundtrip(id);
+
+    for round in 0..2 {
+        let locked = Arc::new(AtomicBool::new(false));
+        let lock = manager.get().unwrap().lock(&f.client(id).qh, locked.clone());
+        let a = Panel::new(&mut f, id, &lock, "headless-1");
+        let b = Panel::new(&mut f, id, &lock, "headless-2");
+        a.paint(&mut f, id);
+        assert!(!locked.load(Ordering::Relaxed));
+        assert!(matches!(f.niri().lock_state, LockState::WaitingForSurfaces { .. }));
+        b.paint(&mut f, id);
+        assert!(locked.load(Ordering::Relaxed));
+        assert!(matches!(f.niri().lock_state, LockState::Locked(_)));
+        assert_eq!(take("headless-2").last(), Some(&Scene::WithLocker));
+        lock.unlock_and_destroy();
+        f.double_roundtrip(id);
+        assert!(matches!(f.niri().lock_state, LockState::Unlocked));
+        assert_eq!(round, 0, "two rounds");
+    }
+}
+
+// If the locker destroys a lock surface before ever committing it, the lock
+// must not complete (still WaitingForSurfaces), and the surface must be
+// dropped from the output state so a later locker can re-create it.
+#[test]
+fn lock_surface_destroyed_before_commit() {
+    let mut f = Fixture::new();
+    f.niri_state().backend.headless().add_renderer().unwrap();
+    f.add_output(1, (640, 480));
+    let id = f.add_client();
+    let manager = RegistryData::default();
+    let c = f.client(id);
+    let _registry = c.display.get_registry(&c.qh, manager.clone());
+    f.double_roundtrip(id);
+    let locked = Arc::new(AtomicBool::new(false));
+    let lock = manager.get().unwrap().lock(&f.client(id).qh, locked.clone());
+    let a = Panel::new(&mut f, id, &lock, "headless-1");
+    assert!(!locked.load(Ordering::Relaxed));
+    assert!(matches!(f.niri().lock_state, LockState::WaitingForSurfaces { .. }));
+
+    // Destroy the only lock surface before it commits. The lock must stay
+    // waiting, not flip to Locked with a dead surface.
+    a.role.destroy();
+    a.surface.destroy();
+    f.double_roundtrip(id);
+    assert!(!locked.load(Ordering::Relaxed));
+    assert!(matches!(f.niri().lock_state, LockState::WaitingForSurfaces { .. }));
+
+    // A fresh panel on the same output must be able to take the slot and
+    // complete the lock.
+    let b = Panel::new(&mut f, id, &lock, "headless-1");
+    b.paint(&mut f, id);
+    assert!(locked.load(Ordering::Relaxed));
+    assert!(matches!(f.niri().lock_state, LockState::Locked(_)));
+    assert_eq!(take("headless-1").last(), Some(&Scene::WithLocker));
+    lock.unlock_and_destroy();
+    f.double_roundtrip(id);
+}
+
+// After the locker is gone (lock object destroyed), a fresh lock request on the
+// same client must not see the old lock as alive; niri replaces the dead lock
+// and re-locks without waiting (it is already locked/blanked).
+#[test]
+fn relock_replaces_dead_lock() {
+    let mut f = Fixture::new();
+    f.niri_state().backend.headless().add_renderer().unwrap();
+    f.add_output(1, (640, 480));
+    let id = f.add_client();
+    let manager = RegistryData::default();
+    let c = f.client(id);
+    let _registry = c.display.get_registry(&c.qh, manager.clone());
+    f.double_roundtrip(id);
+    let locked = Arc::new(AtomicBool::new(false));
+    let lock = manager.get().unwrap().lock(&f.client(id).qh, locked.clone());
+    let a = Panel::new(&mut f, id, &lock, "headless-1");
+    a.paint(&mut f, id);
+    assert!(locked.load(Ordering::Relaxed));
+    assert!(matches!(f.niri().lock_state, LockState::Locked(_)));
+
+    a.role.destroy();
+    a.surface.destroy();
+    lock.destroy();
+    f.double_roundtrip(id);
+    // Simulate the locker dying without an explicit unlock: destroy the lock
+    // object and its surfaces out from under niri.
+    // niri may drop to Unlocked or keep the dead lock; either way a new request
+    // must be accepted and complete. We assert it reaches Locked with a fresh
+    // locker rather than being refused.
+    let locked2 = Arc::new(AtomicBool::new(false));
+    let lock2 = manager.get().unwrap().lock(&f.client(id).qh, locked2.clone());
+    f.double_roundtrip(id);
+    let b = Panel::new(&mut f, id, &lock2, "headless-1");
+    b.paint(&mut f, id);
+    assert!(locked2.load(Ordering::Relaxed));
+    assert!(matches!(f.niri().lock_state, LockState::Locked(_)));
+    lock2.unlock_and_destroy();
+    f.double_roundtrip(id);
+}

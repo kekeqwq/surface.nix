@@ -28,20 +28,27 @@ niri.overrideAttrs (old: {
     export LIBGL_DRIVERS_PATH=${mesa}/lib/dri
     export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=1
     export CARGO_PROFILE_TEST_DEBUG=0 CARGO_INCREMENTAL=0
-    testName=tests::denali_lock::replug_during_confirmed_lock
+    testNames="replug_during_confirmed_lock relock_after_unlock lock_surface_destroyed_before_commit relock_replaces_dead_lock"
     args=(test --offline --locked --lib -p niri --jobs "$NIX_BUILD_CORES"
           --no-default-features --features ${lib.concatStringsSep "," old.buildFeatures})
     cargo "''${args[@]}" --no-run
-    timeout 30 cargo "''${args[@]}" -- --exact "$testName" --test-threads=1 | tee result
-    grep -Fx "test $testName ... ok" result
+    for testName in $testNames; do
+      name="tests::denali_lock::$testName"
+      timeout 30 cargo "''${args[@]}" -- --exact "$name" --test-threads=1 | tee result
+      grep -Fx "test $name ... ok" result
+    done
     runHook postBuild
   '';
-  # Only save the single test's status. No runtime output from the test build.
+  # Only save the test statuses. No runtime output from the test build.
   doCheck = false;
   doInstallCheck = false;
   installPhase = ''
     mkdir -p "$out" "$doc"
-    grep -Fx "test $testName ... ok" result > "$out/result"
+    for testName in $testNames; do
+      name="tests::denali_lock::$testName"
+      grep -Fx "test $name ... ok" result > "$out/result"
+      printf '%s\n' "$name" >> "$out/tests"
+    done
   '';
   postInstall = "";
   dontFixup = true;
