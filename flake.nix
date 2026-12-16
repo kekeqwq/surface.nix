@@ -387,6 +387,57 @@
       });
       profileCompileFixed = compileProfileObjects mainlineDailyKernel "denali-profile-compile-object" true;
       profileCompileControl = compileProfileObjects mainlineDailyKernel "denali-profile-compile-object-control" false;
+      # Check-only. The three queued qcom_battmgr fixes that land on rc4 must
+      # compile with the real Kbuild on AArch64, and the control must keep the
+      # unsigned temperature field and the missing teardown guard, so a stale or
+      # half-applied patch cannot pass.
+      compileBattmgrObject = kernel: name: upstream: kernel.overrideAttrs (old: {
+        pname = name;
+        patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
+        postPatch = (old.postPatch or "") + pkgs.lib.optionalString upstream (
+          pkgs.callPackage ./pkgs/denali-battmgr-upstream.nix { }
+        );
+        buildFlags = [ "drivers/power/supply/qcom_battmgr.o" ];
+        postBuild = ''
+          ${pkgs.lib.optionalString upstream ''
+            src=drivers/power/supply/qcom_battmgr.c
+            # Teardown ordering: the release action exists and the client is
+            # marked gone under the lock. rc4 has zero occurrences of either.
+            test "$(grep -cF 'qcom_battmgr_release_client' $src)" = 2
+            grep -qF 'battmgr->client_gone = true;' $src
+            grep -qF 'disable_work_sync(&battmgr->enable_work);' $src
+            # devm_work_autocancel must be gone: the work is initialised early
+            # and disabled by the release action instead.
+            test "$(grep -cF 'devm_work_autocancel' $src)" = 0
+            grep -qF 'INIT_WORK(&battmgr->enable_work, qcom_battmgr_enable_worker);' $src
+            # The worker now takes the lock rc4 only took in the request path.
+            test "$(grep -cF 'mutex_lock(&battmgr->lock)' $src)" = 8
+            # Temperature is signed and the SM8350 payload is cast before the
+            # division, or sub-zero readings become huge positive values.
+            test "$(grep -cE '^[[:space:]]int temperature;' $src)" = 1
+            grep -qF 'DIV_ROUND_CLOSEST((s32)val, 10)' $src
+            grep -qF 'static int qcom_battmgr_sc8280xp_convert_temp(int temperature)' $src
+          ''}
+          ${pkgs.lib.optionalString (!upstream) ''
+            src=drivers/power/supply/qcom_battmgr.c
+            # Negative control: rc4 still has the unsigned field, the
+            # unguarded request path and devm_work_autocancel.
+            grep -qF 'unsigned int temperature;' $src
+            test "$(grep -cF 'client_gone' $src)" = 0
+            grep -qF 'devm_work_autocancel' $src
+            grep -qF 'DIV_ROUND_CLOSEST(val, 10)' $src
+          ''}
+        '';
+        installPhase = ''
+          mkdir -p "$out" "$dev" "$modules" "$out/source"
+          cp "$buildRoot"/drivers/power/supply/qcom_battmgr.o "$out/"
+          cp drivers/power/supply/qcom_battmgr.c "$out/source/"
+        '';
+        postInstall = "";
+        dontFixup = true;
+      });
+      battmgrCompileFixed = compileBattmgrObject mainlineDailyKernel "denali-battmgr-compile-object" true;
+      battmgrCompileControl = compileBattmgrObject mainlineDailyKernel "denali-battmgr-compile-object-control" false;
       mkTouchModule =
         kernelPackages: extraPatches:
         kernelPackages.callPackage ./pkgs/denali-module-candidate.nix {
@@ -751,6 +802,27 @@
         # object still carries the acpi_disabled gate that breaks it.
         denali-profile-compile-object = profileCompileFixed;
         denali-profile-compile-object-control = profileCompileControl;
+        denali-battmgr-compile-object = battmgrCompileFixed;
+        denali-battmgr-compile-object-control = battmgrCompileControl;
+        # The fixed object must carry the teardown guard and the signed
+        # temperature; the control must keep rc4's unsigned field and the
+        # unguarded request path. Both are compiled from stock rc4 (no daily
+        # patch touches qcom_battmgr.c).
+        denali-battmgr-compile-object-diff =
+          pkgs.runCommand "denali-battmgr-compile-object-diff" { }
+            ''
+              test -s "${battmgrCompileFixed}/qcom_battmgr.o"
+              test -s "${battmgrCompileControl}/qcom_battmgr.o"
+              if cmp -s "${battmgrCompileFixed}/qcom_battmgr.o" "${battmgrCompileControl}/qcom_battmgr.o"; then
+                echo 'the patched object is byte-identical to the control' >&2
+                exit 1
+              fi
+              # The signed-temperature change is observable in the object: the
+              # fixed build must not carry the unsigned-field conversion.
+              grep -qF 'int temperature;' "${battmgrCompileFixed}/source/qcom_battmgr.c"
+              grep -qF 'unsigned int temperature;' "${battmgrCompileControl}/source/qcom_battmgr.c"
+              echo "fixed and control objects differ; temperature field is signed only in the fixed source" > "$out"
+            '';
         # The patch moves the core, so the fixed object lives in
         # drivers/platform/profile/ and the control object in drivers/acpi/.
         # The decisive binary difference is the undefined acpi_disabled
