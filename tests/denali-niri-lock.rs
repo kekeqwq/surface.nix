@@ -222,7 +222,7 @@ fn relock_after_unlock() {
     let _registry = c.display.get_registry(&c.qh, manager.clone());
     f.double_roundtrip(id);
 
-    for round in 0..2 {
+    for _round in 0..2 {
         let locked = Arc::new(AtomicBool::new(false));
         let lock = manager.get().unwrap().lock(&f.client(id).qh, locked.clone());
         let a = Panel::new(&mut f, id, &lock, "headless-1");
@@ -237,7 +237,6 @@ fn relock_after_unlock() {
         lock.unlock_and_destroy();
         f.double_roundtrip(id);
         assert!(matches!(f.niri().lock_state, LockState::Unlocked));
-        assert_eq!(round, 0, "two rounds");
     }
 }
 
