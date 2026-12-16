@@ -1,8 +1,8 @@
 # Denali OLED：睡醒后的 Wi-Fi 与 WCN7850（2026-12-16）
 
-仅限这台非 5G X1E80100 OLED，Gen 52，`7.4.0-rc4-Surface`。**不改 Wi-Fi、蓝牙、固件、地址、射频或睡眠策略。** 这是对[已有电池夜](denali-platform-qualification.md)的补证，不是一次新睡醒。PCIe `1c08000.pcie → 0004:01:00.0` 为 WLAN，`1bf8000.pcie` 是 NVMe。
+仅限这台非 5G X1E80100 OLED，Gen 52，`7.4.0-rc4-Surface`。**不改 Wi-Fi、蓝牙、固件、地址、射频或睡眠策略。** 以下分别记录[带 DP-2 和 U 盘的电池夜与仅内屏的短测](denali-platform-qualification.md)，同一 boot、同一策略，不为无线单独挂起。PCIe `1c08000.pcie → 0004:01:00.0` 为 WLAN，`1bf8000.pcie` 是 NVMe。
 
-## 此次能量到什么
+## 12 月 15–16 日电池夜：保留的时间戳
 
 PM exit 取电池回执中 `PM: suspend exit` 的 journal `__MONOTONIC_TIMESTAMP`，不是按键时刻，更不是内屏首帧。原回执首个恢复样本距它约 78 ms。约 11 小时后，在**同一 boot、系统、内核，成功/失败仍为 1/0** 时只读查询当前内置网卡。当前有一个已关联且已授权的站点、一条有效的 global-scope IPv4 地址。
 
@@ -35,7 +35,21 @@ PM exit 取电池回执中 `PM: suspend exit` 的 journal `__MONOTONIC_TIMESTAMP
 
 **可见的主要等待在认证前。** journald 收到 SME 尝试认证至 CONNECTED 相距 **298.631 ms**；内核自身 authenticate 至 associated 日志间距 **43.298 ms**。内核的 associated 消息不是上表 mac80211 记录状态切换的那行代码。退出后未见重复的同类事件、失败或断线标签；也未见 NM 唤醒、扫描、完成、DHCP 开始/租约或激活。不能排除未记录的尝试或确认网络首次可用。
 
-QMI 告警和目标能力两条 printk 相距 **7.707 ms**，均早于 PM exit。这个间隔不是 DMA 操作本身的耗时，更没有覆盖之后的 16 秒；journal 同两条只隔 408 µs，不能用聚集收件时间解释硬件过程。下次对照先看认证前的空档是否复现，保持连接、扫描和日志策略原样。
+QMI 告警和目标能力两条 printk 相距 **7.707 ms**，均早于 PM exit。这个间隔不是 DMA 操作本身的耗时，更没有覆盖之后的 16 秒；journal 同两条只隔 408 µs，不能用聚集收件时间解释硬件过程。
+
+### 12 月 16 日晚：拔掉全部外设后，认证前仍等约 16.4 秒
+
+第二次 `deep` 实睡 39 分 32 秒。采集器在 +60 s 电池随访之后查询（观测点距 PM exit **60.252 s**）。两个回执均与电池记录摘要匹配，Mac 离线回放一致。下表按列出的各自时钟换算，均相对本轮对应的 PM exit，不将不同来源相减。
+
+| 观测（单位 s） | DP-2 + U 盘夜测 | 仅内屏短测 |
+|---|---:|---:|
+| NetworkManager `LastScan`（BOOTTIME） | +16.366 | +16.409 |
+| SME 尝试认证（journal 收件） | +16.387417 | +16.428674 |
+| mac80211 最近关联（BOOTTIME） | +16.624484 | +16.636583 |
+| supplicant CONNECTED（journal 收件） | +16.686048 | +16.679537 |
+| IPv4 对象创建（近似） | +18.902 | +18.874 |
+
+裸机同样有 14 个日志标签、9 个 printk 源时间。按 printk，L2 超时 −2.258877 s、PCIe link up −1.403818 s、QMI 延迟分配 −0.869744 s、目标能力 −0.862302 s；QMI 两条间隔 **7.442 ms**。authenticate +16.625372 s 至 associated +16.660615 s 相距 **35.243 ms**。按 journal，SME 到 CONNECTED 相距 **250.863 ms**。退出后同样未见重复、错误或断线标签，仍缺 NM 唤醒、扫描、完成、DHCP 和激活阶段。**这段认证前的等待不需要有坞才能出现**，但两次的相似时长不能证明是固定超时，也未测到首次可用网络。
 
 ### 手工查询与离线回放
 

@@ -19,7 +19,12 @@ The installed Gen 52 daily kernel (`7.4.0-rc4-Surface`) includes the GMU
 binding and ACWake patches. The consuming host waits for natural WSA idle
 and selects power-key wake. On December 15–16 it stayed in `deep` for
 9 h 54 min until the power key, but BAT1 fell from 80% to 39% with DP-2
-and a USB drive attached. The two gauges disagreed at entry. See the
+and a USB drive attached. The two gauges disagreed at entry. In a separate
+39 min 32 s run on the same boot without peripherals, BAT1 fell 0.310 Wh.
+The 0.457 W meter-window average includes 70 s awake. This neither qualifies
+overnight standby nor isolates the dock's contribution. The owner saw no
+red flash with only the internal panel; external-output recovery remains
+unverified. See the
 [overnight results and hardware roadmap](docs/denali-platform-qualification.md)
 for the power budget, test conditions and outstanding work.
 

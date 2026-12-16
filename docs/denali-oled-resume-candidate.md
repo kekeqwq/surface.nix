@@ -20,6 +20,18 @@ one serialized hardware initialization sequence. Do not bypass the A1/A0
 handshake, add a fourth attempt, replay individual commands or assert
 that a successful ON means input is working.
 
+## Gen 52 observation (2026-12-16, internal panel only)
+
+The owner reported normal operation and **no visible red flash** on the
+power-key wake after [39 min 32 s on battery](denali-platform-qualification.md#12-月-16-日晚裸机筛查).
+The internal OLED was connected and enabled at all five samples. DP-1 and
+DP-2 were disconnected; neither a dummy plug nor an external display was
+present. **The red-flash issue remains open.** This was neither a test of
+the earlier external-output path nor a reason to credit the touch retry.
+For a future authorized observation, distinguish a connected DP sink from
+an active one, note whether the internal panel was lit, and record the
+owner's first visible frame separately from DRM state and input readiness.
+
 ## What changes
 
 Only the opt-in `touchscreen.native.panelRecovery` pair is selected. The
