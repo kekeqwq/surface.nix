@@ -1,0 +1,99 @@
+# Denali OLED：睡醒后的 Wi-Fi 与 WCN7850（2026-12-16）
+
+仅限这台非 5G X1E80100 OLED，Gen 52，`7.4.0-rc4-Surface`。**不改 Wi-Fi、蓝牙、固件、地址、射频或睡眠策略。** 这是对[已有电池夜](denali-platform-qualification.md)的补证，不是一次新睡醒。PCIe `1c08000.pcie → 0004:01:00.0` 为 WLAN，`1bf8000.pcie` 是 NVMe。
+
+## 此次能量到什么
+
+PM exit 取电池回执中 `PM: suspend exit` 的 journal `__MONOTONIC_TIMESTAMP`，不是按键时刻，更不是内屏首帧。原回执首个恢复样本距它约 78 ms。约 11 小时后，在**同一 boot、系统、内核，成功/失败仍为 1/0** 时只读查询当前内置网卡。当前有一个已关联且已授权的站点、一条有效的 global-scope IPv4 地址。
+
+| 仍存的标记 | 相对 PM exit | 限制 |
+|---|---:|---|
+| mac80211 最近一次 `AUTH → ASSOC` | **+16.624 s** | `iw 6.17` 与直接读 nl80211 的时间一致。不同于开始认证、四次握手完成和地址就绪 |
+| 当前 IPv4 地址对象创建 | **约 +18.90 s** | 与上项相隔约 2.28 s。不是 DHCP 事务用时、DNS 或端到端连通时间 |
+| IPv4 地址对象最近更新 | 约 +6 h | 与创建相隔约 21600 s；不把更新当成创建，也不靠这个数字猜租约 |
+
+两个时间点都落在第一分钟，**不证明那是最早一次重连**，也不排除期间另有一次连接或短暂断线。没有拿到这次用户态阶段日志。优先细分关联前的时间，而非直接把 16.6 s 归给 DHCP、内核、扫描或某个固件警告。外部 [5G OLED 报告](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md)不能代替这台的时间线。
+
+### 手工查询与离线回放
+
+只在机主已授权并完成[电池采样](denali-platform-qualification.md)后，在 Surface 本机终端执行。等 **+60 s 随访完成且采集器已退出**；不是挂起前准备命令，也不做成服务。使用未占用的私有输出文件；电池回执若为 root 专用，第一条 Python 命令须有相应读取权限。
+
+```sh
+umask 077
+set -C
+sudo python3 -IB scripts/denali-wifi-recovery.py /var/log/denali-bare-01.jsonl > wifi-01.json
+sudo python3 -IB scripts/denali-wifi-recovery.py /var/log/denali-bare-01.jsonl --replay wifi-01.json
+```
+
+[脚本](../scripts/denali-wifi-recovery.py)先回放一轮 `deep`，检查 PM 边沿、计数、系统及双时钟。新格式要求 +60 s；最初 Gen 52 旧格式只有 +30 s，仍要求清醒满一分钟再查。只向本地内核查询家族、接口、一次 station dump 和一次 IPv4 dump；不扫描、不发网络探测包、不改连接或日志级别。`ath12k_mac_op_sta_statistics()` **可能向固件查询 RSSI**，故不得在待机测量窗口内轮询。只输出回执 SHA-256、时钟、时间戳及判读，不输出连接名称、对端、地址、原始包或日志。`--replay` 不打开套接字，校验原回执字节摘要并重新计算，不信任保存的结论。回执及摘要仍留在私下。
+
+- `net/mac80211/sta_info.c` 在 `AUTH → ASSOC` 记录 `ktime_get_boottime_ns()`，`net/wireless/nl80211.c` 输出 `NL80211_STA_INFO_ASSOC_AT_BOOTTIME`。换算：`assoc_ns / 1e9 − (exit_mono + first_resume.boot_s − first_resume.mono_s)`。不能直接用 `connected time`，也不能减开机以来的墙钟时长。
+- `net/ipv4/devinet.c` 的 `IFA_CACHEINFO.cstamp` 是 `(jiffies − INITIAL_JIFFIES) × 100 / HZ`，`tstamp` 可后续改变。用 `cstamp / 100 − exit_mono` **近似**，不再减去睡眠时长。受开机 tick 相位、百分之一秒量化及 journal 接收时延影响。接近 32 位计数回绕不做跨圈推断。
+- 接口或 carrier 计数变化、跨 boot、额外睡眠、慢读、中断/截断的 dump、多站点或多地址等不作配对。无授权站点、无 IPv4、超过第一分钟、地址早于本次关联分别标记；保留独立有效项，禁止拼出时差。`flags=[]` 也不是可上网或电池夜合格的证明。
+
+## 选板：不要直接把 3378 当成本机用的板数据
+
+本机 PCI ID 和 subsystem ID 均为 `17cb:1107`。该轮恢复记录显示 `chip_id 0x2`、`board_id 0xff`、`fw_version 0x1103006c`、`WLAN.HMT.1.1.c7-00108-QCAH…`。`qmi.c` 在 `board_info_valid` 为假时也会赋默认 255；这是**驱动使用的值**，不是硬件校准来源证明。
+
+[锁定 Linux rc4 源码](https://github.com/torvalds/linux/tree/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/net/wireless/ath/ath12k)的 `pci.c` 取 PCI 四元组，`wifi7/pci.c` 对 WCN7850 选 `ATH12K_BDF_SEARCH_BUS_AND_BOARD`。`qmi.c` 查询 SMBIOS、DT 和可选 ACPI 变体；本机 DT 未给 `qcom,calibration-variant`。`core.c` 的 BDF 查找顺序：
+
+1. 在 `board-2.bin` 的 **BOARD** 记录按完整键（有 variant 时带上它）精确匹配。一个记录可有多条 NAME 共用同一 DATA。这里命中第三条别名，不是提取工具用作文件名的第一条：
+
+   ```text
+   bus=pci,vendor=17cb,device=1107,subsystem-vendor=17cb,subsystem-device=1107,qmi-chip-id=2,qmi-board-id=255
+   ```
+
+2. 再按不带 variant 的完整键查。这个分支**不改** subsystem 和 QMI board ID，不会把任意 ID 改成 255。
+3. 两次都失败才走 API 1 `board.bin`。这里[打包的后备文件](../pkgs/wifi-board.nix)来自 `17cb:3378`、chip 2、board 255，与 [Fedora 参考](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/payload/sp11-wifi-board)的后备思路相同。Nix 包优先级**不会**把 API 1 提前到 API 2 之前。
+4. **REGDB** 是另一项查找：完整键 → `bus=pci` → 独立 `regdb.bin`，不以板数据替代。`ath12k_qmi_event_load_bdf()` 先加载 REGDB 再加载 BDF。
+
+`/run/current-system/firmware/ath12k/WCN7850/hw2.0/` 的公开 `.zst` 逐个用 `zstd -dc` 在内存解压再算 SHA-256。`firmware_class.path` 指向 root 管理的 `/run/surface/firmware`；普通用户无权核对该联合目录或当时的内核请求。下表是**公开文件及实际驱动算法的回放**，不是已读回固件内部或证明睡醒时加载了这些字节。
+
+| 输入或查找结果 | 字节 | SHA-256 |
+|---|---:|---|
+| 20261124 `amss.bin` | 6090816 | `43aadfd3df887f27de74020273aee484bac6a31dd53068f91baf2a9b094d6a68` |
+| `m3.bin` | 299660 | `0e72f44df7defc269fe92dcea25d4d409046c04b77d41c510c52879b3dfc1055` |
+| 20261124 `board-2.bin` | 2431968 | `6a98237c743d864773a547e81e23f0c6dc721dcd7331926bee7381e2152e00fd` |
+| 上游 main 对照 `board-2.bin` | 3055432 | `1480382c72a15c07bfd49881e50260150418f40459955662921e42198ec0d3ee` |
+| API 2 本机键 | 88760 | `d4f92e9f11bc530d7287f346b96ad3f7e56e6ad6c12f2a0977b267a0ee274a6a` |
+| API 2 参考 3378 / API 1 后备 | 88872 | `0ef5f6f3cb124f33c6de52371819ccd7c13763ceb86d476a178fd56e4cdc26a3` |
+| API 2 `bus=pci` REGDB | 24310 | `ada3f31b2e57af3e7a9afd3eab7b26a8067a0132cbad3212e02bb3f1f218c459` |
+
+[linux-firmware 20261124](https://gitlab.com/kernel-firmware/linux-firmware/-/tree/c46910a4cbd8332ac45205424c5383dfbcb99ac5/ath12k/WCN7850/hw2.0) → [12 月 16 日 main](https://gitlab.com/kernel-firmware/linux-firmware/-/tree/439daf499f3a8ecc7117f9737aa22e245c82902d/ath12k/WCN7850/hw2.0)：`board-2.bin` Git blob `086284c85a9666a9a8e3562c51f0953801ac8eed` → `bee90737d0dc8cb8a4ab48a26b242ae3ce7ef807`，BOARD 名称 69→82，REGDB 名称各 1。`amss.bin`、`m3.bin` 和表内三个查找结果不变。没有据此换板、改地区、推算出厂地址或更换固件的理由。
+
+## 分开看三条警告
+
+### WLAN 根端口 L2
+
+`dw_pcie_suspend_noirq()` 是**挂起**路径，即使 journal 在唤醒时才集中收到内核输出。`LTSSM 0x11` 是取样时的 L0，非已到 L2_IDLE。`drivers/pci/pci.h` 的期限 10 ms，超时打印后清除错误，继续 `dw_pcie_stop_link()`、可选 deinit，置 `pci->suspended = true`。`qcom_pcie_suspend_noirq()` 在该分支尝试关 PCIe-MEM ICC，不是保持链路时的最低带宽分支。醒来有 Gen3 ×2 重训。这里没有测到整夜时钟、辅助电源或 ICC 状态，不能把告警解释成整夜 L0，也不应为消除告警而关 D3cold。
+
+### `qmi dma allocation failed (7274496 B type 1)`
+
+这是恢复时 WCN7850 的 `HOST_DDR_REGION_TYPE`。有一条可复现的**地址范围和分配阶数**解释，不需要假设整机 RAM 不够：
+
+- 实机 PCI sysfs `dma_mask_bits=36`，但 `consistent_dma_mask_bits=32`，与 `ath12k/pci.c` 的 `dma_set_coherent_mask(..., DMA_BIT_MASK(32))` 一致。`dma_alloc_coherent()` 看后者。本机 PCI 端点无 `iommu_group`，DT 祖先未见 `iommu-map`、专用 `memory-region`；`soc@0` 的 `dma-ranges` 为自 0 起的恒等映射。以下按普通 direct DMA 推导，未动态跟踪实际分配后端。
+- 同 boot `/proc/config.gz`、`/proc/zoneinfo`、`/sys/kernel/mm/cma`：页 4096 B，`DMA` 到 4 GiB，CMA 0 页，`DMA32` 空；`Normal` 从 PFN 1048576（4 GiB）开始，唯一 `linux,cma` 的 **32768 页 / 128 MiB 全部在这里**。即使 CMA 成功返回高页，`kernel/dma/direct.c` 的 `dma_coherent_ok()` 也会拒绝并释放；不能用全机 `CmaFree` 判断 WLAN 可分配量。
+- `__dma_direct_alloc_pages()` 随后尝试 `alloc_pages_exact_nid()`。`mm/page_alloc.c` 先按 `get_order()` 申请整阶。`CONFIG_ARCH_FORCE_MAX_ORDER=10`，最多 1024 页（4 MiB）；7274496 B = 1776 页，需要 **order 11**。警告打印最后一次实际尝试的 `size`，若因 64 KiB 对齐曾多申请 `65536−4096` B，反推原始大小仍需要 order 11。以上两个限制在该模型下独立于碎片程度。
+- `wifi7/hw.c` 的 `qmi_max_chunk_size=SZ_512K` 是**分配失败后**是否请求拆分的阈值，不是初始请求上限。大块失败时置 `target_mem_delayed`、释放、返回 `-EAGAIN`；外层清理并将这一路转成 0，以便给固件回空段表。延迟响应只特判错误码为 0 的失败回复；传输错误、真实拒绝和 ≤512 KiB 分配失败不能吞掉。之后 `FW_MEM_READY → ath12k_qmi_event_load_bdf → request_target_cap` 才打印本轮见到的 chip/board 和固件版本，说明这轮已越过等待内存阶段。**没有**实际重试次数、分块表或用时。
+
+[回放](../tests/denali-wcn7850-qmi.py)提取锁定源码的 `get_order()`、`alloc_order_allowed()`、direct DMA 校验及选择、QMI 分配/释放/响应函数；[边界替身](../tests/denali-wcn7850-qmi.c)只模拟页供应、总线和 QMI 传输等。高 CMA + 最理想低区 buddy 仍触发拆分；合成的 13 × 512 KiB + 448 KiB 可恢复并复用。可寻址的低 CMA 对照允许一次大块及未对齐再分配。也检查部分成功后清理、重复清理、小块失败、传输/固件错误。**不**为消除告警提高 DMA 掩码、移动全局 CMA、禁用保护或修改基线；这条警告在 PM exit 前，不能解释其后全部 16.6 s。
+
+### `hwmon … parent phy0 should not be sleeping`
+
+`ath12k_core_resume_early()` 上电，`ath12k_core_resume()` 在适用的 OFF 状态等待 `restart_completed`；已完成首次固件启动时，新的 `FW_READY` 可进入 `restart_work`。`ath12k_core_reconfigure_on_crash()` 也供这条重建路径使用，函数名不等于发生了崩溃。它先 `ath12k_thermal_unregister()`，重建经 `ath12k_core_pdev_create()` 再注册 cooling device 和以 wiphy 为父的 hwmon。`drivers/base/power/main.c:device_pm_add()` 若见 `parent->power.is_prepared` 会告警，随后仍加入 PM 列表。该标志不是“温度已失控”或“父设备整晚未睡”。醒后在 `phy0` 下有一个 hwmon，系统有一个 ath12k cooling device；仍需多轮核对注册数量、温度读回及失败恢复，不能删除温控或单纯屏蔽日志。
+
+## 从空白环境复现与下一步
+
+用本仓库和 `flake.lock` 的公开依赖即可做以下**不访问硬件**的检查。`wifi-board.nix` 固定 Qualcomm `ath12k-bdencoder` 提取后备文件；[选板检查](../tests/denali-wcn7850-board.py)直接编译 `core.c` 的查找代码，覆盖原键、未知 variant、3378、缺失 subsystem、缺失 board ID 及独立 REGDB。无需 MSI、旧系统、旧安装盘、私人回执或导出任何地址。硬件测量另按本机部署和电池流程授权。
+
+```sh
+python3 -IB tests/denali-wifi-recovery.py
+nix build --no-link -L --max-jobs 1 --cores 2 \
+  .#checks.aarch64-linux.denali-wcn7850-board \
+  .#checks.aarch64-linux.denali-wcn7850-qmi \
+  .#checks.aarch64-linux.denali-wifi-recovery
+```
+
+Mac 的两版公开容器回放、直接 DMA/QMI 合成回放、Clang ASan/UBSan、[13 项时钟和 netlink 用例](../tests/denali-wifi-recovery.py)、旧回执加实机标记离线复算、三个 Nix check 求值已过。原生 Linux 构建及新电池周期未做。12 月 16 日重查官方标签仍为 v7.3、v7.4-rc7、next-20261215，稳定系列 v7.3.9。`wireless` `08d0d57c8b4e` 的 `qmi.c`、`thermal.c`、`core.c` 与 rc4/rc7 一致。`ath/ath` for-next `6c17058df513`、`wireless-next` `7aee823b8369` 这三文件与 next-20261215 一致：thermal 不变，非固定区的 `alloc_chunk` 和响应函数不变，`alloc_target_mem_chunk` 只在不支持的类型清零 size，不是对 type 1 的修复。
+
+下一轮沿用同一 Wi-Fi/蓝牙配置，不为此单独挂起。取得机主许可后只按同一 boot、接口与 PM exit 单调时间窗核对认证、关联、supplicant 完成、DHCP、NetworkManager 激活；分开记录重试、旧租约、地址冲突检测和实际应用首次成功。蓝牙配对回连、USB-C、NVMe、FullIO 及离电功耗仍独立验收。

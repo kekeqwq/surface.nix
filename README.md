@@ -115,6 +115,13 @@ input and OLED-gated cold recovery. A separate HIDRAW child and a pen-only
 iptsd handle the stylus. Synthetic DFT replay passes; the module, udev
 lifecycle, physical pen and sleep behavior still need native testing.
 
+## Wi-Fi recovery
+
+The [WCN7850 recovery notes](docs/denali-wifi-recovery.md) cover the
+non-5G OLED's board lookup, PCIe and DMA warnings, and a read-only check
+for association and IPv4 address creation after a completed battery cycle.
+Neither marker proves that applications could already reach the network.
+
 ## Bluetooth
 
 Some Denali WCN7850 controllers report a placeholder address, so the kernel

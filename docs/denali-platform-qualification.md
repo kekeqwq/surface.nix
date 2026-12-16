@@ -20,7 +20,7 @@
 | 实睡 | `ΔCLOCK_BOOTTIME − ΔCLOCK_MONOTONIC` = 35,660.875 s（9:54:20.875）。APSS 末次退出减进入，按 19.2 MHz 为 35,660.864 s | 相差约 11 ms，不把 journal 跨度或整段读表时间当实睡 |
 | 电源与拓扑 | 睡前、醒后首样和 +30 s：ADP1、Qualcomm AC/USB/WLS 均离线，两表均放电。DP-2 和 eDP-1 均 `connected`，USB 除四个根集线器外有 `3-1 0781:557d` | 是离电样本，**不是裸机样本**。夜间只记连接状态；下午 DP-2 enabled、eDP disabled、SanDisk active 不证明睡中状态或耗电 |
 | 固件驻留 | 下午同 boot 补读 CXSD/AOSD/DDR 累计 32,054.097 / 31,518.033 / 32,735.337 s；三者末次退出时间与 APSS 末次退出时间相差 0.225 / 0.051 / 1.024 ms | 与恢复边沿吻合；没有同轮睡前计数，不能报告单夜驻留率或唤醒频率 |
-| 恢复 | 睡前 `GRAPH_CLOSE`、UNMAP ACK、SoundWire 停钟、WSA suspended；回来触控初始化成功，FullIO 静音回读及 SP/SPVI 校验通过，08:07:19 GainStep 和 unmute 均 ACK。稍后 `mode_enabled=1`、恢复失败 0，keeper、holder、PipeWire、WirePlumber、Sunshine active，Wi-Fi up，ZFS 池健康 | 软件链路有证据；未实测当次手指、可听播放、独立录音、蓝牙重连、屏幕首帧或 Wi-Fi 恢复耗时 |
+| 恢复 | 睡前 `GRAPH_CLOSE`、UNMAP ACK、SoundWire 停钟、WSA suspended；回来触控初始化成功，FullIO 静音回读及 SP/SPVI 校验通过，08:07:19 GainStep 和 unmute 均 ACK。稍后 `mode_enabled=1`、恢复失败 0，keeper、holder、PipeWire、WirePlumber、Sunshine active，Wi-Fi up，ZFS 池健康 | 软件链路有证据；未实测当次手指、可听播放、独立录音、蓝牙重连、屏幕首帧或首次可用联网；[同 boot 补读](denali-wifi-recovery.md)最近关联 +16.624 s、当前 IPv4 创建约 +18.90 s |
 
 ### 恢复瞬间能确认什么
 
@@ -86,7 +86,7 @@ sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare
 | 启动、NVMe、LUKS、ZFS | 本轮 `1bf8000.pcie` 恢复 Gen4 ×4，后续池健康。当前 OpenZFS 用户态/模块均 `2.4.99-1` | 正常冷启动、重启、FIDO2/独立恢复口令、可用旧代及独立救援读盘分别验；ESP 先核对引用和剩余空间，保留现有代数上限 3。不改池特性、`stateVersion` 或解锁链 |
 | 显示、触控、键盘 | 既有 2880×1920、120 Hz 与 [Adreno 渲染验证](gpu-rendering-investigation.md)；当前 G6 Touch、09AE/09AF、POS tablet switch 已枚举 | 内屏首帧/红闪、60/120 Hz、双屏和 Sunshine 切换；真手指边缘/多点、HHKB、触控板、折叠/拆装。保留 [OLED 有界恢复](denali-oled-resume-candidate.md)，红闪和提早醒分开判断 |
 | 声音、麦克风 | 本次保护静音、校准和解除静音均有回执，不等于可听 | 醒后首播、静置再播、独立 MicArray、双工和长播失真分开。保持 v19c Q28、0 dB/GainStep 30、PA/保护门；不重放同一不确定 trigger。参见 [FullIO](fullio-audio-acceptance.md) |
-| 无线及存储恢复 | `1c08000.pcie → 0004:01:00.0 → ath12k` 才是 `L2 entry` 超时设备；另见 QMI 7,274,496 B 分配失败后提示改小块、`hwmon … parent phy0 should not be sleeping`。两条 PCIe 都重新训练 | 量化 PM exit 到 Wi-Fi 关联、地址、可用连接，复查小块重试及 hwmon 注册顺序；配对 BT 键鼠及音频另验。不动 NVMe，不把告警直接当 2 W 原因 |
+| 无线及存储恢复 | `1c08000.pcie` 是 WLAN；两条 PCIe 都重新训练。[WCN7850](denali-wifi-recovery.md) 有 API 2 精确匹配；32 位 coherent DMA、全高区 CMA 和 order 10 上限可解释大块失败，已回放 QMI 拆分路径 | 细分关联前 16.6 s、首次可用连接和重试，验证 hwmon 恢复；配对 BT 键鼠及音频另验。不动 NVMe，不把告警直接当 2 W 原因 |
 | USB-C、供电与温控 | 两个 PS883x 已绑定，当前 SanDisk 枚举 480 Mb/s。USB 与盖子唤醒许可关闭，PMIC 键保留 | 每口正反向 USB 3、DP Alt Mode、充电及复合坞在睡醒前后的链路；480 Mb/s 盘不能验证 SuperSpeed。保留 CPU 温控，记录实际负载/温度/降频与离电亮屏续航。物理 VBUS 仍未切断，维持默认禁用 |
 
 ## 补齐缺口：先最少依赖，再做跨子系统改动

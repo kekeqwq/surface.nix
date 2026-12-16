@@ -609,6 +609,35 @@
             ${candidate.system.modulesTree}/lib/modules/${release}/modules.cer
           printf '%s\n' "$stock" "$experiment" > "$out"
         '';
+        denali-wcn7850-board =
+          let
+            fw = "lib/firmware/ath12k/WCN7850/hw2.0";
+          in
+          pkgs.runCommandCC "denali-wcn7850-board-lookup" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            python3 -IB ${./tests/denali-wcn7850-board.py} \
+              ${mainlineDailyKernel.src}/drivers/net/wireless/ath/ath12k \
+              ${pkgs.linux-firmware}/${fw}/board-2.bin \
+              ${pkgs.surfacePackages.wifiBoard}/${fw}/board.bin > "$out"
+          '';
+        denali-wcn7850-qmi =
+          pkgs.runCommandCC "denali-wcn7850-qmi-replay" { nativeBuildInputs = [ pkgs.python3 ]; }
+            ''
+              cp ${./tests/denali-wcn7850-qmi.py} denali-wcn7850-qmi.py
+              cp ${./tests/denali-wcn7850-qmi.c} denali-wcn7850-qmi.c
+              python3 -IB denali-wcn7850-qmi.py ${mainlineDailyKernel.src} ${./pkgs/config-denali-mainline.aarch64} > "$out"
+            '';
+        denali-wifi-recovery =
+          pkgs.runCommand "denali-wifi-recovery-tests" { nativeBuildInputs = [ pkgs.python3 ]; }
+            ''
+              mkdir scripts tests
+              cp ${./scripts/denali-suspend-readout.py} scripts/denali-suspend-readout.py
+              cp ${./scripts/denali-battery-cycle.py} scripts/denali-battery-cycle.py
+              cp ${./scripts/denali-wifi-recovery.py} scripts/denali-wifi-recovery.py
+              cp ${./tests/denali-battery-cycle.py} tests/denali-battery-cycle.py
+              cp ${./tests/denali-wifi-recovery.py} tests/denali-wifi-recovery.py
+              python3 -IB tests/denali-wifi-recovery.py
+              touch "$out"
+            '';
         denali-battery-cycle = pkgs.runCommand "denali-battery-cycle-tests" { nativeBuildInputs = [ pkgs.python3 ]; } ''
           mkdir scripts tests
           cp ${./scripts/denali-suspend-readout.py} scripts/denali-suspend-readout.py
