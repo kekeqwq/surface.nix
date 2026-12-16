@@ -424,23 +424,24 @@ present and working. Of the eleven SAM instances, ten are bound and only
 `01:03:01:00:01` is not.
 
 
-## Three queued qcom_battmgr fixes, checked on rc4 (2026-12-17)
+## Four queued qcom_battmgr fixes, checked on rc4 (2026-12-17)
 
 `drivers/power/supply/qcom_battmgr.c` is **stock rc4** in the daily kernel:
 no daily patch rewrites it (the `denali-battmgr-no-subscription` patch only
-feeds the separate comparison module). Upstream carries four correctness
-fixes there; three apply cleanly and one does not.
+feeds the separate comparison module). Upstream carries five correctness
+fixes there; four apply cleanly and one does not.
 
 | Commit | Subject | rc4 apply |
 | --- | --- | --- |
 | `4f9bf356cbfb8aa6e73b1d05e182445723a4bb49` | Fix pmic_glink client use-after-free on unbind | clean |
 | `82d5c85ec288d23ea382644348e9d263b93cdc5a` | Hold battmgr->lock in `qcom_battmgr_enable_worker()` | clean |
 | `1deea85dbbee9604bb17297178832399c43530b8` | fix negative temperature values | clean |
+| `ffce9bb777f28733e981928fb19f2d13be40b6b9` | return charge threshold write errors | clean |
 | `cfbb37e60332cc8e47f13f0c63de4c0243874540` | complete ack on callback payload errors | **conflicts** |
 
-All three apply with GNU patch 2.8.1 `--batch --forward --fuzz=0` and no
-fuzz. `cfbb37e6` fails hunks 2–5 in both callbacks on rc4 (and still fails
-when applied after the other three), so it needs the later refactor and is
+All four apply with GNU patch 2.8.1 `--batch --forward --fuzz=0` and no
+fuzz, in that order. `cfbb37e6` fails hunks 2–5 in both callbacks on rc4 (and still fails
+when applied after the other four), so it needs the later refactor and is
 left out rather than fuzzed in.
 
 What each one changes, and why it matters here:
@@ -466,25 +467,39 @@ What each one changes, and why it matters here:
   to `s32` before dividing. The commit notes the author only hardware-tested
   the SM8350 path at +35 °C; our X1E80100 path is untested by upstream.
   `Cc: stable`.
+- **`ffce9bb7` (charge threshold write errors).** Both
+  `qcom_battmgr_set_charge_start_threshold()` and
+  `qcom_battmgr_set_charge_end_threshold()` call
+  `qcom_battmgr_set_charge_control()`, store the result in `ret`, and then
+  `return 0` regardless. A failed transport or a firmware timeout therefore
+  looked like a successful sysfs write while the cached thresholds kept their
+  old values. This is the one that matters most for Windows parity: the
+  Surface charge limit is exposed through exactly these two setters, and the
+  live system shows them (`charge_control_start_threshold` and
+  `charge_control_end_threshold` on `qcom-battmgr-bat`, both `0`, i.e.
+  firmware default). `Cc: stable`.
 
 Verification is **check-only**; nothing is spliced into the daily, recovery
 or Live kernels.
 
-- `pkgs/denali-battmgr-upstream.nix` fetches the three patches from
+- `pkgs/denali-battmgr-upstream.nix` fetches the four patches from
   linux-next with pinned SRI hashes (`sha256-0aIL8rz5FBDC2euaPl8JMoEKhIjrIVXhQ1+/IEN+R2o=`,
   `sha256-8wVrcQznYSi7Wx2i6aYJ0M/KRbn++yaOsXZbodhzdTs=`,
-  `sha256-Cycyf2fDPTE1MCoDpcDyzYLcUcFdlXY+ZxPpXu1r/8s=`).
+  `sha256-Cycyf2fDPTE1MCoDpcDyzYLcUcFdlXY+ZxPpXu1r/8s=`,
+  `sha256-f6pLSGEHGobH34eufo+rLpgw8idtBjvueEcGhe1SZm0=`).
 - `.#checks.aarch64-linux.denali-battmgr-compile-object` compiles
-  `drivers/power/supply/qcom_battmgr.o` on AArch64: **27,544 B**,
-  `sha256-lqf5X1UfRBZchITZFnvJ5Czn9GiR+elOsJx+KdGCEzU=`, ELF aarch64
+  `drivers/power/supply/qcom_battmgr.o` on AArch64: **27,656 B**,
+  `sha256-0osdbVVdS3uZwFw6Wsw8fLQck+mbodD/3oUIzoFO7xM=`, ELF aarch64
   relocatable. The control (unpatched rc4) is **27,096 B**,
   `sha256-59ahQtcXbp6bYWMUclvSYA0ZBvQiSxmaF2QMkU+cFrM=`.
 - The fixed build asserts, on the compiled tree: `qcom_battmgr_release_client`
   appears twice, `client_gone = true` under the lock, `disable_work_sync`,
   zero `devm_work_autocancel`, the early `INIT_WORK`, eight
   `mutex_lock(&battmgr->lock)` sites, exactly one tab-indented
-  `int temperature;`, and the `(s32)val` division. Every count was read off
-  the patched source first, not guessed. The control asserts the mirror
+  `int temperature;`, the `(s32)val` division, and 14
+  `^[[:space:]]+return ret;` sites (12 before the fourth patch, which gives
+  each charge-threshold setter its own). Every count was read off the patched
+  source first, not guessed. The control asserts the mirror
   image: `unsigned int temperature;`, zero `client_gone`,
   `devm_work_autocancel` present, and the uncast division.
 - `denali-battmgr-compile-object-diff` confirms the two objects differ and
