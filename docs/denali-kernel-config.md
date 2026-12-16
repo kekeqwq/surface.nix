@@ -205,6 +205,55 @@ and the three unmap fixes need no backport. Only `a5d51dee`, `822f34b6`,
 `c12be8fc` and `d585740a` remain as the distinct set, which is what
 `denali-apr-composition` checks.
 
+### The candidate compiles, and a control proves the patches reach the code
+
+`denali-apr-composition` establishes that the four patches apply to the real
+64-patch tree and reproduce the reviewed sources, but not that those sources
+build. `denali-apr-compile-object` compiles the five affected objects with
+the daily kernel's own config and patch list, on native AArch64:
+
+```sh
+nix build --impure --no-link -L --max-jobs 1 --cores 2 \
+  .#checks.aarch64-linux.denali-apr-compile-object \
+  .#checks.aarch64-linux.denali-apr-compile-object-control \
+  .#checks.aarch64-linux.denali-apr-compile-object-diff
+```
+
+`postBuild` asserts the patch markers are in the tree that was compiled.
+Only markers absent before the patch are checked for presence;
+`flush_workqueue(apr->rxwq);` already appears once in the daily `apr.c`, so
+its count is asserted as three instead. The FullIO marker
+`q6apm_fullio_oob_reply` is checked too, so a candidate built against a
+tree without the backport would fail.
+
+`denali-apr-compile-object-control` is the same build with none of the four
+patches. `denali-apr-compile-object-diff` requires the three rewritten files
+to produce **different** objects and the two untouched files to stay
+**byte-identical**. Result on 2026-12-17:
+
+| Object | Patched SHA-256 (16) | Control SHA-256 (16) | Patched/control size (B) |
+| --- | --- | --- | --- |
+| `apr.o` | `82f6418dddca32c2` | `2b432cf091710615` | 25,656 / 25,336 |
+| `q6apm.o` | `951e84b0345bc5de` | `d95b55cf08756f97` | 70,824 / 70,792 |
+| `q6prm.o` | `1d73de6163310183` | `7acb9a2ed4d014e7` | 7,248 / 7,232 |
+| `audioreach.o` | `c4407fab89c337a0` | `c4407fab89c337a0` | identical |
+| `topology.o` | `8456a2c821ef048d` | `8456a2c821ef048d` | identical |
+
+The growth matches the patches. `apr.c` gains three separate additions: the
+`flush_workqueue(gpr->rxwq)` and its comment in `gpr_free_port()`
+(`a5d51dee`), the callback install before `probe()` plus the NULL-and-flush
+failure path (`c12be8fc`), and the removal flush (`d585740a`).
+`q6apm.c`/`q6prm.c` gain the release/acquire pair (`822f34b6`). All five
+objects are AArch64. The only
+build warning is nixpkgs' existing `--replace` deprecation in
+`scripts/gen-randstruct-seed.sh`, not a compiler diagnostic.
+
+This is still a **check only**: the objects are relocatable and are never
+installed into the daily, recovery or Live module trees, and no kernel with
+these four fixes has been booted. Runtime qualification of the probe-time
+timeout remains open, as do the runtime `EAGAIN` and standby drain, which
+these fixes do not address.
+
 ## Historical pruning baseline (next-20261120)
 
 The following dependency review and timing predate the current ZFS
