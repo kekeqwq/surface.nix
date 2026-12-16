@@ -15,9 +15,15 @@ Opt-in NixOS hardware support for the **Surface Pro 11 Denali non-5G OLED** (Sna
 
 ## Denali `deep`: measured CXSD/AOSD residency
 
-The ordinary kernel is unchanged. The opt-in test host imports
-`nixosModules.denali-deep-ac-wake-comparison` and sets
-`surface.devices.denali.power.gmuBindingTrial = true` and
+The installed Gen 52 daily kernel (`7.4.0-rc4-Surface`) includes the GMU
+binding and ACWake patches. The consuming host waits for natural WSA idle
+and selects power-key wake. On December 15–16 it stayed in `deep` for
+9 h 54 min until the power key, but BAT1 fell from 80% to 39% with DP-2
+and a USB drive attached. The two gauges disagreed at entry. See the
+[overnight results and hardware roadmap](docs/denali-platform-qualification.md)
+for the power budget, test conditions and outstanding work.
+
+The earlier diagnostic below used the opt-in ACWake/GMU kernel and
 `surface.devices.denali.power.fullioDeepWaitForWsaIdle = true`.
 
 1. The GMU driver binds to the actual GPU management device. GCC and GPUCC

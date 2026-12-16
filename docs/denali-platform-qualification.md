@@ -1,0 +1,110 @@
+# Denali OLED 整机适配与验收路线（2026-12-16）
+
+范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。没有更换内核、写设备、再次挂起或启用新功能。
+
+## 顺序与完成条件
+
+1. **先解决离电待机。** 当前能整夜留在 `deep`，但接着 DP-2 和 U 盘时，电池消耗远超目标。下一次只测同栈无外设的待机，先把电量计和固件统计的采样窗口对齐。不要把两口物理断电设为前置条件。
+2. **把恢复质量纳入每次验收。** 一次睡醒既要核对系统和电量，也要验内屏、触控、键盘、声卡、网络、USB-C 和根盘。稳定启动、回退、救援和扬声器保护不能降级。
+3. **按依赖补功能。** Iris 硬解最接近可试；笔需要保留现有手指驱动并加数据通路；旋转和亮度须先解决传感器配置与休眠；相机单独做 CAMSS 项目。HDR、CDSP/NPU、TPM 不与这些实验捆绑。
+
+每次只改变一个可回退项。硬件支持和诊断在 `surface.nix`，默认不改变普通启动；主机选择、桌面策略和输入锁在消费仓库 `flakes`。本机结果优先于其他系统的功能表。
+
+## 12 月 15–16 日电池夜（UTC+8）
+
+`surface.nix` `76d3950`，消费端 `8cc0971`。普通部署日志返回 0，`current`、`booted`、Gen 52 和睡前/醒后记录指向同一个系统。日用 `7.4.0-rc4-Surface` 已包含 GMU 绑定和 ACWake 对照代码，不能只按 release 后缀识别。实机 `adreno_gmu` 绑定，GCC/GPUCC 的 `state_synced` 都是 1，`denali_deep_ac_wake_compare=Y`，WSA 自然空闲等待生效，触屏走 OFF/冷初始化。与 12 月 8–9 日的 `-Surface-ACWake` 不同。
+
+| 检查 | 观测 | 判定 |
+|---|---|---|
+| 连续性 | 22:12:53.262 进入 `deep`；08:07:16.995 退出。同 boot，成功 0→1、失败 0→0，下午仍是 1/0。IRQ 232 对应 `pmic_pwrkey`，logind 同时报短按 | 本次通过；未见半夜恢复再睡。IRQ 号码不能跨 boot 固定 |
+| 实睡 | `ΔCLOCK_BOOTTIME − ΔCLOCK_MONOTONIC` = 35,660.875 s（9:54:20.875）。APSS 末次退出减进入，按 19.2 MHz 为 35,660.864 s | 相差约 11 ms，不把 journal 跨度或整段读表时间当实睡 |
+| 电源与拓扑 | 睡前、醒后首样和 +30 s：ADP1、Qualcomm AC/USB/WLS 均离线，两表均放电。DP-2 和 eDP-1 均 `connected`，USB 除四个根集线器外有 `3-1 0781:557d` | 是离电样本，**不是裸机样本**。夜间只记连接状态；下午 DP-2 enabled、eDP disabled、SanDisk active 不证明睡中状态或耗电 |
+| 固件驻留 | 下午同 boot 补读 CXSD/AOSD/DDR 累计 32,054.097 / 31,518.033 / 32,735.337 s；三者末次退出时间与 APSS 末次退出时间相差 0.225 / 0.051 / 1.024 ms | 与恢复边沿吻合；没有同轮睡前计数，不能报告单夜驻留率或唤醒频率 |
+| 恢复 | 睡前 `GRAPH_CLOSE`、UNMAP ACK、SoundWire 停钟、WSA suspended；回来触控初始化成功，FullIO 静音回读及 SP/SPVI 校验通过，08:07:19 GainStep 和 unmute 均 ACK。稍后 `mode_enabled=1`、恢复失败 0，keeper、holder、PipeWire、WirePlumber、Sunshine active，Wi-Fi up，ZFS 池健康 | 软件链路有证据；未实测当次手指、可听播放、独立录音、蓝牙重连、屏幕首帧或 Wi-Fi 恢复耗时 |
+
+### 为什么报告 2.00 W 而不是精确睡眠功率
+
+第一对快照 22:12:43.274 → 08:07:17.074，时间差 35,673.799 s，包含清醒边界 12.925 s（首样时间戳在内核 exit 后约 78 ms）。两表的 `energy_full` 在这对快照中均为 48.580 Wh。用同一表的 `Δenergy_now / 10⁶` 算 Wh，再除以采样相隔小时数，不用瞬时 `power_now`。+30 s 的读数只检查表计滞后。
+
+| 同一电池的读数 | 睡前 | 首次返回 | 下降 | 区间均值 | +30 s |
+|---|---:|---:|---:|---:|---:|
+| SAM/BAT1（日用口径） | 38.864 Wh / 80% | 19.050 Wh / 39% | 19.814 Wh | 2.000 W | 18.950 Wh |
+| qcom-battmgr-bat | 47.608 Wh / 97% | 19.432 Wh / 40% | 28.176 Wh | 2.843 W | 19.432 Wh |
+
+- BAT1 掉 **41 个显示百分点**，按能量为满充的 **40.79%**。线性折算 8 h **16.00 Wh / 32.93%**，约为首档预算的 6.7 倍。两种口径都否定当前组合达标；不能精确量化物理瓦数，更不能把两者相加、平均或交叉拼接。
+- 两表睡前已差 **8.744 Wh**，醒后只差 **0.382 Wh**。耗电估计相差的 8.362 Wh 来自这个差值的变化，并非另一块电池。rc4 的 [SAM 驱动](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c) 从 BST 取余量，BIX 取满充；[Qualcomm 驱动](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c) 从固件状态取容量，两路都把 mWh 转成 µWh。47.608 / 48.580 = 97.999%，整数截断解释 97% 显示，**不解释 8.744 Wh**。不能因此推定存在 80% 充电上限或指定哪一表绝对准确。
+- [历史窗口](denali-battery-standby-next-round.md#电池实耗对照先分清拓扑和计量窗口)：11 月 30 日长测约 2.448 W；12 月 8–9 日约 2.60 W，睡前两表亦相差 10.684 Wh；旧栈无外设 30 分 49 秒约 0.43 W。时长、起始电量、外设及内核不同，不能宣称本轮已省 0.6 W，或把差额归给扩展坞。
+
+## 下一次怎样取得能做决策的样本
+
+只在机主确认并保存工作后做。保留现有实体键策略，不改 RTC、唤醒源、充电阈值或音频保护，不设定时唤醒，不在睡中轮询。
+
+1. **清醒预检。** 正常用到电量中段（首选 BAT1 75–90%、≥36 Wh，长测另确认安全余量）。拔磁吸和两口所有附件，包括 DP dummy、U 盘、FIDO Key，固定键盘姿态和系统配置。首轮要求两个外屏 disconnected、内屏连接、仅 USB 根集线器、没有 Type-C 伙伴；记录 DRM `enabled` 和 `status` 两列。离电稳定后，间隔约 1 分钟复读两表的 `energy_now/full`、`status`、电压及所有外电输入。若仍一表近满、一表 80%，或出现跳变，只留作计量诊断，不拿它比较小幅优化。
+2. **同一周期采集。** 入睡前和第一次恢复时优先读两表并记各自时间戳；同一采集器同步保存 boot ID、系统闭包、内核、PM 成败计数、双时钟、USB/DP、IRQ 及 `qcom_stats/{apss,cxsd,aosd,ddr,adsp}` 的 Count、Last Entered/Exited 和 Accumulated Duration。+30/+60 s 分开列示；电量不足优先接电。核对单次 journal entry/exit、主动按键时刻及是否有第二次挂起。缺字段、计数回退、开放区间、早醒、补电、拓扑变化分别标注，不补零。
+3. **先做一次约 30 分钟有人值守的裸机筛查。** 2 W 和 0.3 W 的预期差为 0.85 Wh，足以筛查大差异；0.3 与 0.2 W 仅差 0.05 Wh，不能凭此验收。若仍是瓦级，先看配对后的 DDR/CXSD/AOSD；驻留差才复查 GMU/ICC、WSA/VA 和时序，驻留高则优先核对计量、板级负载和无线分支，不再盲改时钟。若明显下降，下一项只恢复 DP 链或只插 U 盘，其他条件不变；能分开接才分别归因，有必要再复测裸机验证可逆性。
+4. **长测。** 有短测改善和正常恢复后再由机主选夜，直接做约 8 h，不安排 2–3 h 中间档。分别报告裸机与日用拓扑；首档 ≤2.4 Wh/8 h（0.30 W），进阶 ≤1.6 Wh/8 h（0.20 W）。同一组合至少两次独立长测再谈重复性，单夜或仅一个指标达标不结项。
+
+现成的 [快照](../scripts/denali-power-snapshot.sh) 与 [差分](../scripts/denali-suspend-readout.py) 能处理同 boot 的固件计数和 USB 身份。旧 [ACWake 跟随器](../scripts/denali-acwake-night.py) 限定 `-Surface-ACWake` 后缀，不能原样用于 Gen 52。新 [裸机配对采集器](../scripts/denali-battery-cycle.py) 单独支持当前日用 `-Surface`，不放宽旧保护。默认只读取清醒快照，不监听。下列第二条**只在机主当晚确认、工作已保存且无外设时，由机主在 Surface 的本机终端执行**，不通过远程会话预置。先通过 sudo 认证再拔下认证用 USB Key；若在激活前又插入设备或接回电源，重新预检。
+
+```sh
+sudo python3 -I -B scripts/denali-battery-cycle.py
+sudo python3 -I -B scripts/denali-battery-cycle.py --observe /var/log/denali-bare-01.jsonl
+sudo python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare-01.jsonl
+```
+
+必须用新的私有回执名（不覆盖，权限 0600）。两次相隔 60 s 的预检都须通过：实际 GMU、时钟同步、WSA 等待、ACWake、PMIC 键和触控状态符合预期，四路外电离线，四个根 hub、两口无伙伴、仅内屏连接，且五项固件计数可读。把表差超过较小满充量的 2%、任一表一分钟回升或掉超过 0.5 Wh、满充量变化视为不适合比较的起点；这是排除明显跳变的工程阈值，不是电量计精度。等到显示 `Ready` 才短按电源键；90 秒清醒时间内未见完整一轮就退出，不触发睡眠、不设闹钟、不重试。等机主按键唤醒，允许时再离电 60 秒。每条记录落盘；补电要优先于测量。
+
+回放的 `interval_mean_W` 使用各自读表窗口，`sample_fraction` 只表示**两次固件读取之间**的计数增量占比，含清醒边沿。开放区间、计数回退、时间边沿陈旧或不可信均不能据此报告睡中百分比。返回零表示回放成功，不代表电池夜、按键或恢复验收通过。14 项合成用例及 Gen 52 原始日志回放已过；旧回执缺少的睡前计数、IRQ 名称、+60 s 不凭空补齐。清醒态普通用户检查识别出连接的外电、外设及无权读取 debugfs，拒绝准入；**新采集器尚未实机跑睡醒**。
+
+**为什么值得继续：** [另一台 X Elite OLED 的对照](https://github.com/geocausa/sp11-suspend-resume-public/blob/289d4a820760059494134a77af2be3308713d04e/docs/01-standby-power-cxsd-aosd-pld.md) 在受限 QCE 和 WSA 释放、未加 PLD 时记录 0.430 Wh / 8,721 s ≈ 0.178 W，不是整夜。另一份 [5G OLED 的多晚记录](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md) 有 0.25–0.32 W、DDR 约 93%，CXSD/AOSD 仍零，也出现过 WLAN L2 超时；其电量计、外设和唤醒策略不同，部分夜间有早醒。它们说明低功耗值得验证，也说明没有一个计数或警告能代替本机电量验收。无需发送 PLD 私有消息。
+
+## 先守住日用功能
+
+| 路径 | 已核查 | 下一项实机验收 |
+|---|---|---|
+| 启动、NVMe、LUKS、ZFS | 本轮 `1bf8000.pcie` 恢复 Gen4 ×4，后续池健康。当前 OpenZFS 用户态/模块均 `2.4.99-1` | 正常冷启动、重启、FIDO2/独立恢复口令、可用旧代及独立救援读盘分别验；ESP 先核对引用和剩余空间，保留现有代数上限 3。不改池特性、`stateVersion` 或解锁链 |
+| 显示、触控、键盘 | 既有 2880×1920、120 Hz 与 [Adreno 渲染验证](gpu-rendering-investigation.md)；当前 G6 Touch、09AE/09AF、POS tablet switch 已枚举 | 内屏首帧/红闪、60/120 Hz、双屏和 Sunshine 切换；真手指边缘/多点、HHKB、触控板、折叠/拆装。保留 [OLED 有界恢复](denali-oled-resume-candidate.md)，红闪和提早醒分开判断 |
+| 声音、麦克风 | 本次保护静音、校准和解除静音均有回执，不等于可听 | 醒后首播、静置再播、独立 MicArray、双工和长播失真分开。保持 v19c Q28、0 dB/GainStep 30、PA/保护门；不重放同一不确定 trigger。参见 [FullIO](fullio-audio-acceptance.md) |
+| 无线及存储恢复 | `1c08000.pcie → 0004:01:00.0 → ath12k` 才是 `L2 entry` 超时设备；另见 QMI 7,274,496 B 分配失败后提示改小块、`hwmon … parent phy0 should not be sleeping`。两条 PCIe 都重新训练 | 量化 PM exit 到 Wi-Fi 关联、地址、可用连接，复查小块重试及 hwmon 注册顺序；配对 BT 键鼠及音频另验。不动 NVMe，不把告警直接当 2 W 原因 |
+| USB-C、供电与温控 | 两个 PS883x 已绑定，当前 SanDisk 枚举 480 Mb/s。USB 与盖子唤醒许可关闭，PMIC 键保留 | 每口正反向 USB 3、DP Alt Mode、充电及复合坞在睡醒前后的链路；480 Mb/s 盘不能验证 SuperSpeed。保留 CPU 温控，记录实际负载/温度/降频与离电亮屏续航。物理 VBUS 仍未切断，维持默认禁用 |
+
+## 补齐缺口：先最少依赖，再做跨子系统改动
+
+### 1. Iris 视频编解码：优先的独立功能候选
+
+- 当前 `CONFIG_VIDEO_QCOM_IRIS=m`，`qcom-iris.ko.zst` 有 `qcom,sm8550-iris` 匹配，VideoCC 已绑定。读取 Gen 52 部署 DTB（SHA-256 `587d1a856358e562c262141da016bcf0cf2d0bb1c01c1eee363b83065e08c379`）：`/soc@0/video-codec@aa00000` 有时钟、供电域、ICC、IOMMU、OPP 和保留内存，但 `disabled` 且没有 `firmware-name`，运行树亦禁用。没有 `/dev/video*`。这与 3D 加速是不同通路。
+- [linux-next Denali DTSI](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/tree/arch/arm64/boot/dts/qcom/x1-microsoft-denali.dtsi?id=25e3826fd0e2526f64bf8b664a2da5ea970c2ef0) 和 [社区 OLED DTS](https://github.com/FadyAckad/linux-sp11/blob/b7793e2fa5ffecffc18ace2fd02472be1ef81f73/arch/arm64/boot/dts/qcom/x1e80100-microsoft-denali-oled.dts) 都选 `qcom/x1e80100/microsoft/Denali/qcvss8380.mbn`。已有官方 MSI 清单含 `SurfaceUpdate/qcdx/qcvss8380.mbn`，不是 `_pa.mbn`；现有 [提取器](../scripts/surface-install-usb.py) 只允许三件，尚未提取/校验视频固件。
+- 实施时先做显式选项、离线 allowlist、格式与哈希、缺件失败和私有部署检查。只对最终 Denali DTB 的 Iris 节点改两项，验证去掉差异后和原树一致，保留 touch、温控、FullIO、QCE/ICE。先尝试沿用现内核，不为硬解先换整棵 next。确认签名固件加载后，先比较 VP9 profile 0 测试片硬解与软解的帧数和内容，再测 H.264/H.265 格式协商、编码、实际播放器/浏览器、功耗和关闭后 runtime suspend。V4L2 节点不代表应用使用硬解。
+
+### 2. 手写笔：保留原生手指路径
+
+[当前选项](../modules/denali/native-touch.nix) 明确是 finger-only，关闭 iptsd。本机只有 G6 Touch，没有笔输入节点；[当前驱动的能力说明](https://github.com/geocausa/SP11X1e-touchscreen/blob/1cb0ce2b3cc95821433410081b6cbba634eddc41/docs/TOUCH_PEN_PARITY.md) 也区分手指压力估算与真实笔压。不能靠打开服务或增加空输入设备解决。
+
+[另一实现源码](https://github.com/FadyAckad/linux-sp11/blob/b7793e2fa5ffecffc18ace2fd02472be1ef81f73/drivers/input/touchscreen/mshw0485_touch.c) 让原生驱动独占控制器和手指处理，只通过 HIDRAW 子设备把描述符和 DFT 报告交给 iptsd，挂起时销毁子设备、恢复后重建。先分离协议、IRQ 节奏和重绑生命周期，不能直接替换冷初始化和面板重试。验证单一手指事件源、笔悬停/笔压/倾斜/侧键/橡皮、掌拒、旋转后映射及多次睡醒无重复设备；蓝牙快捷键和触觉另列。
+
+### 3. 自动旋转和环境亮度：先解决 ADSP 文件服务
+
+实机有 POS 平板模式开关、`/dev/fastrpc-adsp`，本地 Linux QRTR 名称表已登记 `(service=400, instance=1, node=5)`，对应 SSC；**不是已读到加速度**。普通 IIO 无设备。MSI 的 `SurfaceUpdate/prosnscfgcrd/` 含 65 个 JSON、`json.lst` 和 `sns_reg_config`。不能靠只装 `iio-sensor-proxy` 或直接接管 DSP 的总线解决。
+
+[5G OLED 方案](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sensors.md) 使用按机导出的注册表和校准，报告拒写曾导致 ADSP 崩溃循环；[LCD 方案](https://github.com/GeneralPawz/sp11-sensors/tree/46f434e7c1d0ace1d79f41d04e79abbfb6b48e19) 报告用驱动包和独立可写 persist 可工作，但 SoC 不同。先离线验证 MSI-only 初始化、换行、路径限制、原子改名、缺件和失败退出；不复制异机校准、冒用 SoC ID、停 ADSP 或盲启 daemon。无可复现的安全初始化就不进日用。
+
+先拿到可信 lux 和方向数据，再用 libssc、支持 SSC 的代理、POS 和 Niri 联动，只旋转内屏与对应输入，保留方向锁。睡前必须有界停止传感器流、醒后按需恢复，复查音频、电池、网络与待机，不能靠不断重启代理维持工作。
+
+### 4. 相机：不是缺一个应用
+
+官方包的机型描述中有 `SONY0681/MSHW0490`、`OVTID858/MSHW0491`，与[社区相机记录](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/camera.md)和 [DT 端点](https://github.com/FadyAckad/linux-sp11/blob/b7793e2fa5ffecffc18ace2fd02472be1ef81f73/arch/arm64/boot/dts/qcom/x1-microsoft-denali.dtsi) 相符；不等同于探测到了实物。rc4 有 X1E CAMSS 资源代码，实际 `V4L_PLATFORM_DRIVERS`、`VIDEO_CAMERA_SENSOR` 关闭，缺板级 CAMSS/CCI/传感器图和可用的前摄驱动。next 的 OV13858 新增供电、复位及 I²C 匹配，不能视为已带齐 Denali 时序和模式。
+
+按板型核对供电、时钟和隐私灯，先做单路后摄 D-PHY，再做前摄 IMX681 C-PHY；前摄工作必须有隐私灯联动。按 RAW 帧、曝光/颜色、libcamera 软件 ISP、PipeWire/浏览器、停流撤票与睡醒逐层验收。新增 CAMSS/时钟消费者后复核 `sync_state` 和功耗。IR 与人脸认证分开，不默认启用。HDR 还涉及 DRM、DisplayID、合成器和应用；CDSP 当前 offline，TPM 没有设备节点，均不因别的发行版已有支持而算完成。
+
+## 内核与复现决策
+
+2026-12-16 用 kernel.org 两棵树的 `git ls-remote --tags --refs` 核对：正式版 v7.3，最新 RC [v7.4-rc7 `0c2bc7e7`](https://github.com/torvalds/linux/tree/0c2bc7e77f8a46125d6da37a048612fe7dd4be24)，集成树 `next-20261215`（解引用提交 `25e3826f`）。对照当前 [rc4 `b6a9fa34`](../pkgs/surface-mainline.nix) 的源码，不按日期整体换 pin。
+
+- **rc7 有可拆分的 GPU 修复。** [575c09d24b6b](https://github.com/torvalds/linux/commit/575c09d24b6b3759c4a15e6130788ac3dd7ca509) 改 GMU 关停空闲判断，从 bit 23 到覆盖 CX/GX/CPU 的 bit 30，超时从 10 到 100 ms；[0989920b0904](https://github.com/torvalds/linux/commit/0989920b0904cc27ee79dbcdc384aef49298bde3) 在 GMU 管带宽时清除启动带宽票。本机 `43050c01` 有 BCM 和多档 OPP，值得单独核对实际带宽表。原 rc4 正常 `a6xx_gmu_stop()` 已有清票，不能断言这就是睡中 2 W。离线只对涉及的四个文件做 hunk 重放，重计本地末尾 hunk 行数后，两项上游变更与相关七个本地补丁交换顺序，输出逐字节相同；未编译或实测。现有 [故障桩](../tests/denali-gmu-bus-halt.py) 将两位都定义为 bit 23，且未验证超时，升级前须先补能区分两种条件的测试。
+- **不要重复回移。** rc4 原始 `drivers/soundwire/qcom.c` 加本地已锁 [6c067677192f](../pkgs/mainline-soundwire-backports.nix) 与 rc7 该文件逐字节一致；这不覆盖另外八项回移或 FullIO。rc7 的 Denali DTSI、OLED DTS、Samsung 面板、PS883x、两套电池驱动、`qcom_stats`、PCIe host、ath12k QMI/thermal 和 `q6apm.c` 与 rc4 对应原文件相同。
+- **next 有用但非无损替换。** [PS883x](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/tree/drivers/usb/typec/mux/ps883x.c?id=25e3826fd0e2526f64bf8b664a2da5ea970c2ef0) 加复位等待及清空连接状态，针对 USB 3 反插识别，不是撤电。SAM 延迟更新移到可冻结队列，不消除两表差值。Denali 的 eDP HPD 配置变化，OLED 的 enable GPIO 是从共用树移到 OLED 子树；ADSP/CDSP 第二固件名改成 `*_dtbs.elf`，与当前提取路径不兼容。next 虽已有 GMU 独立绑定，`a6xx_gmu_destroy()` 和失败路径中仍见先 `iounmap` 后 `free_irq`，不等价于本地保护。
+- **维护风险。** Gen 52 原生构建日志中 `denali-lpass-fsgen-pm-order.patch` 和 `denali-adreno-gmu-release-irqs-before-mmio.patch` 分别用了 fuzz 2 和 1。20 个 GMU 补丁中 7 个不能直接通过 `git apply --numstat`（6 个重计行数可解析，另一个 IOMMU 标题含字面 `\n`）。这不是本次启动失败；换基线前重整格式、逐文件验证结果及零模糊匹配。OpenZFS `zfs-2.4.5` 和 [master `13be206b`](https://github.com/openzfs/zfs/blob/13be206b6537c2684c32f1d72058b61542f6571a/META) 都仍写 `Linux-Maximum: 7.3`，参见 [兼容性审计](denali-openzfs-upstream.md)。
+
+社区 [Fedora 报告的范围](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/README.md#status-and-scope) 主要是 **5G OLED**，并明确没有非 5G OLED 构建报告。使用其功能分解和源码做对照，不采用其整套内核、私有镜像、固件收集方式或音频策略。
+
+从空白存储复现仍以[本地安装介质流程](local-live-build.md)为准。既有 MSI `26.094.41119.0` 的 SHA-256 为 `8b299016027a4a87f50cf168f69ca1fb8dedc9a0612fcd6cff89b9bc64135ec2`；`python3 scripts/surface-install-usb.py --msi /path/to/owner.msi` 仅提取当前三件。新功能须补可核验输入、输出哈希和缺件测试，不读旧系统、旧 U 盘或个人注册表。原始回执和固件只保存在私有目录，不入 Git、Nix store 或公开缓存。后续在 Mac 修改两仓及锁，Surface 仅快进拉取并在 `~/Repos/flakes` 原生执行普通 `sudo nixos-rebuild switch --flake .#surface`，启动期改动经正常重启后验收。结构检查、已安装系统 A/B、空白盘首启分别记账。
