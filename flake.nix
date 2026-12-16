@@ -706,6 +706,19 @@
         denali-ps883x = ps883xChecks.replay;
         denali-ps883x-control-compile-object = ps883xChecks.control;
         denali-ps883x-idle-xo-compile-object = ps883xChecks.idleXo;
+        # Cheap guard for the PMIC ADC config: the DTB declares
+        # qcom,spmi-adc5-gen3, so the gen3 object must exist or the PMIC ADC
+        # and all eight temp-alarms stay unbound.
+        denali-pmic-adc-compile-object = mainlineDailyKernel.overrideAttrs (old: {
+          pname = "denali-pmic-adc-compile-object";
+          buildFlags = [ "drivers/iio/adc/qcom-spmi-adc5-gen3.o" ];
+          installPhase = ''
+            mkdir -p "$out" "$dev" "$modules"
+            cp "$buildRoot/drivers/iio/adc/qcom-spmi-adc5-gen3.o" "$out/"
+          '';
+          postInstall = "";
+          dontFixup = true;
+        });
         denali-wcn7850-board =
           let
             fw = "lib/firmware/ath12k/WCN7850/hw2.0";
