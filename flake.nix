@@ -368,18 +368,17 @@
           ''}
         '';
         installPhase = ''
-          mkdir -p "$out" "$dev" "$modules"
-          cd "$buildRoot"
+          mkdir -p "$out" "$dev" "$modules" "$out/source"
+          # Built objects live in $buildRoot; the patched sources are still in
+          # $PWD because the kernel builds with O=$buildRoot.
           ${pkgs.lib.optionalString upstream ''
-            cp drivers/platform/profile/platform_profile.o "$out/"
-            cp drivers/platform/profile/core.o "$out/"
-            mkdir -p "$out/source"
+            cp "$buildRoot"/drivers/platform/profile/platform_profile.o \
+              "$buildRoot"/drivers/platform/profile/core.o "$out/"
             cp drivers/platform/profile/core.c drivers/platform/profile/acpi.c \
               drivers/platform/profile/profile.h "$out/source/"
           ''}
           ${pkgs.lib.optionalString (!upstream) ''
-            cp drivers/acpi/platform_profile.o "$out/"
-            mkdir -p "$out/source"
+            cp "$buildRoot"/drivers/acpi/platform_profile.o "$out/"
             cp drivers/acpi/platform_profile.c "$out/source/"
           ''}
         '';
