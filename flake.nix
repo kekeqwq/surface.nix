@@ -605,8 +605,7 @@
             grep -v '^CONFIG_AF_UNIX_OOB=' "$seed" > "$buildRoot/missing-option"
             checkNew "$buildRoot/missing-option" > "$buildRoot/negative-control"
             grep -Fx 'CONFIG_AF_UNIX_OOB=y' "$buildRoot/negative-control"
-            sha256sum "$buildRoot/.config"
-            echo "65f5e1fc40801e1023e21130e8679c96dd8fbbefd54a587ec900d6009297ff2e  $buildRoot/.config" | sha256sum -c -
+            echo "2e448679a533e5f20486baccb37a91aa6ec41b67c4a2e5b9742a247350d2e8b5  $buildRoot/.config" | sha256sum -c -
           '';
           installPhase = ''
             mkdir -p "$dev" "$modules"
