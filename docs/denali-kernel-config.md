@@ -354,6 +354,80 @@ present and working. Of the eleven SAM instances, ten are bound and only
 `01:03:01:00:01` is not.
 
 
+## Three queued qcom_battmgr fixes, checked on rc4 (2026-12-17)
+
+`drivers/power/supply/qcom_battmgr.c` is **stock rc4** in the daily kernel:
+no daily patch rewrites it (the `denali-battmgr-no-subscription` patch only
+feeds the separate comparison module). Upstream carries four correctness
+fixes there; three apply cleanly and one does not.
+
+| Commit | Subject | rc4 apply |
+| --- | --- | --- |
+| `4f9bf356cbfb8aa6e73b1d05e182445723a4bb49` | Fix pmic_glink client use-after-free on unbind | clean |
+| `82d5c85ec288d23ea382644348e9d263b93cdc5a` | Hold battmgr->lock in `qcom_battmgr_enable_worker()` | clean |
+| `1deea85dbbee9604bb17297178832399c43530b8` | fix negative temperature values | clean |
+| `cfbb37e60332cc8e47f13f0c63de4c0243874540` | complete ack on callback payload errors | **conflicts** |
+
+All three apply with GNU patch 2.8.1 `--batch --forward --fuzz=0` and no
+fuzz. `cfbb37e6` fails hunks 2–5 in both callbacks on rc4 (and still fails
+when applied after the other three), so it needs the later refactor and is
+left out rather than fuzzed in.
+
+What each one changes, and why it matters here:
+
+- **`4f9bf356` (UAF on unbind).** On teardown the `pmic_glink` client is
+  released before the power supplies are unregistered, so a property access
+  or a pending `enable_work` can still call `pmic_glink_send()` on a freed
+  client. The fix registers a devres action right after the client is
+  allocated that `disable_work_sync()`es the work and sets `client_gone`
+  under `battmgr->lock`; `qcom_battmgr_request()` then returns `-ENODEV`.
+  rc4 instead relies on `devm_work_autocancel`, which is cancelled by a
+  devres action registered *before* the client. `Cc: stable`.
+- **`82d5c85e` (worker lock).** `qcom_battmgr_enable_worker()` touches the
+  client without `battmgr->lock`, racing the request path that the same
+  commit series serialises. rc4 holds the lock in six places; the patched
+  file holds it in eight. `Cc: stable`.
+- **`1deea85d` (negative temperature).** Firmware reports hundredths of a
+  degree as a signed value, but rc4 keeps `status.temperature` as `unsigned
+  int` and divides it with `DIV_ROUND_CLOSEST(val, 10)`, so a sub-zero
+  reading like −5.00 °C (`0xfffffe0c`) becomes **429496680** instead of
+  **−50**. The fix makes the field and
+  `qcom_battmgr_sc8280xp_convert_temp()` `int` and casts the SM8350 payload
+  to `s32` before dividing. The commit notes the author only hardware-tested
+  the SM8350 path at +35 °C; our X1E80100 path is untested by upstream.
+  `Cc: stable`.
+
+Verification is **check-only**; nothing is spliced into the daily, recovery
+or Live kernels.
+
+- `pkgs/denali-battmgr-upstream.nix` fetches the three patches from
+  linux-next with pinned SRI hashes (`sha256-0aIL8rz5FBDC2euaPl8JMoEKhIjrIVXhQ1+/IEN+R2o=`,
+  `sha256-8wVrcQznYSi7Wx2i6aYJ0M/KRbn++yaOsXZbodhzdTs=`,
+  `sha256-Cycyf2fDPTE1MCoDpcDyzYLcUcFdlXY+ZxPpXu1r/8s=`).
+- `.#checks.aarch64-linux.denali-battmgr-compile-object` compiles
+  `drivers/power/supply/qcom_battmgr.o` on AArch64: **27,544 B**,
+  `sha256-lqf5X1UfRBZchITZFnvJ5Czn9GiR+elOsJx+KdGCEzU=`, ELF aarch64
+  relocatable. The control (unpatched rc4) is **27,096 B**,
+  `sha256-59ahQtcXbp6bYWMUclvSYA0ZBvQiSxmaF2QMkU+cFrM=`.
+- The fixed build asserts, on the compiled tree: `qcom_battmgr_release_client`
+  appears twice, `client_gone = true` under the lock, `disable_work_sync`,
+  zero `devm_work_autocancel`, the early `INIT_WORK`, eight
+  `mutex_lock(&battmgr->lock)` sites, exactly one tab-indented
+  `int temperature;`, and the `(s32)val` division. Every count was read off
+  the patched source first, not guessed. The control asserts the mirror
+  image: `unsigned int temperature;`, zero `client_gone`,
+  `devm_work_autocancel` present, and the uncast division.
+- `denali-battmgr-compile-object-diff` confirms the two objects differ and
+  that the signed field exists only in the fixed source.
+
+What this does **not** show. No kernel carrying these fixes has been booted;
+there is no runtime evidence that they change suspend, resume or the gauge.
+Our live battery reads **299** (29.9 °C), so the negative-temperature bug is
+**not currently biting** — it is a latent winter/AC-edge defect, and the
+zero-K sentinel values seen in `surface_thermal` are a different code path
+(the SAM `temp-alarm`, not `qcom_battmgr`). The UAF is a teardown-ordering
+defect that would need an unbind or PDR reset to trigger.
+
 ## Platform profile is blocked by the ACPI core, not by the device (2026-12-17)
 
 The SAM device `01:03:01:00:01` (`ssam:01:03:01:00:01`) is registered on the
