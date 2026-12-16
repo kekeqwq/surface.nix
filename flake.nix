@@ -797,7 +797,9 @@
             grep -qF 'CONFIG_PLATFORM_PROFILE=m' "$seed"
             # The dropped symbol must not be requested.
             ! grep -q 'ACPI_PLATFORM_PROFILE' "$seed"
-            # Capture the resolved config for a later promotion comparison.
+            # Capture and pin the resolved config for a later promotion
+            # comparison.
+            echo "b08af3d0c08634daca12b0fe35f86351ef891c77644ac6dd178296768d313354  $buildRoot/.config" | sha256sum -c -
             cp "$buildRoot/.config" "$out"
           '';
           installPhase = ''
