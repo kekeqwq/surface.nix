@@ -54,9 +54,9 @@ runCommandCC "denali-apr-check"
   }
   ''
     mkdir -p tests
-    cp ${./tests/denali-apr-replay.py} tests/denali-apr-replay.py
-    cp ${./tests/denali-apr.py} tests/denali-apr.py
-    cp ${./tests/denali-apr.c} tests/denali-apr.c
+    cp ${../tests/denali-apr-replay.py} tests/denali-apr-replay.py
+    cp ${../tests/denali-apr.py} tests/denali-apr.py
+    cp ${../tests/denali-apr.c} tests/denali-apr.c
     python3 -IB tests/denali-apr-replay.py \
       ${kernel.src} \
       ${lib.escapeShellArgs kernel.patches} \
