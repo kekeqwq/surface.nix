@@ -445,6 +445,45 @@
       });
       battmgrCompileFixed = compileBattmgrObject mainlineDailyKernel "denali-battmgr-compile-object" true;
       battmgrCompileControl = compileBattmgrObject mainlineDailyKernel "denali-battmgr-compile-object-control" false;
+      compileSsamPtlObject = kernel: name: upstream: kernel.overrideAttrs (old: {
+        pname = name;
+        patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
+        postPatch = (old.postPatch or "") + pkgs.lib.optionalString upstream (
+          pkgs.callPackage ./pkgs/denali-ssam-ptl-upstream.nix { }
+        );
+        buildFlags = [ "drivers/platform/surface/aggregator/ssh_packet_layer.o" ];
+        postBuild = ''
+          ${pkgs.lib.optionalString upstream ''
+            src=drivers/platform/surface/aggregator/ssh_packet_layer.c
+            # Both drain loops in ssh_ptl_shutdown() must be safe against the
+            # packet being freed by ssh_packet_put() before the iterator
+            # advances. rc4 uses the unsafe form in both loops.
+            test "$(grep -cF 'list_for_each_entry_safe(p, n, &complete' $src)" = 2
+            test "$(grep -cF 'list_for_each_entry(p, &complete' $src)" = 0
+            # Pending packets must drain through pending_node on complete_p,
+            # not on complete_q where their queue_node may still be in use.
+            test "$(grep -cF 'list_move_tail(&p->pending_node, &complete_q)' $src)" = 0
+            test "$(grep -cF 'list_move_tail(&p->pending_node, &complete_p)' $src)" = 1
+          ''}
+          ${pkgs.lib.optionalString (!upstream) ''
+            src=drivers/platform/surface/aggregator/ssh_packet_layer.c
+            # Negative control: rc4 keeps both unsafe loops and the wrong list.
+            test "$(grep -cF 'list_for_each_entry_safe(p, n, &complete' $src)" = 0
+            test "$(grep -cF 'list_for_each_entry(p, &complete' $src)" = 2
+            test "$(grep -cF 'list_move_tail(&p->pending_node, &complete_q)' $src)" = 1
+            test "$(grep -cF 'list_move_tail(&p->pending_node, &complete_p)' $src)" = 0
+          ''}
+        '';
+        installPhase = ''
+          mkdir -p "$out" "$dev" "$modules" "$out/source"
+          cp "$buildRoot"/drivers/platform/surface/aggregator/ssh_packet_layer.o "$out/"
+          cp drivers/platform/surface/aggregator/ssh_packet_layer.c "$out/source/"
+        '';
+        postInstall = "";
+        dontFixup = true;
+      });
+      ssamPtlCompileFixed = compileSsamPtlObject mainlineDailyKernel "denali-ssam-ptl-compile-object" true;
+      ssamPtlCompileControl = compileSsamPtlObject mainlineDailyKernel "denali-ssam-ptl-compile-object-control" false;
       mkTouchModule =
         kernelPackages: extraPatches:
         kernelPackages.callPackage ./pkgs/denali-module-candidate.nix {
@@ -811,6 +850,26 @@
         denali-profile-compile-object-control = profileCompileControl;
         denali-battmgr-compile-object = battmgrCompileFixed;
         denali-battmgr-compile-object-control = battmgrCompileControl;
+        # ssh_ptl_shutdown() runs on suspend/reboot, so a use-after-free here
+        # is on the sleep path, not on an exotic one. Both fixes live in the
+        # same function and both compile into ssh_packet_layer.o.
+        denali-ssam-ptl-compile-object = ssamPtlCompileFixed;
+        denali-ssam-ptl-compile-object-control = ssamPtlCompileControl;
+        denali-ssam-ptl-compile-object-diff =
+          pkgs.runCommand "denali-ssam-ptl-compile-object-diff" { }
+            ''
+              test -s "${ssamPtlCompileFixed}/ssh_packet_layer.o"
+              test -s "${ssamPtlCompileControl}/ssh_packet_layer.o"
+              if cmp -s "${ssamPtlCompileFixed}/ssh_packet_layer.o" "${ssamPtlCompileControl}/ssh_packet_layer.o"; then
+                echo 'the patched object is byte-identical to the control' >&2
+                exit 1
+              fi
+              # The decisive source difference is the safe iteration, which
+              # is what makes the free in the loop body safe.
+              test "$(grep -cF 'list_for_each_entry_safe(p, n, &complete' "${ssamPtlCompileFixed}/source/ssh_packet_layer.c")" = 2
+              test "$(grep -cF 'list_for_each_entry(p, &complete' "${ssamPtlCompileControl}/source/ssh_packet_layer.c")" = 2
+              echo "fixed uses safe iteration, control does not; objects differ" > "$out"
+            '';
         # The fixed object must carry the teardown guard and the signed
         # temperature; the control must keep rc4's unsigned field and the
         # unguarded request path. Both are compiled from stock rc4 (no daily
