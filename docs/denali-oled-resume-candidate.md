@@ -195,6 +195,74 @@ unlock, the dead-locker warning and recovery; do not keep the lid-closed
 OLED on, remove the lock or hide persistent errors to mask the flash. The
 non-red cursor crossing flicker is separate.
 
+## A separate, verified defect: a lock can be released by a skipped redraw
+
+Found 2026-12-17 while reading the resume path. This is **not** the red flash
+and does not explain it, but it is a real defect in our pinned 26.04 and it
+is in the same code that runs across a resume.
+
+Our pinned `src/niri.rs` has, in the per-output render path:
+
+```rust
+if res != RenderResult::Skipped || !self.monitors_active {
+    state.lock_render_state = if is_locked { Locked } else { Unlocked };
+}
+
+match mem::take(&mut self.lock_state) {
+    LockState::Locking(confirmation) => {
+        if state.lock_render_state == LockRenderState::Unlocked {
+            // We needed to render a locked frame on this output but failed.
+            self.unlock();          // <-- releases the lock
+        }
+```
+
+`Tty::render()` returns `Skipped` early when `!device.drm.is_active()`, with
+the source comment saying that this "hits any time we try to render while the
+user had switched to a different VT". When that happens
+`lock_render_state` keeps its **previous** value, so a `Locking` state that
+observes a stale `Unlocked` calls `unlock()`.
+
+`unlock()` clears `lock_surface` on every output and queues a redraw, so what
+the user then sees is the **unlocked** scene. That is a lock released without
+anyone asking for it, not the dark-red fallback.
+
+Upstream fixed exactly this in
+[`c80120646e21`](https://github.com/YaLTeR/niri/commit/c80120646e212c90d9caffa246cdf085a5c7e9de)
+("Don't fail the lock when we couldn't redraw", 2026-11-27, after 26.04).
+It only advances the `Locking` state machine when `lock_render_state` is
+`Locked`, and it also lets a new lock replace a `Locking` client that has
+died, because, quoting the commit, "we might get stuck in Locking(_) for a
+while when the TTY is inactive".
+
+Verified against our pin: `grep` for the old comment string returns 1 and for
+the fix's new comment returns 0, so the pinned tree has the unfixed shape.
+
+What is **verified**: the VT-switch trigger is stated in the source comment
+itself, and `PauseSession` in our tree calls `device.drm.pause()` without ever
+setting `monitors_active = false`, so during a pause the guards disagree —
+`Tty::render` returns `Skipped` while `monitors_active` is still true, which
+is exactly the combination that leaves `lock_render_state` stale.
+
+What is **not** verified: that a resume on this machine produces a
+`PauseSession` at all. `PauseSession` is emitted by the session backend, not
+by niri, and niri itself has no `PrepareForSleep` handling, so the suspend
+case depends on smithay's logind session backend, which is not in the local
+store to read. Treat the suspend path as a hypothesis and the VT-switch path
+as established.
+
+Either way, it is worth checking whether any observed session logged
+`unlocking session` at a moment nobody asked to unlock. If one did, that
+session's red frame and this defect are separate observations that coincided,
+and the lock was actually off for a while — a worse outcome than a red frame,
+and something our receipts should be able to show. The skip itself prints
+nothing (the source says so deliberately), so `unlocking session` is the
+observable to grep for. That check needs the next resume receipt and has not
+been done.
+
+It does not change any current conclusion: the red flash still comes from the
+locked fallback (`CLEAR_COLOR_LOCKED`), and this defect would show session
+content instead.
+
 ## What changes
 
 Only the opt-in `touchscreen.native.panelRecovery` pair is selected. The
