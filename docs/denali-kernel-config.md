@@ -90,6 +90,79 @@ was x86-64; do not assume that it is the archived Surface rescue image.
 **Not rebooted or sleep-qualified.** The next new generation would evict
 the last booted entry at limit three. Keep it until [attended acceptance](../TODO.md).
 
+## APR/GPR probe timeout and upstream fixes (2026-12-17)
+
+Every one of the last eight boots logs the same probe-time message ~5.0–5.5 s
+after `Adding APR/GPR dev: gprsvc:service:2:1`:
+
+```
+qcom-apm gprsvc:service:2:1: CMD timeout for [1001021] opcode
+```
+
+`1001021` is `0x01001021` (APM `GET_SPF_STATE`) and `gprsvc:service:2:1` is
+`qcom-apm`; `gprsvc:service:2:2` is `qcom-prm`. The message is present on both
+`7.4.0-rc4-Surface` and an earlier release boot, and no other APR/GPR error
+class matched. On the live system only `aprbus` exists (`/sys/bus/aprbus`);
+there is no `/sys/bus/apr`. This is a probe-time state query, separate from
+the runtime FullIO endpoint `EAGAIN` and from standby drain.
+
+Upstream carries four related fixes in `linux-next` (`next-20261216`); they
+are **not** in stable `v7.3.9`, and `apr.c`/`q6prm.c` in the daily stack are
+still stock `7.4.0-rc4` (no local patch rewrites them). Only `q6apm.c` is
+touched by the daily patch list. The four fixes are:
+
+| Commit | Subject |
+| --- | --- |
+| `a5d51dee5f570362f262301dcdab66ebb6aaf634` | soc: qcom: apr: Fix theoretical use-after-free of GPR port on removal |
+| `822f34b6506fa91bf943721487d75dc55693cfb7` | ASoC: qcom: q6apm/q6prm: publish driver data with release semantics |
+| `c12be8fcd6ca53fa923d514a3c88aa69e66be540` | soc: qcom: apr: Install GPR callback before client probe |
+| `d585740aaf1049fdd2ff033a5f259e41abb2947b` | soc: qcom: apr: Flush RX workqueue on device removal |
+
+Applied in that order on the real pinned FullIO stack (the kernel's own
+64-patch list replayed with GNU patch 2.8.1 `--batch --forward --fuzz=0`),
+they produce the reviewed post-image digests byte-for-byte:
+
+| File | Daily (FullIO stack) | Daily + 4 fixes |
+| --- | --- | --- |
+| `drivers/soc/qcom/apr.c` | `80e235996a68a1fde81ad25a515ffcd596b1a31cc8b7ce6cd29df9259aec16fe` | `21d25f52886bba799004b880e822fcc553bfecbd6e5a9bc6e0cdc925802c4d69` |
+| `sound/soc/qcom/qdsp6/q6apm.c` | `d4ea6e343d575ec260767597ffd39a7215fa130905a82bd7b095f5ac48883d11` | `9035b5bd244a139ecb75d185531f56a4f271a732d2f4b0aa4ffc0174f49ab4f6` |
+| `sound/soc/qcom/qdsp6/q6prm.c` | `77e2b8204bf937bcf022d7fb2447bd21c26d8f218dc64921adcd999466779c19` | `c97cebfda594a3da3de8b877c31ed07b53ca12e8a5fa1843930525cb4d4cae90` |
+
+`822f34b6` lands at offset 1,805 lines in the daily `q6apm.c` (the FullIO
+backport grows it), which is why a clean apply on stock rc4 is not evidence
+it applies here. The other three land at −1/−2/−2 and −2 in `apr.c`.
+`q6apm-dai.c`, `q6apm.h`, `q6apm-lpass-dais.c`, `q6dsp-lpass-ports.c`,
+`audioreach.c`, `audioreach.h` and `topology.c` are unchanged by the four
+fixes. The composed `gpr_free_port()` calls `flush_workqueue(gpr->rxwq)`
+after removing the port; this is exactly the path FullIO's
+`q6apm_graph_close()` → `gpr_free_port()` takes.
+
+The native check `.#checks.aarch64-linux.denali-apr-composition`
+(`pkgs/denali-apr-check.nix`) fetches the four patches from linux-next with
+pinned SRI hashes, replays the daily patch list on the pinned kernel source
+with the checked-in GNU patch binary, asserts the reviewed daily digests and
+that `apr.c`/`q6prm.c` stay stock rc4, applies the four fixes and asserts the
+candidate digests plus no unrelated file change, then compiles and runs a
+userspace C replay of the extracted probe/dispatch/close paths.
+
+The C replay distinguishes the two behaviors on the same extracted source:
+with the daily stack, one synchronous SPF reply during probe is dropped
+because the callback is installed only after `adrv->probe()`, so the wait
+times out (`matched=0 timeout=1`); with the four fixes the callback is
+installed before probe and the same reply is received, so the wait matches
+(`matched=1 timeout=0`). The replay also covers deferred/failed probe,
+in-flight RX removal (the `flush_workqueue` must join the already-dispatched
+callback before devres cleanup), 100 graph closes, a stale FullIO OOB token
+never satisfying the SPF wait, transport `-EAGAIN` staying distinct from a
+reply timeout, and the legacy APR callback path. It refuses to drain the RX
+workqueue from a PCM trigger.
+
+This is a **check only**. None of the four fixes are in the daily, recovery
+or Live kernels; nothing here reaches a boot image. No candidate has been
+selected, natively compiled into a kernel or runtime-validated. The runtime
+`EAGAIN` and standby drain are separate problems and are not addressed by
+these fixes.
+
 ## Historical pruning baseline (next-20261120)
 
 The following dependency review and timing predate the current ZFS
