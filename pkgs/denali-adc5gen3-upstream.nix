@@ -1,10 +1,9 @@
 # Check-only. Applies two queued iio/adc fixes for qcom-spmi-adc5-gen3 that land
 # cleanly on v7.4-rc4 so the real Kbuild can compile the object on AArch64.
 #
-# This is the module Gen 55 introduces (CONFIG_QCOM_SPMI_ADC5_GEN3=m). It is
-# what binds adc@9000 and releases the eight temp-alarm@a00 children from
-# devices_deferred, so correctness here decides whether the PMIC thermal zones
-# appear at all.
+# Gen 55 introduces the driver, not these fixes. The OLED DTB has two reg
+# cells (0x9000, 0x9100) and no qcom,adc-tm channels. Neither an empty reg
+# nor an auxiliary TM device is expected in the eight IIO consumer paths.
 #
 #   3d5fc662  reject an empty "reg" property in probe
 #   a843e0f7  free the ADC_TM auxiliary-device wrapper in the release callback

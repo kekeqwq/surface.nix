@@ -957,9 +957,8 @@
         denali-profile-compile-object-control = profileCompileControl;
         denali-battmgr-compile-object = battmgrCompileFixed;
         denali-battmgr-compile-object-control = battmgrCompileControl;
-        # ssh_ptl_shutdown() runs on suspend/reboot, so a use-after-free here
-        # is on the sleep path, not on an exotic one. Both fixes live in the
-        # same function and both compile into ssh_packet_layer.o.
+        # Both fixes are in ssh_ptl_shutdown(): controller removal or probe
+        # unwind, not the normal SSAM suspend or shutdown callback.
         denali-ssam-ptl-compile-object = ssamPtlCompileFixed;
         denali-ssam-ptl-compile-object-control = ssamPtlCompileControl;
         denali-ssam-ptl-compile-object-diff =
@@ -978,9 +977,8 @@
               echo "fixed uses safe iteration, control does not; objects differ" > "$out"
             '';
         # The AC-triggered battery update is queued on system_wq in rc4, which
-        # is not frozen for suspend, so a charger-unplug-then-lid-close can run
-        # the request after the aggregator controller suspended and trip the
-        # WARN_ON. The fixed object uses the freezable queue instead.
+        # is not frozen for suspend. A delayed update overlapping controller
+        # suspend can trip WARN_ON. The fixed object uses the freezable queue.
         denali-sbattery-compile-object = sbatteryCompileFixed;
         denali-sbattery-compile-object-control = sbatteryCompileControl;
         denali-sbattery-compile-object-diff =
@@ -1014,10 +1012,8 @@
               test "$(grep -cF 'pmic_glink_altmode_disable_work' "${pmicAltmodeCompileControl}/source/pmic_glink_altmode.c")" = 0
               echo "fixed disables the works on unbind, control does not; objects differ" > "$out"
             '';
-        # Gen 55 enables qcom-spmi-adc5-gen3, so its fixes decide whether the
-        # eight temp-alarms bind. rc4 devm-allocates the aux wrapper (freed on
-        # parent detach, not in the release callback) and accepts an empty reg
-        # property; the fixed object uses the release callback and rejects it.
+        # Defensive fixes in the Gen 55 driver, not prerequisites for Denali:
+        # its ADC has two reg cells and no qcom,adc-tm channel.
         denali-adc5gen3-compile-object = adc5Gen3CompileFixed;
         denali-adc5gen3-compile-object-control = adc5Gen3CompileControl;
         denali-adc5gen3-compile-object-diff =
@@ -1175,6 +1171,15 @@
               touch "$out"
             '';
         denali-niri-lock-scene = pkgs.callPackage ./pkgs/denali-niri-lock-check.nix { };
+        denali-gen55-check =
+          pkgs.runCommand "denali-gen55-check-tests" { nativeBuildInputs = [ pkgs.python3 ]; }
+            ''
+              mkdir scripts tests
+              cp ${./scripts/denali-gen55-check.py} scripts/denali-gen55-check.py
+              cp ${./tests/denali-gen55-check.py} tests/denali-gen55-check.py
+              python3 -IB tests/denali-gen55-check.py
+              touch "$out"
+            '';
         denali-battery-cycle =
           pkgs.runCommand "denali-battery-cycle-tests" { nativeBuildInputs = [ pkgs.python3 ]; }
             ''

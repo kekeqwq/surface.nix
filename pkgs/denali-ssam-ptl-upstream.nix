@@ -1,7 +1,7 @@
 # Check-only. Applies two queued platform/surface aggregator fixes that land
 # cleanly on v7.4-rc4 so the real Kbuild can compile the object on AArch64.
-# Both are in ssh_ptl_shutdown(), the SSAM transport shutdown path that runs
-# on suspend/reboot, and both are latent-crash or silent-corruption fixes:
+# Both are in ssh_ptl_shutdown(), reached on removal and probe unwind.
+# The ordinary PM suspend and reboot shutdown callbacks do not call it.
 #
 #   5a73b420  use-after-free: the drain loops call ssh_packet_put() on the
 #             loop variable, dropping the last reference and freeing the
@@ -14,9 +14,9 @@
 #             while still queued.
 #
 # The third queued fix in this file set, 56dd7ee4 (propagate -EPROBE_DEFER
-# from ssam_irq_setup), is checked separately: it only matters when the
-# device describes an "ssam_wakeup-int" GPIO, which the Denali DT does not,
-# so it is not hit on this board and is not included here.
+# from ssam_irq_setup), fixes deferred GPIO lookup. Denali uses a fwnode
+# IRQ (interrupts-extended, TLMM 91) with no ssam_wakeup-int GPIO, so the
+# normal fallback is unchanged and the patch is not included here.
 #
 # Do not splice these into the daily, recovery or Live kernels until runtime
 # qualification on the Denali boot.

@@ -5,17 +5,11 @@
 #
 # When the AC adapter is plugged or removed, spwr_external_power_changed()
 # schedules a battery state update after five seconds on system_wq, which is
-# not frozen for system suspend. If the system suspends within those five
-# seconds (charger unplugged then lid closed), the work runs after the
-# Surface Aggregator controller has been suspended and the request trips
-# WARN_ON() in ssam_request_do_sync_with_buffer(). Moving the work to
-# system_freezable_wq freezes it before devices are suspended and thaws it
-# after resume; surface_battery_resume() rechecks the full state anyway.
-#
-# This is on the exact suspend path we use, and we have not yet hit the WARN
-# in any journal, so it is a latent correctness fix rather than a live
-# regression on this board. Still a Windows-parity improvement: the battery
-# gauge is part of daily use.
+# not frozen for system suspend. If that work runs after the controller
+# suspends it can trip WARN_ON() in ssam_request_do_sync_with_buffer().
+# system_freezable_wq freezes before device suspend and thaws after resume;
+# surface_battery_resume() also rechecks the full state. No such WARN found
+# in the retained logs. Lid closure does not request suspend on this host.
 #
 # Do not splice these into the daily, recovery or Live kernels until runtime
 # qualification on the Denali boot.

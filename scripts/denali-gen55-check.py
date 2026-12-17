@@ -17,21 +17,20 @@ ADC = Path('/sys/bus/platform/devices/c42d000.spmi:pmic@0:adc@9000')
 DEFERRED = Path('/sys/kernel/debug/devices_deferred')
 HWMON = Path('/sys/class/hwmon')
 THERMAL = Path('/sys/class/thermal')
-MODULES = Path('/lib/modules')
+BOOTED = Path('/run/booted-system')
+GEN55 = Path('/nix/var/nix/profiles/system-55-link')
 ENTRIES = Path('/boot/loader/entries')
 SUPPLY = Path('/sys/class/power_supply')
-# Eight PMIC temp-alarm nodes ship in the DTB (pmic@1-6, 8, 9). The DTB
-# declares 59 thermal zones; 51 register today (50 of those plus
-# qcom-battmgr-bat, which has no DT node). The nine PMIC zones below are the
-# missing ones: they wait on the alarms, which wait on the gen3 ADC's thermal
-# IIO channel.
-TEMP_ALARMS = 8
-PMIC_ZONES = ('pm8010-thermal', 'pm8550-thermal', 'pm8550ve-2-thermal',
-              'pm8550ve-8-thermal', 'pm8550ve-9-thermal',
-              'pmc8380-3-thermal', 'pmc8380-4-thermal',
-              'pmc8380-5-thermal', 'pmc8380-6-thermal')
-# The live boot registers 51 zones; these ten are the ones waiting on the ADC.
-BASELINE_ZONES = 51
+# Gen 55 UKI: thermal-sensors -> temp-alarm@a00 -> adc@9000, channel
+# (SPMI SID << 8) | 3. pm8010-thermal instead points at disabled pmic@c's
+# temp-alarm@2400, which does not consume this ADC.
+PMICS = {1: 'pm8550', 2: 'pm8550ve-2', 3: 'pmc8380-3', 4: 'pmc8380-4',
+         5: 'pmc8380-5', 6: 'pmc8380-6', 8: 'pm8550ve-8', 9: 'pm8550ve-9'}
+PMIC_ZONES = tuple(name + '-thermal' for name in PMICS.values())
+ALARMS = tuple(f'c42d000.spmi:pmic@{sid}:temp-alarm@a00' for sid in PMICS)
+DIE_LABELS = {f'in_temp{(sid << 8) | 3}_label': name.replace('-', '_') + '_die_temp'
+              for sid, name in PMICS.items()}
+EXPECTED_ZONES = 51 + len(PMIC_ZONES)
 
 
 def read(path):
@@ -54,23 +53,43 @@ def link_name(path):
         return ''
 
 
-def deferred_names():
-    text = read(DEFERRED)
+def system_name(path):
+    try:
+        return Path(path).resolve(strict=True).name
+    except (OSError, RuntimeError):
+        return ''
+
+
+def deferred_names(path=DEFERRED):
+    try:
+        text = path.read_text()
+    except OSError:
+        return None  # unreadable debugfs is not an empty list
     return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def die_labels(adc=ADC):
+    devices = [p for p in adc.glob('iio:device*') if read(p / 'name') == 'spmi-adc5-gen3']
+    if len(devices) != 1:
+        return {}
+    return {attr: read(devices[0] / attr) for attr in DIE_LABELS}
 
 
 def hwmon_names():
     return {read(h / 'name') for h in sorted(HWMON.glob('hwmon*'))} - {''}
 
 
-def zone_types(root=THERMAL):
-    """Thermal zone types; the PMIC ones only exist once the ADC binds."""
-    types = set()
-    for zone in sorted(Path(root).glob('thermal_zone*')):
-        name = read(zone / 'type')
-        if name:
-            types.add(name)
-    return types
+def pmic_temperatures(zones):
+    # Read just the eight standard thermal attributes, never raw SPMI or
+    # unrelated IIO channels. A registered zone can still fail conversion.
+    result = {}
+    for path, name in zones.items():
+        if name in PMIC_ZONES:
+            try:
+                result[name] = int(read(path / 'temp'))
+            except ValueError:
+                result[name] = None
+    return result
 
 
 def boot_versions(root=ENTRIES):
@@ -86,27 +105,31 @@ def boot_versions(root=ENTRIES):
     return versions
 
 
-def adc5_gen3_present(root=MODULES):
-    """True when the gen3 ADC object exists in the running modules tree."""
-    try:
-        return any(root.glob('*/kernel/drivers/iio/adc/qcom-spmi-adc5-gen3.ko*'))
-    except OSError:
-        return False
+def adc5_gen3_present(release, system=BOOTED):
+    # NixOS doesn't provide /lib/modules. A switched but not yet booted
+    # system can have the same uname -r yet a different module tree.
+    adc = system / 'kernel-modules/lib/modules' / release / 'kernel/drivers/iio/adc'
+    return bool(release) and any((adc / ('qcom-spmi-adc5-gen3.ko' + ext)).is_file()
+                                 for ext in ('', '.zst', '.xz', '.gz'))
 
 
 def snapshot():
-    deferred = deferred_names()
-    zones = sorted(THERMAL.glob('thermal_zone*'))
+    release = read('/proc/sys/kernel/osrelease')
+    zones = {p: read(p / 'type') for p in THERMAL.glob('thermal_zone*')}
     return {
-        'current': link_name('/run/current-system'),
-        'booted': link_name('/run/booted-system'),
-        'release': read('/proc/sys/kernel/osrelease'),
-        'adc5_gen3': adc5_gen3_present(),
+        'current': system_name('/run/current-system'),
+        'booted': system_name(BOOTED),
+        'gen55': system_name(GEN55),
+        'release': release,
+        'adc5_gen3': adc5_gen3_present(release),
         'adc_driver': link_name(ADC / 'driver'),
-        'deferred': deferred,
+        'die_labels': die_labels(),
+        'alarm_drivers': {name: link_name(ADC.parent / name / 'driver') for name in ALARMS},
+        'deferred': deferred_names(),
         'hwmon': sorted(hwmon_names()),
         'thermal_zones': len(zones),
-        'zone_types': sorted(zone_types()),
+        'zone_types': sorted(zones.values()),
+        'pmic_mC': pmic_temperatures(zones),
         'entries': boot_versions(),
         'mem_sleep': read('/sys/power/mem_sleep'),
         'capacity': read(SUPPLY / 'BAT1' / 'capacity'),
@@ -127,21 +150,32 @@ def check(facts):
             f'{facts["current"] or "?"}: the switch has not been followed by a '
             f'reboot, so nothing below reflects Gen 55')
 
+    if not facts.get('gen55') or facts['booted'] != facts['gen55']:
+        errors.append('booted system does not resolve to system-55-link')
+
     if not facts['adc5_gen3']:
         errors.append('qcom-spmi-adc5-gen3.ko is absent from the running '
-                      'modules tree: this kernel predates Gen 55')
+                      'modules tree for this release')
 
     if not facts['adc_driver']:
         errors.append('adc@9000 is unbound; the gen3 ADC did not probe')
-    elif 'adc5-gen3' not in facts['adc_driver']:
+    elif facts['adc_driver'] != 'qcom-spmi-adc5-gen3':
         errors.append(f'adc@9000 bound {facts["adc_driver"]!r}, '
                       f'not the gen3 driver')
 
-    alarms = [d for d in facts['deferred'] if 'temp-alarm@' in d]
-    if alarms:
-        errors.append(f'{len(alarms)} temp-alarm(s) still deferred; they need '
-                      f'the thermal IIO channel the gen3 ADC provides: '
-                      f'{", ".join(alarms)}')
+    if facts.get('die_labels') != DIE_LABELS:
+        errors.append('adc@9000 lacks the eight expected Gen3 IIO die-temperature labels')
+
+    if facts['deferred'] is None:
+        errors.append('cannot read devices_deferred (run as root with debugfs mounted)')
+    else:
+        alarms = [d for d in facts['deferred'] if d.split() and d.split()[0] in ALARMS]
+        if alarms:
+            errors.append(f'{len(alarms)} temp-alarm(s) still deferred: {", ".join(alarms)}')
+    unbound = [device for device in ALARMS
+               if facts.get('alarm_drivers', {}).get(device) != 'spmi-temp-alarm']
+    if unbound:
+        errors.append('missing spmi-temp-alarm binding: ' + ', '.join(unbound))
 
     # The PMIC zones are named after their DT nodes, so hwmon names follow the
     # zone types. Matching on "pmic"/"spmi" in the hwmon name is wrong: it
@@ -152,11 +186,18 @@ def check(facts):
         errors.append(f'{len(missing)} PMIC thermal zone(s) still missing: '
                       f'{", ".join(missing)}')
 
-    if len(facts['entries']) != 4:
-        notes.append(f'{len(facts["entries"])} boot entries, expected 4 '
-                     f'(booted + three rollback)')
+    for zone in PMIC_ZONES:
+        if zone not in present:
+            continue
+        temp = facts.get('pmic_mC', {}).get(zone)
+        if type(temp) is not int or temp <= -273000 or facts['zone_types'].count(zone) != 1:
+            errors.append(f'{zone}: invalid temperature or ambiguous zone')
+    if facts['thermal_zones'] != EXPECTED_ZONES:
+        notes.append(f'expected {EXPECTED_ZONES} zones if all other providers are unchanged')
+    if sorted(facts['entries']) != ['52', '53', '54', '55']:
+        notes.append('boot entries differ; expected 4 generations (52–55)')
 
-    if 'deep' not in facts['mem_sleep'] or '[' not in facts['mem_sleep']:
+    if '[deep]' not in facts['mem_sleep'].split():
         errors.append(f'mem_sleep is {facts["mem_sleep"]!r}, not deep')
 
     return errors, notes
@@ -183,12 +224,13 @@ def main(argv=None):
     print(f'current      : {facts["current"] or "?"}')
     print(f'adc5-gen3    : {"present" if facts["adc5_gen3"] else "ABSENT"}')
     print(f'adc@9000     : {facts["adc_driver"] or "UNBOUND"}')
-    print(f'deferred     : {len(facts["deferred"])}')
+    print(f'deferred     : {len(facts["deferred"]) if facts["deferred"] is not None else "unreadable"}')
     print(f'hwmon        : {", ".join(facts["hwmon"]) or "none"}')
-    print(f'thermal zones: {facts["thermal_zones"]} (51 today, 60 once the ADC binds)')
+    print(f'thermal zones: {facts["thermal_zones"]} (Gen 52: 51; expected: {EXPECTED_ZONES})')
     zones = facts.get('zone_types') or []
     found = [z for z in PMIC_ZONES if z in zones]
     print(f'pmic zones   : {len(found)}/{len(PMIC_ZONES)}')
+    print(f'pmic m°C     : {facts.get("pmic_mC", {})}')
     print(f'boot entries : {", ".join(facts["entries"]) or "none"}')
     print(f'mem_sleep    : {facts["mem_sleep"] or "?"}')
     for note in notes:

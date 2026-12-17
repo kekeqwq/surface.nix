@@ -7,8 +7,8 @@
 #   1deea85d  negative battery temperature is mangled to a huge positive value
 #   ffce9bb7  charge threshold writes report success when the firmware failed
 #
-# The last one matters for a Windows-parity feature: the Surface charge limit
-# is exposed through exactly those two setters.
+# Propagating transport errors does not provide firmware readback or a
+# disable operation. Do not use threshold writes as a live acceptance test.
 #
 # A fifth queued fix, cfbb37e6 ("complete ack on callback payload errors"),
 # does not apply to rc4: hunks 2-5 conflict in both callbacks, so it needs the
