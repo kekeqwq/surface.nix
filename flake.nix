@@ -552,6 +552,45 @@
       });
       pmicAltmodeCompileFixed = compilePmicAltmodeObject mainlineDailyKernel "denali-pmic-altmode-compile-object" true;
       pmicAltmodeCompileControl = compilePmicAltmodeObject mainlineDailyKernel "denali-pmic-altmode-compile-object-control" false;
+      compileAdc5Gen3Object = kernel: name: upstream: kernel.overrideAttrs (old: {
+        pname = name;
+        patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
+        postPatch = (old.postPatch or "") + pkgs.lib.optionalString upstream (
+          pkgs.callPackage ./pkgs/denali-adc5gen3-upstream.nix { }
+        );
+        buildFlags = [ "drivers/iio/adc/qcom-spmi-adc5-gen3.o" ];
+        postBuild = ''
+          ${pkgs.lib.optionalString upstream ''
+            src=drivers/iio/adc/qcom-spmi-adc5-gen3.c
+            # The aux wrapper and its tm_props array must be plainly allocated
+            # and freed in the release callback, not by devm on the parent.
+            test "$(grep -cF 'devm_kzalloc_obj(adc->dev, *aux_device)' $src)" = 0
+            test "$(grep -cF 'kzalloc_obj(*aux_device)' $src)" = 1
+            grep -qF 'of_node_put(dev->of_node);' $src
+            # An empty reg property must be rejected, not accepted with
+            # num_sdams == 0.
+            test "$(grep -c 'return -ENOENT' $src)" = 2
+          ''}
+          ${pkgs.lib.optionalString (!upstream) ''
+            src=drivers/iio/adc/qcom-spmi-adc5-gen3.c
+            # Negative control: rc4 still uses devm for the wrapper, never frees
+            # the of_node, and accepts an empty reg property.
+            test "$(grep -cF 'devm_kzalloc_obj(adc->dev, *aux_device)' $src)" = 1
+            test "$(grep -cF 'kzalloc_obj(*aux_device)' $src)" = 0
+            test "$(grep -cF 'of_node_put(dev->of_node)' $src)" = 0
+            test "$(grep -c 'return -ENOENT' $src)" = 1
+          ''}
+        '';
+        installPhase = ''
+          mkdir -p "$out" "$dev" "$modules" "$out/source"
+          cp "$buildRoot"/drivers/iio/adc/qcom-spmi-adc5-gen3.o "$out/"
+          cp drivers/iio/adc/qcom-spmi-adc5-gen3.c "$out/source/"
+        '';
+        postInstall = "";
+        dontFixup = true;
+      });
+      adc5Gen3CompileFixed = compileAdc5Gen3Object mainlineDailyKernel "denali-adc5gen3-compile-object" true;
+      adc5Gen3CompileControl = compileAdc5Gen3Object mainlineDailyKernel "denali-adc5gen3-compile-object-control" false;
       mkTouchModule =
         kernelPackages: extraPatches:
         kernelPackages.callPackage ./pkgs/denali-module-candidate.nix {
@@ -974,6 +1013,25 @@
               test "$(grep -cF 'pmic_glink_altmode_disable_work' "${pmicAltmodeCompileFixed}/source/pmic_glink_altmode.c")" = 2
               test "$(grep -cF 'pmic_glink_altmode_disable_work' "${pmicAltmodeCompileControl}/source/pmic_glink_altmode.c")" = 0
               echo "fixed disables the works on unbind, control does not; objects differ" > "$out"
+            '';
+        # Gen 55 enables qcom-spmi-adc5-gen3, so its fixes decide whether the
+        # eight temp-alarms bind. rc4 devm-allocates the aux wrapper (freed on
+        # parent detach, not in the release callback) and accepts an empty reg
+        # property; the fixed object uses the release callback and rejects it.
+        denali-adc5gen3-compile-object = adc5Gen3CompileFixed;
+        denali-adc5gen3-compile-object-control = adc5Gen3CompileControl;
+        denali-adc5gen3-compile-object-diff =
+          pkgs.runCommand "denali-adc5gen3-compile-object-diff" { }
+            ''
+              test -s "${adc5Gen3CompileFixed}/qcom-spmi-adc5-gen3.o"
+              test -s "${adc5Gen3CompileControl}/qcom-spmi-adc5-gen3.o"
+              if cmp -s "${adc5Gen3CompileFixed}/qcom-spmi-adc5-gen3.o" "${adc5Gen3CompileControl}/qcom-spmi-adc5-gen3.o"; then
+                echo 'the patched object is byte-identical to the control' >&2
+                exit 1
+              fi
+              test "$(grep -cF 'devm_kzalloc_obj(adc->dev, *aux_device)' "${adc5Gen3CompileFixed}/source/qcom-spmi-adc5-gen3.c")" = 0
+              test "$(grep -cF 'devm_kzalloc_obj(adc->dev, *aux_device)' "${adc5Gen3CompileControl}/source/qcom-spmi-adc5-gen3.c")" = 1
+              echo "fixed frees the aux wrapper in the release callback, control uses devm; objects differ" > "$out"
             '';
         # The fixed object must carry the teardown guard and the signed
         # temperature; the control must keep rc4's unsigned field and the
