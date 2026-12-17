@@ -197,7 +197,7 @@ sudo -n python3 -IB "$src/scripts/denali-gen55-check.py" &&
 sudo -n python3 -IB "$src/scripts/denali-gen55-night.py"
 ```
 
-核对输出的 PM 成败基数、两表、外电、阈值**缓存**和四项 PCIe 唤醒许可（`pcie_wake`）。接电可核对，但此时的 `bare_preflight_errors_now` 应有未离电提示，不许开始测量。只有运行、当前和选中代一致，Gen 55 的 ADC 与温区检查通过，且阈值和两条直连 PCIe 路径的根端口、端点权限均可读，才有 `review_code`。这是本机核对用的短摘要，**不是密码、授权或策略恢复证明**。摘要包含 boot ID、系统路径、内核、成败计数、策略、两项缓存、[写入历史](#充电阈值写入记录2026-12-17)和四个脚本的 SHA-256，不含会正常变化的电量与时钟。重启、另一次挂起、脚本或策略变化后必须重查。
+核对输出的 PM 成败基数、两表、外电、阈值**缓存**、四项 PCIe 唤醒许可（`pcie_wake`）及 [USB 两条主机链的策略](denali-usb-standby.md#复现和新回执)（`usb_pm`、`pre_suspend_wake`）。接电可核对，但此时的 `bare_preflight_errors_now` 应有未离电提示，不许开始测量。只有运行、当前和选中代一致，Gen 55 的 ADC 与温区检查通过，且阈值、两条 PCIe 路径根端口和端点的唤醒许可、两组 DWC3 / xHCI / 根 hub 的 `control` 与唤醒许可、`gpio-keys` 唤醒许可都可读，才有 `review_code`。这是本机核对用的短摘要，**不是密码、授权或策略恢复证明**。摘要包含 boot ID、系统路径、内核、成败计数、策略、两项缓存、[写入历史](#充电阈值写入记录2026-12-17)和四个脚本的 SHA-256，不含会正常变化的电量、时钟或 `usb_runtime_status`。重启、另一次挂起、脚本或策略变化后必须重查。
 
 **下一条只供机主当晚在 Surface 本机交互终端手动执行**。不要通过 SSH、定时器或粘贴整段流程提前启动。保存工作，按上述要求拔线，保持键盘姿态。示例 `open` 是打开使用；键盘反折用 `folded`，已取下用 `detached`，这是人工声明，不是传感器推断。
 
@@ -227,7 +227,7 @@ sudo -n python3 -IB "$src/scripts/denali-apss-window.py" "$receipt"
 sudo -n python3 -IB "$src/scripts/denali-gen55-night.py" --compare "$earlier" "$later"
 ```
 
-- 每份先独立验证。要求同一系统、同一组脚本摘要、键盘声明、两项限充缓存、裸机拓扑和政策。启动后首次挂起前的 USB 和盖子唤醒许可可与后一次不同，要求三项均可读，且每次首样和随访均已禁用。[PCIe 四项](denali-resume-timeline.md#wlan-超时能反推出什么)不适用此例外：必须在五个快照中稳定、两晚相同，不指定 enabled 或 disabled。权限不是实际唤醒源或供电读回。要有起始短按、PMIC 键唤醒证据、APSS 对齐、BAT1 两次读调用间清醒上界 ≤30 s（含 PM 过程），随访不得出现 BAT1 回升或表差超过较小满充量的 2%。只容许 `unpaired:cxsd/aosd/ddr/adsp` 这类非 APSS 驻留缺口，保留标记，不当零。其余标记均转为单轮人工复核。
+- 每份先独立验证。要求同一系统、同一组脚本摘要、键盘声明、两项限充缓存、裸机拓扑和政策。只有两个 DWC3 父设备及 `gpio-keys` 的睡前唤醒许可可跨轮不同：挂起服务会重设这三项，要求三项均可读，且每次首样和随访均已禁用。xHCI 和根 hub 的唤醒许可、节点归属及八个 `control` 都要稳定。运行状态只作诊断，明确的 `error` 转单轮复查。[PCIe 四项](denali-resume-timeline.md#wlan-超时能反推出什么)不适用此例外：必须在五个快照中稳定、两晚相同，不指定 enabled 或 disabled。权限不是实际唤醒源或供电读回。要有起始短按、PMIC 键唤醒证据、APSS 对齐、BAT1 两次读调用间清醒上界 ≤30 s（含 PM 过程），随访不得出现 BAT1 回升或表差超过较小满充量的 2%。只容许 `unpaired:cxsd/aosd/ddr/adsp` 这类非 APSS 驻留缺口，保留标记，不当零。其余标记均转为单轮人工复核。
 - 同 boot 时后一轮的静置起点须晚于前一轮 +60 s 的两表读取结束，双时钟和 PM 计数不能回退，成功数不变时不允许有未解释的实睡。改文件名或重排 JSON 不能把一轮变两轮。跨 boot 只核对各自记录和共同条件，不跨启动比较时钟原点。摘要用于找回原件，不证明两次确为不同夜、期间从未插拔或没有人改过记录；还须核对机主记录和恢复表现。
 - 两轮各报 BAT1 原值、读窗均值、清醒边界、首样后的额外掉电、两表差和独立的 Qualcomm 诊断。按各自 OS 实睡秒数 S 算 `budget_uWh = 目标毫瓦 × 1000 × S / 3600`，`remaining_uWh` 是预算减去**整段** BAT1 下降，不扣清醒耗电，不把 +30/+60 s 纳入主窗口，不在两夜间抵消。负数表示这个保守口径超支，不等于纯睡必然超支；非负也不消除电量计误差。`covers_8h` 仅表示该轮实睡是否达到 28,800 s，不外推早醒短窗。没有自动通过结论。
 - [合成反例](../tests/denali-gen55-night.py)：实睡 8 h、清醒 13 s、掉 2.401 Wh，读窗均值略低于 0.30 W，但首档仍**超出 1 mWh**。另一轮掉 2.000 Wh 也不能替它达标。`c3768e5` 在 Surface 串行运行 `denali-gen55-check`（19+20）、`denali-battery-cycle`（86）、`denali-battery-journal`（2）和 `denali-wifi-recovery`（24）共 **151 项**通过。Gen 52 启动、Gen 55 当前的只读核对仍以 2 拒绝。无真机 Gen 55 电池夜数据。

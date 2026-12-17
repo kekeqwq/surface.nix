@@ -15,7 +15,7 @@ sudo -n python3 -IB scripts/denali-resume-journal.py --cycle "$receipt" >"$saved
 
 - [内核时间线](../scripts/denali-resume-journal.py)首先回放电池记录，要求完成 +60 s（最早的旧格式 +30 s），按原 boot 和两条 PM 边沿严格匹配。没有电池原件的历史观察可改用 `--archived "$boot_uuid" "$exit_iso_second_with_offset"`，指定完整 UUID 和含时区的退出整秒；只选择唯一一对 `deep` 边沿，不能据此伪造电池回执。`--replay` 只接受带原件的结果，核对摘要、重算间隔，不重新读日志。摘要用于对应记录，不是签名。
 - [共享选择器](../scripts/denali-journal-window.py)限制单 boot、20 s、最多 4096 条筛选结果，按相邻 PM 间隙中点裁剪，拒绝截断、混合、逆序或不唯一的边沿。时间线只认 `LOG_KERN`，设备日志还要匹配子系统、设备和完整消息。输出三元组为 `[journal 收件 µs, printk 源 µs, 固定标签]`，**各减各自的 PM exit**。本机 systemd 262.2 把 `/dev/kmsg` 的同一字段放进两个 `_SOURCE_*` 戳；要求二者一致。这里是 rc4 printk 的 `local_clock()`，不是用户态 BOOTTIME。不要跨列相减、用墙钟算延迟，或拿这两列推算睡眠时长。
-- `printk_gaps_us` 仅对唯一的 `cpu_enable` 和恢复区间内各自唯一的标记作差；保留重复和负值，不挑有利的一次。设备名 `mhi0`、`nvme0` 不是历史 PCI 父子关系证明。无版本旧结果按 v1 回放，最多 +5 s；v2 只把精确匹配的触控事件延至 +90 s，其他仍限 +5 s。11 次的显示投影摘要和非触控时间线均未改变，Gen 52 两轮查询及离线重算一致。
+- `printk_gaps_us` 仅对唯一的 `cpu_enable` 和恢复区间内各自唯一的标记作差；保留重复和负值，不挑有利的一次。设备名 `mhi0`、`nvme0` 不是历史 PCI 父子关系证明。无版本旧结果按 v1 回放，最多 +5 s；v2 只把精确匹配的触控事件延至 +90 s，其他仍限 +5 s。v3 在 +5 s 窗内另加[两套 USB 主控、根 hub 和直连端口](denali-usb-standby.md#同一-boot-的两次记录)。按原版本回放，不补入新标签。11 轮显示摘要和原 v2 时间线均未改变；Gen 52 两轮各有两条 HS-PHY 告警，只有带外设那次有直连设备复位。
 
 ## 十一次日志的共同点
 
@@ -47,7 +47,7 @@ sudo -n python3 -IB scripts/denali-resume-journal.py --cycle "$receipt" >"$saved
 
 ## 三次回调的直接证据
 
-12 月 3 日两份不同的私有 `wake-display` 档案（A 含一轮，B 含两轮），不把副本、其他日期或上表按相似数字配对。可用 `sudo -n python3 -IB scripts/denali-pm-callbacks.py "$archive"` 单独离线回放。`archive` 是原 `baseline`、`events`、`trace.log` 所在目录，**不是** tracefs。没有原档也能运行下方合成测试，但不能复原真机时序。
+12 月 3 日两份不同的私有 `wake-display` 档案（A 含一轮，B 含两轮），不把副本、其他日期或上表按相似数字配对。可用 `sudo -n python3 -IB scripts/denali-pm-callbacks.py "$archive"` 单独离线回放。`archive` 是原 `baseline`、`events`、`trace.log` 所在目录，**不是** tracefs。加 `--usb` 可另验[当时两条 USB 链的父子顺序](denali-usb-standby.md#旧回调里的附件差异)，默认结果不变。没有原档也能运行下方合成测试，但不能复原真机时序。
 
 [解析器](../scripts/denali-pm-callbacks.py)限 `7.4.0-rc4-Surface`、`[boot]`、四个原事件及至多 4 MiB 常规文件。按阶段、任务和完整驱动/设备标签配对；同一任务不允许重入，不要求同一 CPU。按父设备、回调层次和方向复核选中设备，要求七个被分析阶段完整、每对 `err=0`、到达 `dpm_complete` 入口。只输出固定标签、相对时间、是否为阶段任务和汇总。两份都缺最后一次 `dpm_complete` 结束，B 还截在末行；明确标出，不分析该阶段。未见 LOST，但没有每 CPU 丢失统计，不能声称无丢失。`machine_suspend` 只校验顺序，不以它的两个相同时间戳否定睡眠。
 
