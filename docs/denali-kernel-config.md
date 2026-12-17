@@ -764,3 +764,27 @@ already in the rc4 baseline**, so there is nothing to apply:
 
 Both were excluded from the candidate set rather than fuzzed in, matching the
 rule that a hunk conflict is not grounds for acceptance.
+
+## USB-C / retimer fixes already present in rc4 (2026-12-17)
+
+The Parade PS883x retimer is on both Denali USB-C receptacles, so its fixes
+matter for the USB3 + DP Alt Mode path used daily. Two queued candidates were
+checked and **both are already in the rc4 baseline**:
+
+- **`647f31f3` (disable USB4 on incomplete USB4 platforms).** rc4 already has
+  `ps883x_disable_usb4_compats[]` = `qcom,x1e80100`, `qcom,x1p42100`,
+  `qcom,hamoa`, `qcom,purwa`, and the probe already logs
+  "USB4 disabled until platform USB4 support is complete". The Denali SoC is
+  `qcom,x1e80100`, so this quirk already applies here.
+- **`b229b22b` (Fix DP+USB3 configuration).** rc4 already writes
+  `CONN_STATUS_0_USB_3_1_CONNECTED` to `cfg0` (not `cfg1`), and the switch
+  already lists `TYPEC_DP_STATE_D` before `TYPEC_DP_STATE_C` with a
+  `fallthrough`, so both regressions from `6bebd9b7` are already closed. The
+  patch fails to apply because its context is already correct.
+
+The remaining queued ps883x fixes (`640d4a56` clear connection status after
+power-up, `1f9d65e0` VDDIO stabilizing delay, `d9eadbba` delay after writing
+config regs) are power-up timing adjustments. They are not yet checked for
+applicability to rc4; the retimer already works for USB3 + DP on this board,
+so they are lower priority and are recorded here rather than investigated
+further this session.
