@@ -826,3 +826,21 @@ the rc4 baseline**:
   indexing. The patch fails to apply because its context is already correct.
   `qcom_spmi_temp_alarm` is loaded (16,384 B) and the module will use the
   correct rows when the ADC gen3 binds.
+
+## pmic_glink_altmode suspend fix already present in rc4 (2026-12-17)
+
+This is the exact retimer-over-I2C path on this board. The GLINK smem interrupt
+is registered with `IRQF_NO_SUSPEND`, so incoming altmode messages can be
+delivered during late suspend and early resume, scheduling
+`pmic_glink_altmode_worker()` on `system_wq` while the I2C controller (and the
+Parade PS883x retimer it drives) is suspended. The queued fix was checked and
+is **already in the rc4 baseline**:
+
+- **`c7c56b6e` (Fix device access from worker during suspend).** Moves the
+  worker to `system_freezable_wq`. rc4 already has
+  `queue_work(system_freezable_wq, &alt_port->work)` at both sites (lines 454
+  and 505) and zero `schedule_work(&alt_port->work)`, so the patch fails to
+  apply because its context is already correct. Both PS883x retimers are
+  bound (`i2c-1-0008`, `i2c-3-0008`). `Transfer while suspended` and
+  `pmic_glink_altmode_worker` both count 0 over all journals, so the race was
+  never triggered here, but it is closed by the baseline.
