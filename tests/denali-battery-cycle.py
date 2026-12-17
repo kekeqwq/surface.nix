@@ -20,6 +20,24 @@ preflight, stability, replay = (api[k] for k in ('preflight', 'stability', 'repl
 PCIE_WAKE = {'wlan_port': 'disabled', 'wlan': 'disabled', 'nvme_port': 'enabled', 'nvme': 'disabled'}
 
 
+def usb_settings():
+    # The xHCI instance number and bus IDs are observations, not port IDs.
+    return {host: {'control': 'on',
+                   'xhci': {'node': f'xhci-hcd.{idx}.auto', 'control': 'on', 'wakeup': 'disabled'},
+                   'usb2': {'node': f'usb{bus}', 'control': 'auto', 'wakeup': 'disabled'},
+                   'usb3': {'node': f'usb{bus + 1}', 'control': 'auto', 'wakeup': 'disabled'}}
+            for host, idx, bus in [('a600000.usb', 4, 3), ('a800000.usb', 9, 1)]}
+
+
+def add_usb_pm(row):
+    settings = usb_settings()
+    row['policy']['usb_pm'] = settings
+    row['usb_runtime_status'] = {name: 'active' for name in settings}
+    for chain in settings.values():
+        for role in ('xhci', 'usb2', 'usb3'):
+            row['usb_runtime_status'][chain[role]['node']] = 'active' if role == 'xhci' else 'suspended'
+
+
 def sample(kind, boot, mono, energy, cycles):
     power = {name: {'online': '0'} for name in api['INPUTS']}
     for name in api['GAUGES']:
@@ -448,6 +466,112 @@ class BatteryCycle(unittest.TestCase):
         rows = dp2_receipt()
         rows[4]['ucsi_sinks']['ucsi-source-psy-controller.2'] = '1'
         self.assertFalse(replay(rows)['gauges'])
+
+    def test_usb_bound_chains_only_and_no_peripheral_pm_reads(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(api['usb_pm'].__globals__, SYS=Path(tmp)):
+            root = Path(tmp)
+            row = receipt()[0]
+            add_usb_pm(row)
+            # The review itself can take place on AC with an accessory.
+            row['usb']['1-1'] = ['0781', '557d']
+            expected = row['policy']['usb_pm'], row['usb_runtime_status']
+            read_paths = set()
+
+            def bind(dev, bus, driver, control):
+                name = dev.name
+                (dev / 'power').mkdir(parents=True)
+                target = root / 'bus' / bus / 'drivers' / driver
+                target.mkdir(parents=True, exist_ok=True)
+                (dev / 'driver').symlink_to(target)
+                if driver != 'xhci-hcd':
+                    link = root / 'bus' / bus / 'devices' / name
+                    link.parent.mkdir(parents=True, exist_ok=True)
+                    link.symlink_to(dev)
+                fields = {'control': control, 'runtime_status': expected[1][name]}
+                if driver != 'dwc3-qcom':
+                    fields['wakeup'] = 'disabled'
+                for key, val in fields.items():
+                    p = dev / 'power' / key
+                    p.write_text(val + '\n')
+                    read_paths.add(p)
+
+            self.assertEqual(api['usb_pm'](row['usb']), (None, None))
+            for host, chain in expected[0].items():
+                dwc = root / 'devices/platform/soc@0' / host
+                bind(dwc, 'platform', 'dwc3-qcom', 'on')
+                xhci = dwc / chain['xhci']['node']
+                bind(xhci, 'platform', 'xhci-hcd', 'on')
+                for role in ('usb2', 'usb3'):
+                    dev = xhci / chain[role]['node']
+                    bind(dev, 'usb', 'usb', 'auto')
+                    for attr, value in zip(('idVendor', 'idProduct'), row['usb'][dev.name], strict=True):
+                        (dev / attr).write_text(value + '\n')
+            (xhci / 'usb1/1-1/power').mkdir(parents=True)
+            reads = Mock(wraps=api['read'])
+            with patch.dict(api['usb_pm'].__globals__, read=reads):
+                self.assertEqual(api['usb_pm'](row['usb']), expected)
+            self.assertEqual(reads.call_count, len(read_paths))
+            self.assertEqual({c.args[0] for c in reads.call_args_list}, read_paths)
+            self.assertTrue(api['known_usb_pm'](row))
+            with patch.dict(api['snapshot'].__globals__, policy=lambda: {'wake': row['policy']['wake']},
+                            read=lambda p: reads(p) if root in p.parents else None,
+                            clock=lambda: {'boot_s': 0, 'mono_s': 0}):
+                actual = api['snapshot']('check')
+                self.assertEqual(actual['policy']['usb_pm'], expected[0])
+                self.assertEqual(actual['usb_runtime_status'], expected[1])
+            for change in ({'usb1': None}, {'usb1': ['1d6b', '0003']}):
+                self.assertEqual(api['usb_pm'](row['usb'] | change), (None, None))
+            (dev / 'power/runtime_status').write_text('unexpected')
+            (dev / 'power/wakeup').unlink()
+            settings, runtime = api['usb_pm'](row['usb'])
+            self.assertIsNone(runtime[dev.name])
+            self.assertIsNone(settings[host]['usb3']['wakeup'])
+            self.assertFalse(api['known_usb_pm'](row | {'policy': row['policy'] | {'usb_pm': settings}}))
+            extra = dwc / 'xhci-hcd.12.auto'
+            extra.mkdir()
+            self.assertEqual(api['usb_pm'](row['usb']), (None, None))
+            extra.rmdir()
+            for path in (dwc / 'driver', xhci / 'driver', dev / 'driver', root / 'bus/usb/devices/usb1'):
+                original = path.readlink()
+                path.unlink()
+                path.symlink_to(root)
+                self.assertEqual(api['usb_pm'](row['usb']), (None, None))
+                path.unlink()
+                path.symlink_to(original)
+
+    def test_usb_policy_not_runtime_state_is_stable(self):
+        rows = receipt()
+        self.assertNotIn('usb_pm_before', replay(rows))
+        for row in [*rows[:2], *rows[-3:]]:
+            add_usb_pm(row)
+        host = 'a800000.usb'
+        rows[1]['usb_runtime_status']['usb1'] = 'active'
+        rows[4]['usb_runtime_status']['usb1'] = 'resuming'
+        report = replay(rows)
+        self.assertEqual(report['flags'], [])
+        self.assertEqual(report['usb_pm_before'], usb_settings())
+        self.assertEqual(report['usb_runtime_status']['first-resume']['usb1'], 'resuming')
+        for row in rows[-3:]:
+            with patch.dict(row['policy']['usb_pm'][host]['usb2'], wakeup='enabled'):
+                self.assertEqual(replay(rows)['flags'], [row['kind'] + ':usb_pm_changed_or_missing'])
+            with patch.dict(row['policy'], usb_pm=None):
+                self.assertIn(row['kind'] + ':usb_pm_changed_or_missing', replay(rows)['flags'])
+        with patch.dict(rows[1]['policy']['wake'], {'gpio-keys': None}):
+            self.assertIn('policy:usb_pm', preflight(rows[1]))
+        with patch.dict(rows[4]['usb_runtime_status'], other='active'):
+            self.assertIsNone(replay(rows)['usb_runtime_status']['first-resume'])
+        with patch.dict(rows[4]['usb_runtime_status'], usb1='error'):
+            self.assertEqual(replay(rows)['flags'], ['first-resume:usb_runtime_error'])
+        pm = rows[1]['policy']['usb_pm']
+        with patch.dict(pm[host], control='auto'):
+            self.assertIn('not_one_stable_awake_minute', stability(*rows[:2]))
+        for target, change in [(pm, {'extra': {}}), (pm, {host: None}), (pm[host], {'control': ''}),
+                               (pm[host]['usb2'], {'node': 'usb3'}), (pm[host]['usb3'], {'node': 'usb1'}),
+                               (pm[host]['usb2'], {'node': '1-1'}), (pm[host]['xhci'], {'node': 'xhci-hcd.4.auto'}),
+                               (pm[host]['xhci'], {'wakeup': None}), (pm[host]['usb3'], {'control': 'enabled'}),
+                               (pm[host]['usb3'], {'runtime_status': 'suspended'})]:
+            with patch.dict(target, change):
+                self.assertIn('policy:usb_pm', preflight(rows[1]))
 
     def test_pcie_permissions_are_for_the_bound_direct_pairs_only(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(api['policy'].__globals__, SYS=Path(tmp)):

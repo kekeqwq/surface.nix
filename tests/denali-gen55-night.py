@@ -43,6 +43,7 @@ class Night(unittest.TestCase):
         self.read_cache = Mock(side_effect=lambda path: self.cache[path.name])
         self.enterContext(patch.dict(api['gen55'], snapshot=lambda: self.facts, read=self.read_cache, GEN55=profile))
         self.row = fixtures['receipt']()[0]
+        fixtures['add_usb_pm'](self.row)
         self.row['policy']['bat1_cache_ms'] = '1000'
         self.row['policy']['pcie_wake'] = fixtures['PCIE_WAKE'].copy()
         self.enterContext(patch.dict(battery, snapshot=lambda kind: self.row))
@@ -58,6 +59,7 @@ class Night(unittest.TestCase):
         self.assertIn('ADP1:not_offline', view['bare_preflight_errors_now'])
         self.assertEqual(view['charge_threshold_cache_pct'], [0, 0])
         self.assertEqual(view['bat1_cache_ms'], 1000)
+        self.assertEqual(view['usb_pm'], fixtures['usb_settings']())
         self.assertEqual(view['pcie_wake'], fixtures['PCIE_WAKE'])
         self.assertIn('95/100', view['charge_history'])
         self.assertEqual(view['counters'], {'success': '0', 'fail': '0'})
@@ -90,6 +92,20 @@ class Night(unittest.TestCase):
                   self.assertRaisesRegex(ValueError, 'BAT1 cache time')):
                 review()
         self.read_cache.assert_not_called()
+
+    def test_usb_policy_required_for_review_but_not_runtime_status(self):
+        initial = code(review()[0])
+        self.row['usb_runtime_status']['usb1'] = 'active'
+        self.assertEqual(code(review()[0]), initial)
+        chain = self.row['policy']['usb_pm']['a800000.usb']
+        for role in ('xhci', 'usb2', 'usb3'):
+            with patch.dict(chain[role], wakeup='enabled'):
+                self.assertNotEqual(code(review()[0]), initial)
+            with patch.dict(chain[role], control=None), self.assertRaisesRegex(ValueError, 'USB power policy'):
+                review()
+        del self.row['policy']['usb_pm']
+        with self.assertRaisesRegex(ValueError, 'USB power policy'):
+            review()
 
     def test_pcie_wake_is_required_and_bound_to_the_review(self):
         old = code(review()[0])
@@ -168,6 +184,7 @@ class Night(unittest.TestCase):
         rows = fixtures['receipt']()
         fixtures['extend_sleep'](rows, 27000)
         for row in [*rows[:2], *rows[4:]]:
+            fixtures['add_usb_pm'](row)
             row['policy']['bat1_cache_ms'] = '1000'
             row['policy']['pcie_wake'] = fixtures['PCIE_WAKE'].copy()
         for idx, row in enumerate(rows[4:]):
@@ -372,6 +389,33 @@ class Night(unittest.TestCase):
                 row['current'] = row['booted'] = '/nix/store/other-system'
         self.save_second(b, original)
         with self.assertRaisesRegex(ValueError, 'different system'):
+            api['compare'](a, b)
+
+    def test_usb_only_parent_wake_gets_the_oneshot_exception(self):
+        a, b, rows = self.second_cycle(reboot=True)
+        samples = [*rows[:2], *rows[-3:]]
+        for row in samples[:2]:
+            row['policy']['wake']['a600000.usb'] = 'enabled'
+        samples[1]['usb_runtime_status']['usb3'] = 'active'
+        self.save_second(b, rows)
+        result = api['compare'](a, b)
+        self.assertEqual(result['usb_pm'], fixtures['usb_settings']())
+        self.assertEqual(result['cycles'][1]['wake_before']['a600000.usb'], 'enabled')
+        self.assertEqual(result['cycles'][1]['usb_runtime_status']['before']['usb3'], 'active')
+        for role in ('xhci', 'usb2', 'usb3'):
+            for i, row in enumerate(samples):
+                row['policy']['usb_pm']['a600000.usb'][role]['wakeup'] = 'enabled'
+                if i in (1, 4):
+                    self.save_second(b, rows)
+                    with self.assertRaisesRegex(ValueError, 'flagged cycle' if i == 1 else 'different system'):
+                        api['compare'](a, b)
+            for row in samples:
+                row['policy']['usb_pm']['a600000.usb'][role]['wakeup'] = 'disabled'
+        for row in samples:
+            del row['policy']['usb_pm']
+        self.save_second(b, rows)
+        self.assertNotIn('usb_pm_before', replay(b))
+        with self.assertRaisesRegex(ValueError, 'unknown wake'):
             api['compare'](a, b)
 
     def test_pcie_wake_never_inherits_the_usb_and_lid_exception(self):

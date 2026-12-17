@@ -95,6 +95,77 @@ def known_pcie_wake(policy):
             and all(v in ('enabled', 'disabled') for v in wake.values()))
 
 
+USB_HOSTS = ('a600000.usb', 'a800000.usb')
+ONESHOT_WAKE = (*USB_HOSTS, 'gpio-keys')
+USB_IDS = {'usb2': ['1d6b', '0002'], 'usb3': ['1d6b', '0003']}
+XHCI = re.compile(r'xhci-hcd\.[0-9]+\.auto')
+ROOT_HUB = re.compile(r'usb[1-9][0-9]{0,2}')
+RUNTIME = ('active', 'suspended', 'resuming', 'suspending', 'error', 'unsupported')
+
+
+def usb_pm(usb):
+    """Read driver-core attributes only on the two bound host chains, never children of a root hub."""
+    settings, runtime = {}, {}
+
+    def device(dev, bus, driver):
+        if (dev.is_symlink() or not (dev / 'driver').is_symlink()
+                or not (dev / 'driver').samefile(SYS / 'bus' / bus / 'drivers' / driver)):
+            raise ValueError('unexpected USB driver')
+        power = dev / 'power'
+        state = read(power / 'runtime_status')
+        runtime[dev.name] = state if state in RUNTIME else None
+        control = read(power / 'control')
+        if driver == 'dwc3-qcom':  # Parent wakeup already lives under policy.wake.
+            return control
+        return {'node': dev.name, 'control': control, 'wakeup': read(power / 'wakeup')}
+
+    try:
+        for host in USB_HOSTS:
+            dwc = SYS / 'devices/platform/soc@0' / host
+            if not dwc.samefile(SYS / 'bus/platform/devices' / host):
+                raise ValueError('unexpected USB parent')
+            chain = {'control': device(dwc, 'platform', 'dwc3-qcom')}
+            xhci, = (d for d in dwc.iterdir() if XHCI.fullmatch(d.name))
+            chain['xhci'] = device(xhci, 'platform', 'xhci-hcd')
+            for root in xhci.iterdir():
+                if not ROOT_HUB.fullmatch(root.name):
+                    continue
+                role, = (k for k, ids in USB_IDS.items() if usb.get(root.name) == ids)
+                if role in chain or not root.samefile(SYS / 'bus/usb/devices' / root.name):
+                    raise ValueError('unexpected USB root')
+                chain[role] = device(root, 'usb', 'usb')
+            settings[host] = chain
+    except (OSError, ValueError):
+        return None, None
+    return settings, runtime
+
+
+def known_usb_pm(row):
+    policy = row.get('policy', {})
+    settings, wake, usb = policy.get('usb_pm'), policy.get('wake'), row.get('usb')
+    if (not isinstance(settings, dict) or settings.keys() != set(USB_HOSTS)
+            or not isinstance(wake, dict) or wake.keys() != set(ONESHOT_WAKE)
+            or any(v not in ('enabled', 'disabled') for v in wake.values()) or not isinstance(usb, dict)):
+        return False
+    seen = set()
+    for chain in settings.values():
+        if (not isinstance(chain, dict) or chain.keys() != {'control', 'xhci', 'usb2', 'usb3'}
+                or chain['control'] not in ('on', 'auto')):
+            return False
+        for role in ('xhci', 'usb2', 'usb3'):
+            child = chain[role]
+            if (not isinstance(child, dict) or child.keys() != {'node', 'control', 'wakeup'}
+                    or child['wakeup'] not in ('enabled', 'disabled') or child['control'] not in ('on', 'auto')):
+                return False
+            node = child['node']
+            pattern = XHCI if role == 'xhci' else ROOT_HUB
+            if (not isinstance(node, str) or not pattern.fullmatch(node) or node in seen
+                    or (role in USB_IDS and usb.get(node) != USB_IDS[role])):
+                return False
+            seen.add(node)
+    return True
+
+
 def policy():
     # Inspect the actual suspend unit, not just the release suffix or a flake input.
     unit = subprocess.check_output(['systemctl', 'show', 'systemd-suspend.service',
@@ -119,7 +190,7 @@ def policy():
         'pcie_wake': pcie_wake(),
         # The required oneshot applies only these permissions just before suspend.
         'wake': {dev: read(platform / dev / 'power/wakeup')
-                 for dev in ('a600000.usb', 'a800000.usb', 'gpio-keys')},
+                 for dev in ONESHOT_WAKE},
     }
 
 
@@ -155,6 +226,9 @@ def snapshot(kind, *, dp2_only=False):
         typec={p.name: read(p / 'orientation') for p in typec if re.fullmatch(r'port\d+', p.name)},
         attachments=[p.name for p in typec if re.search(r'-(partner|cable|plug)', p.name)],
     )
+    # Runtime status can change even between consecutive reads. It is not
+    # a policy setting, a PM callback trace or a measurement during sleep.
+    row['policy']['usb_pm'], row['usb_runtime_status'] = usb_pm(row['usb'])
     if dp2_only:
         row['requested_topology'] = 'dp2-only'
         row['port1_power_role'] = read(SYS / 'class/typec/port1/power_role')
@@ -291,9 +365,11 @@ def preflight(row, *, dp2_only=False):
                 'gpucc': '1', 'touch_sleep': 'off', 'touch_ready': True, 'wsa_wait': True,
                 'key_policy': True, 'pmic_key': 'enabled'}
     errors.extend('policy:' + k for k, v in required.items() if row.get('policy', {}).get(k) != v)
-    # Old generic receipts predate the PCIe fields. Do not invent them.
+    # Older generic receipts predate these fields. Do not invent them.
     if 'pcie_wake' in row.get('policy', {}) and not known_pcie_wake(row['policy']):
         errors.append('policy:pcie_wake')
+    if 'usb_pm' in row.get('policy', {}) and not known_usb_pm(row):
+        errors.append('policy:usb_pm')
     for mode in MODES:
         if not valid_counter(counter_fields(row, mode)) or not timely(row, row['firmware'][mode]):
             errors.append('firmware:' + mode)
@@ -485,14 +561,15 @@ def replay(rows):
     for key in TOPOLOGY_KEYS:
         if after.get(key) != before.get(key):
             flags.append(key + ':changed')
-    pci = before.get('policy', {}).get('pcie_wake')
-    if pci is not None:
-        for row in (after, *later):
-            if row.get('policy', {}).get('pcie_wake') != pci:
-                flags.append(row['kind'] + ':pcie_wake_changed_or_missing')
+    policy_before = before.get('policy', {})
+    for field in ('pcie_wake', 'usb_pm'):
+        if field in policy_before:
+            for row in (after, *later):
+                if row.get('policy', {}).get(field) != policy_before[field]:
+                    flags.append(f"{row['kind']}:{field}_changed_or_missing")
     if after.get('irq_actions') != 'pmic_pwrkey' or not (after.get('last_wake_irq') or '').isdigit():
         flags.append('power_key_not_verified')
-    if after.get('policy', {}).get('wake') != dict.fromkeys(('a600000.usb', 'a800000.usb', 'gpio-keys'), 'disabled'):
+    if after.get('policy', {}).get('wake') != dict.fromkeys(ONESHOT_WAKE, 'disabled'):
         flags.append('wake_permissions_unverified')
     if after['mono_s'] - last > 1 or first - before['mono_s'] > 30:
         flags.append('long_awake_boundary')
@@ -510,8 +587,22 @@ def replay(rows):
               'before_to_entry_s': first - before['mono_s'], 'exit_to_first_s': after['mono_s'] - last,
               'wake_irq': after.get('last_wake_irq'), 'irq_actions': after.get('irq_actions'),
               'firmware': counters, 'flags': flags, 'gauges': {}, 'follow_up': []}
-    if known_pcie_wake(before.get('policy', {})):
-        report['pcie_wake_before'] = pci
+    if known_pcie_wake(policy_before):
+        report['pcie_wake_before'] = policy_before['pcie_wake']
+    if known_usb_pm(before):
+        settings = policy_before['usb_pm']
+        report['usb_pm_before'] = settings
+        nodes = {*settings, *(c[k]['node'] for c in settings.values() for k in ('xhci', 'usb2', 'usb3'))}
+        report['usb_runtime_status'] = {}
+        for row in (stable, before, after, *later):
+            if row:
+                states = row.get('usb_runtime_status')
+                if (not isinstance(states, dict) or states.keys() != nodes
+                        or any(v is not None and v not in RUNTIME for v in states.values())):
+                    states = None
+                report['usb_runtime_status'][row['kind']] = states
+                if states and 'error' in states.values():
+                    flags.append(row['kind'] + ':usb_runtime_error')
     if press is not None:
         press_s = int(press['__MONOTONIC_TIMESTAMP']) / 1e6
         report['before_to_press_s'] = press_s - before['mono_s']

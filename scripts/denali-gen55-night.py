@@ -63,6 +63,8 @@ def review():
         raise ValueError('missing or unexpected BAT1 cache time')
     if not battery['known_pcie_wake'](row['policy']):
         raise ValueError('PCIe wake permissions unavailable; check both ports and endpoints')
+    if not battery['known_usb_pm'](row):
+        raise ValueError('USB power policy or lid wake unavailable; check both controllers, xHCI, root hubs and gpio-keys')
     data = {'generation': 55, 'baseline': {k: row[k] for k in IDENTITY},
             'scripts_sha256': source_hashes(),
             'charge_threshold_cache_pct': charge_cache(), 'charge_history': HISTORY}
@@ -76,6 +78,8 @@ def describe(data, row, notes):
     return {'review_code': review_code(data), 'generation': data['generation'], 'kernel': row['kernel'],
             'counters': row['counters'], 'notes': notes, 'charge_history': data['charge_history'],
             'bat1_cache_ms': int(row['policy']['bat1_cache_ms']), 'pcie_wake': row['policy']['pcie_wake'],
+            'usb_pm': row['policy']['usb_pm'], 'pre_suspend_wake': row['policy']['wake'],
+            'usb_runtime_status': row.get('usb_runtime_status'),
             'charge_threshold_cache_pct': data['charge_threshold_cache_pct'], 'gauges': gauges,
             'online': {k: row['power'][k]['online'] for k in battery['INPUTS']},
             'bare_preflight_errors_now': battery['preflight'](row)}
@@ -147,14 +151,13 @@ def comparison_input(path):
         raise ValueError('long awake boundary within BAT1 window; replay separately')
     if start['review']['scripts_sha256'] != source_hashes():
         raise ValueError('compare with the exact four recording scripts')
-    # The required oneshot applies these wake permissions on each suspend.
-    # They can change between the first preflight after boot and the next one.
+    # Only DWC3 and gpio-keys are reset by the required suspend oneshot.
+    # Do not exempt xHCI or the root hubs. Runtime status is diagnostic only.
     policy = before['policy'].copy()
     wake = policy.pop('wake')
     resumed = {**policy, 'wake': first['policy']['wake']}
     if (policy.get('bat1_cache_ms') != BAT1_CACHE_MS or not battery['known_pcie_wake'](policy)
-            or wake.keys() != resumed['wake'].keys()
-            or any(v not in ('disabled', 'enabled') for v in wake.values())
+            or not battery['known_usb_pm'](before)
             or any(r['policy'] != resumed for r in (first, p30, p60))):
         raise ValueError('unknown wake permissions or changed resume policy')
     common = {'system': start['current'], 'policy': policy, 'keyboard_reported': report['keyboard_reported'],
@@ -180,6 +183,7 @@ def comparison_input(path):
                         'read_ms': [1000 * m['read_s'] for m in (a, b)],
                         'budget_for_actual_sleep': margins,
                         'extra_drop_since_first_uWh': {'30s': levels[0] - levels[1], '60s': levels[0] - levels[2]}},
+               'wake_before': wake, 'usb_runtime_status': report['usb_runtime_status'],
                'qcom_diagnostic': report['gauges']['qcom-battmgr-bat'],
                'pmic_minus_sam_uWh': report['pmic_minus_sam_uWh'], 'cycle_flags': report['flags']}
     return common, start, p60, summary
@@ -204,7 +208,7 @@ def compare(earlier, later):
     return {'generation': 55, 'same_boot': same_boot, 'keyboard_reported': a['keyboard_reported'],
             'charge_history': HISTORY, 'charge_threshold_cache_pct': a['charge_threshold_cache_pct'],
             'bat1_cache_ms': int(a['policy']['bat1_cache_ms']), 'pcie_wake': a['policy']['pcie_wake'],
-            'cycles': [first, second]}
+            'usb_pm': a['policy']['usb_pm'], 'cycles': [first, second]}
 
 
 def main(argv=None):
