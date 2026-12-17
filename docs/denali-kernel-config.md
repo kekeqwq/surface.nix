@@ -876,3 +876,25 @@ Three queued `soc/qcom` fixes were checked:
   `devm_add_action_or_reset`), both `disable_work_sync` calls, and the
   "Registered after the client" comment. The control asserts zero occurrences
   of the action and of any `disable_work_sync`.
+
+## SAM HID fixes already present in rc4 (2026-12-17)
+
+The SAM keyboard, touchpad and touchscreen bind through `surface_hid`, so the
+SAM HID path is daily input. Two queued fixes were checked and **both are
+already in the rc4 baseline**:
+
+- **`2b2bcc76` (Fix get-report request).** The get-report call must mark the
+  request as expecting a response (`SSAM_REQUEST_HAS_RESPONSE`), or the
+  request returns before the response arrives and the buffer reports zero
+  length. rc4 already has `rqst.flags = SSAM_REQUEST_HAS_RESPONSE;` at both
+  request sites (lines 63 and 146), so the fix is present. The patch fails to
+  apply because its context is already correct.
+- **`dc0fd0ac` (Use correct event registry).** The event registry must be
+  addressed with the same target ID as the device. rc4 already computes
+  `shid->notif.event.reg = SSAM_EVENT_REGISTRY_REG(sdev->uid.target)`, so the
+  fix is present. The patch fails to apply because its context is already
+  correct.
+
+This matters because our SAM HID devices are target ID 2, and the get-report
+path is what the touchscreen and keyboard use for feature reports. Both are
+already correct in the baseline.
