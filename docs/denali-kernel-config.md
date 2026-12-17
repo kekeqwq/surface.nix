@@ -699,3 +699,49 @@ rc4. Verification is **check-only**:
   `list_for_each_entry(p, &complete` sites, plus the pending move targets
   `complete_p` (1) and never `complete_q` (0). The control asserts the mirror
   image. Every count was read off the patched source first.
+
+## One queued surface_battery fix, checked on rc4 (2026-12-17)
+
+The battery gauge is daily use, and this fix is on the exact suspend path we
+use. When the AC adapter is plugged in or removed, `spwr_external_power_changed()`
+schedules a battery state update after five seconds on `system_wq`, which is
+**not** frozen for system suspend. If the system starts to suspend within those
+five seconds — charger unplugged and the lid closed straight away — the work
+runs after the Surface Aggregator controller has been suspended, and the request
+trips `WARN_ON()` in `ssam_request_do_sync_with_buffer()`:
+
+```
+WARNING: drivers/platform/surface/aggregator/controller.c:1703 at
+ssam_request_do_sync_with_buffer+0x15a/0x180 [surface_aggregator]
+Workqueue: events spwr_battery_update_bst_workfn [surface_battery]
+surface_battery 01:02:02:01:00: failed to update battery state: -19
+```
+
+- **`7b422125` (defer the AC-triggered update across suspend).** Queue the
+  work on `system_freezable_wq` instead. Freezable workqueues are frozen
+  before devices are suspended and thawed after they have resumed, so a
+  pending update now runs only once the controller is reachable again.
+  Nothing is lost: `surface_battery_resume()` already rechecks the full
+  battery state.
+
+Applied with fuzz=0 and compiles on AArch64. Verification is **check-only**:
+
+- `pkgs/denali-sbattery-upstream.nix` fetches the patch from linux-next with
+  a pinned SRI hash (`sha256-WiJmWCwBePeh2Dz/wmrC59a0nprpoJWXpXnCvHMHwlQ=`).
+- `.#checks.aarch64-linux.denali-sbattery-compile-object` compiles
+  `drivers/power/supply/surface_battery.o` on AArch64: **19,304 B**,
+  `sha256-2AQ+K2bDR47aempIP45sIL4tQ1S0dBgbh5GFl33c4QQ=`, ELF aarch64
+  relocatable. The control (unpatched rc4) is **19,304 B**,
+  `sha256-2mjWnVtnA7Wef+FOYCGtpc4udOuJ8R7ZUGTxB2h05Ac=`.
+- The fixed build asserts the update is queued on
+  `system_freezable_wq` with zero `schedule_delayed_work(&bat->update_work`
+  sites and the explanatory comment. The control asserts the mirror image.
+  The equal object size is expected: the change is one function call and a
+  comment, so the objects differ in content but not in length.
+
+**Latent, not live.** `grep -c 'ssam_request_do_sync_with_buffer'` over the
+journal returns 0 for this boot and for all boots, so we have never actually
+hit the WARN on this board. The trigger is a narrow five-second window around
+a charger edge plus a fast lid close, which we have not produced in testing.
+It is still a Windows-parity improvement because the battery gauge is part of
+daily use, and the race is real in the code.
