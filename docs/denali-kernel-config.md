@@ -844,3 +844,35 @@ is **already in the rc4 baseline**:
   bound (`i2c-1-0008`, `i2c-3-0008`). `Transfer while suspended` and
   `pmic_glink_altmode_worker` both count 0 over all journals, so the race was
   never triggered here, but it is closed by the baseline.
+
+## pmic_glink altmode / OF-node fixes (2026-12-17)
+
+Three queued `soc/qcom` fixes were checked:
+
+- **`c7c56b6e` (device access from worker during suspend)** and
+  **`65702c3d` (OF node leak)** and **`0c79a829` (avoid losing early rpmsg
+  probe)** are all **already in the rc4 baseline**: rc4 has
+  `queue_work(system_freezable_wq, &alt_port->work)` at both sites,
+  `of_node_put(dev->of_node)` in `pmic_glink_aux_release()` plus the
+  error-path put, and `-EPROBE_DEFER` for "no pmic_glink device to attach
+  to". All three patches fail to apply because their context is already
+  correct.
+- **`dc95951a` (use-after-free of work items on unbind).** This one **applies
+  cleanly** to rc4. rc4 has no `disable_work_sync` for the per-port works on
+  unbind; the patch adds a `pmic_glink_altmode_disable_work()` action that
+  disables `enable_work` and every per-port work, registered after the client
+  so on unbind the workers are waited for before the client, typec handles and
+  altmode context go away. This is a real unbind-time UAF on the Type-C
+  altmode path (the PS883x retimers on this board), though it is a teardown
+  race rather than a suspend race and is only hit if the driver unbinds while
+  work is in flight.
+
+  `.#checks.aarch64-linux.denali-pmic-altmode-compile-object` compiles
+  `drivers/soc/qcom/pmic_glink_altmode.o` on AArch64: **23,216 B**,
+  `sha256-eWIhExXiZMBFmD80mpVOJ4wKqFDejNvaPrYW74ukDGc=`, ELF aarch64
+  relocatable. The control (unpatched rc4) is **22,688 B**,
+  `sha256-b8E9+FBDq8sMtFoesAuHZarS6Nbmgu5Vi3XABAutvYU=`. The fixed build
+  asserts `pmic_glink_altmode_disable_work` appears twice (definition and the
+  `devm_add_action_or_reset`), both `disable_work_sync` calls, and the
+  "Registered after the client" comment. The control asserts zero occurrences
+  of the action and of any `disable_work_sync`.
