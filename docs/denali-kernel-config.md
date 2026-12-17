@@ -898,3 +898,53 @@ already in the rc4 baseline**:
 This matters because our SAM HID devices are target ID 2, and the get-report
 path is what the touchscreen and keyboard use for feature reports. Both are
 already correct in the baseline.
+
+## Two queued adc5-gen3 fixes, checked on rc4 (2026-12-17)
+
+This is the module Gen 55 introduces (`CONFIG_QCOM_SPMI_ADC5_GEN3=m`), so its
+correctness decides the post-reboot acceptance: `adc@9000` must bind, the eight
+`temp-alarm@a00` children must leave `devices_deferred`, and the PMIC thermal
+zones must appear. Two queued linux-next fixes apply cleanly and compile on
+AArch64:
+
+- **`a843e0f7` (free the TM auxiliary-device wrapper in the release callback).**
+  The `tm5_aux_dev_wrapper` and its `tm_props` array were allocated with
+  `devm` on the parent ADC device, so they were freed on parent detach, while
+  the auxiliary device could still be referenced. The fix allocates them
+  plainly, releases them (plus `of_node_put`) in the release callback, and
+  unwinds correctly when `auxiliary_device_init()` or the `tm_props`
+  allocation fails.
+- **`3d5fc662` (reject an empty reg property in probe).**
+  `device_property_count_u32()` returning zero elements is not an error for the
+  helper, so an empty `reg` property was previously accepted with
+  `num_sdams == 0`. It now returns `-ENOENT`.
+
+Two further queued fixes in this file are **already in rc4** and were excluded
+rather than fuzzed in (the patches are detected as reversed):
+
+- **`25d15b41`** (reuse the IIO device ID for the ADC_TM aux device): rc4
+  already calls `adc5_gen3_add_aux_tm_device(adc, iio_device_id(indio_dev))`.
+- **`b39f9b4b`** (share the SDAM0 IRQ with the ADC_TM aux driver): rc4 already
+  requests it with `IRQF_ONESHOT | IRQF_SHARED` and the "shared with the
+  ADC_TM auxiliary driver" comment.
+
+A third queued fix, **`097eb5d0`** (lock annotations on the mutex helpers), only
+changes `__acquires()`/`__releases()` arguments, which expand to nothing
+outside sparse. It is excluded because it cannot change codegen and would make
+the object-diff check meaningless.
+
+Verification is **check-only**:
+
+- `pkgs/denali-adc5gen3-upstream.nix` fetches the two patches from linux-next
+  with pinned SRI hashes (`sha256-4SDvULd3CTe0m+ID2q+LvXGEOuLNJG02mO9fnXnUYDQ=`,
+  `sha256-pWgxOhW+dkX7+1VIqLDsUE4/vjb5LlNRRoycrJKhuBs=`).
+- `.#checks.aarch64-linux.denali-adc5gen3-compile-object` compiles
+  `drivers/iio/adc/qcom-spmi-adc5-gen3.o` on AArch64: **28,656 B**,
+  `sha256-YImGfq9/90h0B0Hpf0pPefDyPgVY+ge0XzBUXAqW2xs=`, ELF aarch64
+  relocatable. The control (unpatched rc4) is **28,552 B**,
+  `sha256-xQz83hRJatpZi7SO/FpRIp5ZmpQ/jI8TkpcCszX4x0k=`.
+- The fixed build asserts zero `devm_kzalloc_obj(adc->dev, *aux_device)`, one
+  `kzalloc_obj(*aux_device)`, the `of_node_put(dev->of_node)` in the release
+  callback, and two `return -ENOENT` sites (the second being the empty-reg
+  reject). The control asserts the mirror image. Every count was read off the
+  patched source first.
