@@ -4,6 +4,10 @@
 
 **12 月 17 日 Gen 55 清醒验收：** 机主确认触屏、键盘、触控板及扬声器正常。双屏指针返回内屏仍会闪，改成[软件光标](denali-oled-resume-candidate.md#cursor-crossing-while-awake)后机主复试未再闪烁。随后[清醒合盖对照](denali-oled-resume-candidate.md#awake-lid-controls-on-gen-55)中，机主确认双屏锁屏再开盖可稳定复现红闪。此时仍接电，挂起成功/失败 `0/0`；无需睡眠即可触发，未测这一代的睡醒恢复或离电待机。
 
+**同晚，拔坞、接磁吸电源，单屏清醒操作。** [单屏合盖 DPMS 对照](denali-oled-resume-candidate.md#last-output-blanking-is-a-separate-requirement)保留逻辑输出，机主未见红闪。随后机主确认磁吸键盘反折时按键停用、手指触控正常，翻回和拆下再吸回都立即恢复。前后 `045E:09AE` 键盘、`09AF` 触控板的节点分类和数量相同，不代表期间从未重新枚举。G6 Touch 的 HEAT 和输出帧各从 1,671 增至 4,068，面板复位、协议和传输错误、恢复失败均为 0。系统与用户失败单元均为 0，挂起仍为 `0/0`。未读取键值或坐标；帧数覆盖整个取样间隔，不能细分反折阶段或证明反折时触控板也停用。
+
+**拆装期间确有重新枚举。** 取前后快照夹住的 262.374 秒已有内核日志，限同 boot、kernel transport、LOG_KERN、`hid` 子系统、`+hid:` 设备与消息前缀一致的 `0019:045E` 四个型号，只取 `hid_connect()` 的版本公告。按 printk 时钟相对首条依次为 `09D3` +0、`09AE` +28.376、`09B0` +28.852、`09AF` +29.073 ms；前三者为 `hid-generic`，最后为 `hid-multitouch`。这是公告跨度，**不是**吸附到可输入的延迟。四个 `surface_hid` 的实际父链都经过 `00:00:01:0e:00`。rc4 的 `drivers/platform/surface/surface_aggregator_hub.c` 对 KIP 接入安排 250 ms 延迟工作，给设备和控制器准备时间；不是 Surface Book 的 BAS 2,500 ms。此次未对物理接入或首次按键打点，不由此调整延时。
+
 ## 顺序与完成条件
 
 1. **先解决离电待机。** 当前能整夜留在 `deep`，但接着 DP-2 和 U 盘时，电池消耗远超目标。同栈裸机短测已取得配对电量与驻留，仍缺边界短、可重复的裸机长测。不要把两口物理断电设为前置条件。
@@ -262,7 +266,7 @@ sudo -n python3 -IB "$src/scripts/denali-gen55-night.py" --compare "$earlier" "$
 | 路径 | 已核查 | 下一项实机验收 |
 |---|---|---|
 | 启动、NVMe、LUKS、ZFS | 本轮 `1bf8000.pcie` 恢复 Gen4 ×4，后续池健康。当前 OpenZFS 用户态/模块均 `2.4.99-1` | 正常冷启动、重启、FIDO2/独立恢复口令、可用旧代及独立救援读盘分别验；ESP 先核对引用和剩余空间，保留当前四代（52–55），部署前重新审核回退窗口。不改池特性、`stateVersion` 或解锁链 |
-| 显示、触控、键盘 | 既有 2880×1920、120 Hz 与 [Adreno 渲染验证](gpu-rendering-investigation.md)；当前 G6 Touch、09AE/09AF、POS tablet switch 已枚举 | 内屏首帧/红闪、60/120 Hz、双屏和 Sunshine 切换；真手指边缘/多点、HHKB、触控板、折叠/拆装。保留 [OLED 有界恢复](denali-oled-resume-candidate.md)，红闪和提早醒分开判断 |
+| 显示、触控、键盘 | 既有 2880×1920、120 Hz 与 [Adreno 渲染验证](gpu-rendering-investigation.md)；G6 Touch、09AE/09AF、POS tablet switch 已枚举，清醒反折时键盘停用、触屏可用，翻回及拆装恢复 | 内屏首帧/红闪、60/120 Hz、双屏和 Sunshine 切换；真手指边缘/多点、HHKB、反折时触控板防误触及睡醒后恢复。保留 [OLED 有界恢复](denali-oled-resume-candidate.md)，红闪和提早醒分开判断 |
 | 声音、麦克风 | 本次保护静音、校准和解除静音均有回执，不等于可听 | 醒后首播、静置再播、独立 MicArray、双工和长播失真分开。保持 v19c Q28、0 dB/GainStep 30、PA/保护门；不重放同一不确定 trigger。参见 [FullIO](fullio-audio-acceptance.md) |
 | 无线及存储恢复 | `1c08000.pcie` 是 WLAN；两条 PCIe 都重新训练。[WCN7850](denali-wifi-recovery.md) 有 API 2 精确匹配；32 位 coherent DMA、全高区 CMA 和 order 10 上限可解释大块失败，已回放 QMI 拆分路径 | 细分 SME 认证前 16.4 s、首次可用连接和重试，验证 hwmon 恢复；配对 BT 键鼠及音频另验。不动 NVMe，不把告警直接当 2 W 原因 |
 | USB-C、供电与温控 | 两个 PS883x 已绑定，电池夜的 SanDisk 枚举 480 Mb/s。[Gen 52 清醒裸机对照](denali-ps883x.md)：两口六路供电使用数为零，`clk3` / `clk4` 仍各有一次引用；睡中功耗未知。USB 与盖子唤醒许可关闭，PMIC 键保留 | 每口正反向 USB 3、DP Alt Mode、充电及复合坞在睡醒前后的链路；480 Mb/s 盘不能验证 SuperSpeed。保留 CPU 温控，记录实际负载/温度/降频与离电亮屏续航。物理 VBUS 仍未切断，维持默认禁用 |
