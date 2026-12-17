@@ -808,3 +808,21 @@ baseline, so the eight temp-alarms that Gen 55 will bring up are indexed
 correctly. The PMIC thermal zones that depend on them (see
 [the ADC section](denali-kernel-config.md#pmic-adc-and-the-eight-deferred-temp-alarms-2026-12-17))
 will read from the right rows.
+
+## Temp-alarm indexing fix already present in rc4 (2026-12-17)
+
+The Gen 55 `qcom-spmi-adc5-gen3` module will bring up the eight
+`temp-alarm@a00` nodes, so the temp-alarm driver's correctness matters on the
+path we are about to enable. The queued fix was checked and is **already in
+the rc4 baseline**:
+
+- **`51c262cf` (Fix temp_map indexing).** The patch fixes a
+  global-out-of-bounds in `qpnp_tm_sync_thresholds()` seen on `db845c`,
+  caused by indexing `chip->data->temp_map[threshold]` (advancing the whole
+  map) instead of dereferencing first. rc4 already has the correct form
+  `(*chip->data->temp_map)[threshold]` at **both** call sites (lines 348 and
+  538, in `qpnp_tm_update_critical_trip_temp()` and
+  `qpnp_tm_sync_thresholds()`), and zero occurrences of the buggy direct
+  indexing. The patch fails to apply because its context is already correct.
+  `qcom_spmi_temp_alarm` is loaded (16,384 B) and the module will use the
+  correct rows when the ADC gen3 binds.
