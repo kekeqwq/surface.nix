@@ -79,11 +79,81 @@ transport/protocol error or failed recovery. No input or screen contents
 were recorded. Neither the placements nor a missing independent cursor
 plane in those snapshots identify the first frame presented.
 
-The initial desktop interval was shorter. Compare a similar-duration
-unlocked interval and a locked, internal-only interval before attributing
-the difference to lock state alone. Check whether eDP is removed in each
-case: a lid event without output reconstruction is a different path. Keep
-these controls separate from overnight energy measurements.
+**Follow-up, same boot and Niri process.** The owner clarified that with
+DP-2 removed **the OLED stayed lit under the cover**, with no red flash
+on opening. With DP-2 present the panel went dark on closing; reopening
+flashed when locked, not when unlocked. The order matters: there were
+three further openings. “DP-2 absent” below means between the Niri
+disconnecting and connecting messages, not an electrical measurement.
+
+| Sequence | DP-2 in Niri | Closed (s) | Lock request (s) | eDP disconnect / connect | eDP placed (ms) | Unlock (s) |
+| --- | --- | ---: | ---: | --- | ---: | ---: |
+| 4 | absent | 31.067 | −32.935 | neither logged | — | +2.484 |
+| 5 | present | 96.836 | — | both logged | +1.579 | — |
+| 6 | present again | 51.511 | −55.092 | both logged | +1.208 | +20.579 |
+
+DP-2 disconnected before the fourth lock request and reconnected **after**
+its unlock. It disconnected again for 3.252 s after opening 5, but was
+already back 3.829 s before the lock request for 6. Opening 4 was **not**
+a screen-off/on control. Rebuilding eDP alone is insufficient: it also
+happened in the long unlocked control without a reported flash. The
+leading candidate is the interval between locked output creation and
+the new locker surface becoming presentable, not proof of a specific
+frame or of external DP being universally necessary.
+
+Success/fail remained 0/0 with no PM edges. The display layout did change:
+DP-2 moved from the right of eDP-1 to its left, with unchanged modes and
+scales. Account for the actual edge on later pointer and streaming checks.
+Keep these observations separate from overnight energy measurements.
+
+### Last-output blanking is a separate requirement
+
+In 26.04, `set_lid_closed()` recomputes configuration. The TTY backend's
+`should_disable_laptop_panels()` requires an external connector. With no
+external display and the daily logind policy, neither Niri nor logind
+would blank the last panel. Leaving it lit is not a fix for red.
+
+Surface host `flakes` `c368c02` binds the two lid edges, not tablet mode.
+Only for a sole eDP-1, request Niri DPMS without deleting the output or
+its lock surface. Keep the normal dual-output path. This is not a new
+sleep or lock policy. The single-panel power cycle is a useful control
+for the flash: compare **real blanking without removing eDP** against
+removal and re-addition while locked. Require a visible check, panel
+status, still-locked session, and unchanged PM counters. Acceptance of a
+DPMS request alone does not establish that the OLED switched off.
+
+Both generated themes passed validation and the native host check. On
+the installed Gen 55, an equivalent dark configuration containing only
+the new switch bindings over the cursor trial was hot-loaded with no
+Niri restart. This is not a generation switch. Record this override
+separately for subsequent battery work.
+
+**Attended DPMS control, same evening.** With just the HDMI dummy
+removed, DP-2 disappeared but returned **3.271 s** later. At the next
+lid close, logind still reported docked, eDP had no CRTC, DP-2 remained
+enabled with an active CRTC, and the new helper had no pending restore.
+The physical dummy is not a reliable indication of the logical output
+set. No inference about the adapter's EDID, power or HPD signaling.
+This is not a Sunshine client test.
+
+With the dock itself removed and AC retained, both external connectors
+were disconnected. Two subsequent lock / close / open sequences lasted
+31.747 and 642.564 s from close to open. Neither logged eDP removal or
+addition. At +14.504 s into the **first** closure:
+
+- logind lid closed, not docked, locker present, restore marker present;
+- eDP connected, disabled, DPMS Off; no assigned CRTC, all four CRTCs
+  inactive; Niri still had the sole logical eDP-1 at 2880×1920 / 120 Hz.
+
+The later snapshot after the **second** opening showed no pending restore,
+DPMS On, eDP enabled on an active CRTC and the same logical mode. The
+journal unlock lines followed the openings by 2.643 and 3.061 s. Across
+the whole control there were no PM edges, PM counts stayed 0/0, and
+Niri did not restart. The owner reported **no red flash**. Do not count
+this as two separate visual confirmations or infer automatic relighting,
+authentication method or power savings from the last snapshot. This
+strengthens the locked-output reconstruction hypothesis, but changing the
+topology also changes the path. Dual-output red flash remains open.
 
 ## Locked output reconnection
 
