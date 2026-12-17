@@ -14,7 +14,17 @@ from pathlib import Path
 
 journal = runpy.run_path(str(Path(__file__).with_name('denali-journal-window.py')))
 US = journal['US']
-TAIL = 5  # seconds; bounded view of deferred touch initialization, not a deadline
+TAIL = 5
+TOUCH_TAIL = 90  # match the display projection; parked A1 retries can wait for lid opening
+SPI = ('spi', '+spi:spi0.0')
+TOUCH = r'mshw0485-touch spi0\.0: '
+# Count only known stage names, never copy a stage, errno or lifetime counter.
+FAILURE = (TOUCH + r'touch controller initialization failed stage='
+           r'(idle|reset-response|device-descriptor|report-descriptor|heat-caps06|feedback-a1|feedback-a5|'
+           r'set-feature05|get-feature70|set-feature70|wait-heat|invalid) ret=(-[0-9]+) failures=[0-9]+'
+           r'(; waiting for OLED enable|; retrying)?')
+DISPOSITION = {None: 'no_retry', '; waiting for OLED enable': 'parked', '; retrying': 'retry'}
+TIMEOUT = {'feedback-a1': 'a1', 'set-feature05': 'feature05'}
 # Require both the kernel device metadata and the driver prefix. Keep instance
 # names for MHI and NVMe: those log records alone do not identify the PCI parent.
 RULES = {
@@ -40,11 +50,13 @@ RULES = {
                      r'board_id 0x[0-9a-f]+ soc_id 0x[0-9a-f]+'),
         'restart_timeout': r'ath12k_wifi7_pci 0004:01:00\.0: timeout while waiting for restart complete',
     },
-    ('spi', '+spi:spi0.0'): {
-        'touch_init': r'mshw0485-touch spi0\.0: touch controller initialized recoveries=[0-9]+ resets=[0-9]+',
-        'touch_failed': (r'mshw0485-touch spi0\.0: touch controller initialization failed stage=[a-z0-9-]+ '
-                         r'ret=-[0-9]+ failures=[0-9]+(?:; waiting for OLED enable|; retrying)?'),
-        'touch_retry': r'mshw0485-touch spi0\.0: dispatching post-resume A1 retry with OLED enabled \(attempt [1-3]/3\)',
+    SPI: {
+        'touch_reset': TOUCH + r'panel reset notification #[0-9]+',
+        'touch_init': TOUCH + r'touch controller initialized recoveries=[0-9]+ resets=[0-9]+',
+        'touch_heat': TOUCH + r'touch input ready after first valid Heat frame',
+        'touch_a1_first_wait_timeout': TOUCH + r'feedback A1: wait for reply IRQ/pending failed: -110 \(response 0\)',
+        **{f'touch_a1_dispatch_{n}': TOUCH + rf'dispatching post-resume A1 retry with OLED enabled \(attempt {n}/3\)'
+           for n in (2, 3)},
     },
 }
 for role, address in (('nvme', '1bf8000'), ('wlan', '1c08000')):
@@ -55,8 +67,12 @@ for role, address in (('nvme', '1bf8000'), ('wlan', '1c08000')):
         role + '_link_failed': prefix + r'Link failed to come up\. LTSSM: [A-Za-z0-9._-]+',
     }
 
-LABELS = {label for rules in RULES.values() for label in rules}
-FILTER = (r'^(?:PM: suspend (?:entry|exit)|(?:'
+COMMON = {label for key, rules in RULES.items() if key != SPI for label in rules} | {'pm_entry', 'pm_exit'}
+LEGACY = COMMON | {'touch_init', 'touch_failed', 'touch_retry'}
+LABELS = (COMMON | RULES[SPI].keys() | {'touch_other_failure'}
+          | {f'touch_{stage}_timeout_{action}' for stage in TIMEOUT.values()
+             for action in ('retry', 'no_retry')} | {'touch_a1_timeout_parked'})
+FILTER = (r'^(?:PM: suspend (?:entry|exit)|(?:' + FAILURE + '|'
           + '|'.join(pattern for rules in RULES.values() for pattern in rules.values()) + r')$)')
 
 
@@ -69,6 +85,14 @@ def classify(row):
         if not isinstance(device, str) or not re.fullmatch('c[1-9][0-9]*:0', device):
             return None
         device = 'char0'
+    if (subsystem, device) == SPI and (failed := re.fullmatch(FAILURE, msg)):
+        stage, ret, suffix = failed.groups()
+        action = DISPOSITION[suffix]
+        if action == 'parked' and (stage != 'feedback-a1' or ret != '-110'):
+            return None
+        if stage in TIMEOUT and ret == '-110':
+            return f'touch_{TIMEOUT[stage]}_timeout_{action}'
+        return 'touch_other_failure'
     rules = RULES.get((subsystem, device), {})
     return next((label for label, pattern in rules.items() if re.fullmatch(pattern, msg)), None)
 
@@ -78,11 +102,14 @@ def collect(boot):
     return journal['query'](boot, FILTER, fields, ('_TRANSPORT=kernel', 'SYSLOG_FACILITY=0'))
 
 
-def summarize(events, info):
+def summarize(events, info, version=2):
     # Recompute gaps even for previously minimized receipts. Never pick the
     # first/last of several attempts or add up overlapping device timelines.
+    if type(version) is not int or version not in (1, 2):
+        raise ValueError('unknown projection')
+    labels, tail = (LEGACY, TAIL) if version == 1 else (LABELS, TOUCH_TAIL)
     start, upper = info['window_us_from_pm_exit']
-    if (type(start) is not int or type(upper) is not int or not start < 0 <= upper <= TAIL * US
+    if (type(start) is not int or type(upper) is not int or not start < 0 <= upper <= tail * US
             or not isinstance(events, list) or not 2 <= len(events) <= journal['LIMIT']):
         raise ValueError('invalid window')
     received, source = start, start - US
@@ -91,8 +118,11 @@ def summarize(events, info):
         if not isinstance(event, list) or len(event) != 3:
             raise ValueError('invalid event')
         stamp, origin, label = event
-        if (type(stamp) is not int or type(origin) is not int or not received <= stamp <= upper
-                or not source <= origin <= TAIL * US or label not in LABELS | {'pm_entry', 'pm_exit'}):
+        if not isinstance(label, str) or label not in labels:
+            raise ValueError('invalid label')
+        limit = (tail if label.startswith('touch_') else TAIL) * US
+        if (type(stamp) is not int or type(origin) is not int or not received <= stamp <= min(upper, limit)
+                or not source <= origin <= limit):
             raise ValueError('invalid timestamp, order or event')
         received, source = stamp, origin
         seen[label].append(origin)
@@ -112,12 +142,12 @@ def summarize(events, info):
                 gaps['cpu_enable_to_' + name] = seen[name][0] - anchor
         if 'cpu_enable_to_nvme_link' in gaps and 'cpu_enable_to_wlan_link' in gaps:
             gaps['wlan_minus_nvme_link'] = seen['wlan_link'][0] - seen['nvme_link'][0]
-    return {**info, 'journal_us_printk_us_label': events, 'printk_gaps_us': gaps,
+    return {'format_version': version, **info, 'journal_us_printk_us_label': events, 'printk_gaps_us': gaps,
             'repeated': sorted(k for k, stamps in seen.items() if len(stamps) > 1)}
 
 
 def project(rows, boot, target):
-    (entry, leave), selected, info = journal['window'](rows, boot, target, lead_s=0, tail_s=TAIL)
+    (entry, leave), selected, info = journal['window'](rows, boot, target, lead_s=0, tail_s=TOUCH_TAIL)
     end = journal['printk_stamp'](leave)
     events = []
     for offset, row in selected:
@@ -127,7 +157,7 @@ def project(rows, boot, target):
             label = 'pm_exit'
         else:
             label = classify(row)
-        if label:
+        if label and (offset <= TAIL * US or label.startswith('touch_')):
             origin = journal['printk_stamp'](row)
             if origin is None or end is None:
                 raise ValueError('missing or conflicting printk clock')
@@ -144,7 +174,9 @@ def replay(saved, target, digest):
         raise ValueError('different PM window')
     info = {'pm_edges_sha256': journal['edge_digest'](target), 'pm_entry_us_from_pm_exit': start - end,
             'window_us_from_pm_exit': bounds}
-    return summarize(saved['journal_us_printk_us_label'], info)
+    # Original projections had no version and only five seconds of generic
+    # touch messages. Replaying must never upgrade them to a longer view.
+    return summarize(saved['journal_us_printk_us_label'], info, saved.get('format_version', 1))
 
 
 def main():
