@@ -1252,6 +1252,8 @@
         denali-adreno-gmu-compile-object = compileGmuObjects gmuBindingBuildOnlyKernel "denali-adreno-gmu-compile-object" false;
         denali-adreno-gmu-acwake-compile-object = compileGmuObjects gmuAcWakeBuildOnlyKernel "denali-adreno-gmu-acwake-compile-object" false;
         denali-adreno-gmu-rc7-fixes-compile-object = compileGmuObjects mainlineDailyKernel "denali-adreno-gmu-rc7-fixes-compile-object" true;
+        denali-adreno-gmu-sysprof =
+          pkgs.callPackage ./pkgs/denali-gmu-sysprof-check.nix { kernel = mainlineDailyKernel; };
         denali-adreno-gmu-acwake-build-payload =
           let
             dtb = "qcom/x1e80100-microsoft-denali-oled.dtb";
