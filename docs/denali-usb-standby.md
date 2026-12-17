@@ -52,6 +52,20 @@ Gen 52 / 55 OLED DTB SHA-256 `587d1a856358e562c262141da016bcf0cf2d0bb1c01c1eee36
 - 根 hub 自身的唤醒许可供 `choose_wakeup()` 使用，xHCI 的供 `xhci_suspend()` 使用，`usb_phy_roothub_suspend()` 判断的却是 **DWC3**。非自动挂起才走 HCD 的 PHY power-off，禁止父唤醒时再 exit。普通 host 系统挂起且禁止父唤醒或要求完整重建时，DWC3 另走 `dwc3_core_exit()`；保留唤醒的分支不同。rc4 Qualcomm glue 在核心处理**之后**、关闭 glue 时钟和释放 ICC **之前**读 L2 进入事件；恢复先开时钟、恢复 ICC，再写入进入/退出标志清事件。它不是睡中驻留采样。
 - QMP 的 [USB init/exit](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/phy/qualcomm/phy-qcom-qmp-combo.c#L4444-L4498) 与 [DP init/exit](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/phy/qualcomm/phy-qcom-qmp-combo.c#L4233-L4285) 共用 `init_count`；非强制路径最后一个退出者才执行公共复位、时钟和 regulator 释放。DP `phy_power_off()` 不等于 `phy_exit()`。外部 DP 的 `atomic_post_disable()` 关流和链路之后，有 sink 走 PHY exit，零 sink 可重初始化以监听 dongle 断开；[系统强制 runtime suspend](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/gpu/drm/msm/dp/dp_display.c#L1322-L1363)只有 eDP 分支显式退出 PHY。`connected`、`enabled`、有活动流、持有 PHY 引用与实际供电是五件事。没有读写这些硬件的寄存器。
 
+## 外屏控制器和共享 PHY 的离线对照
+
+**控制器引用与 PHY 初始化可以各自独立保留。** 在 rc4 日用栈上，HPD 高后从未开流就断开，可见控制器引用归零而 DP PHY 仍初始化；播放中多一次成功探测，再正常关流、断开，则可剩两个控制器引用而 DP PHY 已退出。强制 runtime suspend 能关主控核心时钟，不会替外部 DP 归还初始化。即使最后一个 USB 和 DP 使用者都退出，两组 combo 共用的 `vreg_l2j_1p2` 还供给 eDP、NVMe、两颗 HS PHY 和 TCSR。不能从一次撤票推断断电。
+
+[四组独立对照](../pkgs/denali-dp-plug-check.nix)均从日用栈出发，不叠加：
+
+- 日用版成功探测后还会收到桥接层通知。单取上游 `c354a5ff` 能挡重复 HPD，挡不住重复探测；若探测先置 `plugged`，反而可能跳过读 EDID 和更新 sink 数。诊断用 `one-ref` 只共用一份连接引用，不能保证 PHY 也清理完毕。
+- 单取上游 `190629f1` 可避免训练失败后在链路时钟已关闭时再次拆链，但没取消未成功取得的 PM 引用所对应的 put。像素时钟或视频就绪失败时，`power_on=false` 也不代表前序资源已释放。下游 sink 归零后，先拔转接器再关流与反序的 PHY 计数也不同。
+- GLINK 的 `NO_CONN` 在 DP SVID 和零 SVID 两条分支都会请求 SAFE 并尝试 ACK，只有前者会按 HPD 状态通知显示桥。PS883x 在方向为 NONE 时直接复位并返回成功；只在方向仍有效的瞬态 SAFE 模拟写失败。DP 仍供电时 QMP 也可返回成功但不切模式。均为给定 worker 输入下的分支，不代表固件发送过这些事件。
+
+[提取器及源码哈希](../tests/denali-dp-plug.py)、[顺序回放](../tests/denali-dp-plug.c)和[硬件替身](../tests/denali-dp-resources.h)：Mac GCC、Clang 每版通过 62 组探测/HPD、42 组共享 PHY 和 64 组路由时序及故障对照。旧 ACWake 的 `ae98000` 引用次数分布可由不同的先前持有者、57 次 AUX 读在关流前后的不同分配、成功或超时共同复现。**只匹配计数和标志，不匹配原始时序，不能认定调用方、漏电或待机功耗。** 新回执的 `dp_awake` 也只比较同启动、同拓扑的相邻清醒快照，不跨睡眠算差。
+
+下方 `denali-dp-plug` 的四版检查需在原生 AArch64 上另验 36 个目标对象、DTB 和清单；此前三版的原生结果不代替本轮。没有安装任何对照补丁。
+
 ## 上游改动和不部署的理由
 
 12 月 17 日复核 kernel.org tags：v7.3、v7.4-rc7、next-20261216、稳定 v7.3.9。rc7 与 rc4 的 Qualcomm glue 和 repeater 原文件相同；rc7 `host.c` 已有 `props[7]` 和失败路径清指针保护。以下改动在 next-20261216 中分别核对，**不是**同一个修复；不替换已知可启动的 rc4。
@@ -72,9 +86,9 @@ Gen 52 / 55 OLED DTB SHA-256 `587d1a856358e562c262141da016bcf0cf2d0bb1c01c1eee36
 
 ```bash
 set -e
-for check in denali-eusb2 denali-battery-cycle denali-battery-journal denali-gen55-check denali-pm-callbacks; do
+for check in denali-eusb2 denali-dp-plug denali-battery-cycle denali-battery-journal denali-gen55-check denali-pm-callbacks; do
   out=$(nix build --no-link --print-out-paths --no-write-lock-file --max-jobs 1 --cores 2 ".#checks.aarch64-linux.$check")
-  if [[ $check == denali-eusb2 ]]; then sha256sum "$out"; fi
+  if [[ $check == denali-eusb2 || $check == denali-dp-plug ]]; then sha256sum "$out"; fi
 done
 ```
 

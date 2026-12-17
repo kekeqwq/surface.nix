@@ -3,17 +3,30 @@
   dtc,
   fetchurl,
   kernel,
+  lib,
   panelDtbs,
   python3,
   runCommand,
 }:
 let
-  rev = "c354a5ff0cefaee55e156bed0ddaf5599b5f0c9f";
-  guard = fetchurl {
-    name = "${rev}.patch";
-    url = "https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/patch/?id=${rev}";
-    hash = "sha256-SvaOt008MXO74SjUdxBuHUekl94nHN5+t3uhkn9UIaE=";
-  };
+  nextPatch =
+    rev: hash:
+    fetchurl {
+      name = "${rev}.patch";
+      url = "https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/patch/?id=${rev}";
+      inherit hash;
+    };
+  controls = [
+    "drivers/gpu/drm/msm/dp/dp_drm.o"
+    "drivers/gpu/drm/display/drm_bridge_connector.o"
+    "drivers/gpu/drm/msm/dp/dp_ctrl.o"
+    "drivers/gpu/drm/msm/dp/dp_aux.o"
+    "drivers/phy/phy-core.o"
+    "drivers/phy/qualcomm/phy-qcom-qmp-combo.o"
+    "drivers/usb/typec/mux/ps883x.o"
+    "drivers/soc/qcom/pmic_glink_altmode.o"
+  ];
+  targets = [ "drivers/gpu/drm/msm/dp/dp_display.o" ] ++ controls;
   objects =
     variant: extra:
     kernel.overrideAttrs (old: {
@@ -25,28 +38,31 @@ let
         "--forward"
         "--fuzz=0"
       ];
-      buildFlags = [
-        "drivers/gpu/drm/msm/dp/dp_display.o"
-        "drivers/gpu/drm/msm/dp/dp_drm.o"
-        "drivers/gpu/drm/display/drm_bridge_connector.o"
-      ];
+      buildFlags = targets;
       postBuild = ''
-        for key in PM=y PM_SLEEP=y DRM_MSM_DP=y DRM_DISPLAY_DP_HELPER=y DRM_AUX_BRIDGE=m DRM_AUX_HPD_BRIDGE=m; do
+        for key in PM=y PM_SLEEP=y DRM_MSM_DP=y DRM_DISPLAY_DP_HELPER=y DRM_AUX_BRIDGE=m DRM_AUX_HPD_BRIDGE=m \
+          GENERIC_PHY=y PHY_QCOM_QMP_COMBO=m TYPEC_MUX_PS883X=m QCOM_PMIC_GLINK=m; do
           grep -Fxq "CONFIG_$key" "$buildRoot/.config"
         done
-        ${python3}/bin/python3 -IB ${../tests/denali-dp-plug.py} . ${variant} ${../tests/denali-dp-plug.c}
+        ${python3}/bin/python3 -IB ${../tests/denali-dp-plug.py} . ${variant} \
+          ${../tests/denali-dp-plug.c} ${../tests/denali-dp-resources.h}
       '';
       installPhase = ''
         mkdir -p "$out" "$dev" "$modules"
-        cd "$buildRoot/drivers/gpu/drm"
-        cp msm/dp/dp_{display,drm}.o display/drm_bridge_connector.o "$out/"
+        cd "$buildRoot"
+        cp ${lib.escapeShellArgs targets} "$out/"
       '';
       postInstall = "";
       dontFixup = true;
     });
   daily = objects "daily" [ ];
-  upstream = objects "c354a5ff" [ guard ];
+  upstream = objects "c354a5ff" [
+    (nextPatch "c354a5ff0cefaee55e156bed0ddaf5599b5f0c9f" "sha256-SvaOt008MXO74SjUdxBuHUekl94nHN5+t3uhkn9UIaE=")
+  ];
   shared = objects "one-ref" [ ./patches/denali-dp-plug-ref-check.patch ];
+  skip = objects "190629f1" [
+    (nextPatch "190629f1cdcd980652030435df917bd394109b1b" "sha256-/YIgVmesNQ4F/SEWQXTglh8dO5PP/0cyfBURe+A1CNI=")
+  ];
 in
 runCommand "denali-dp-plug-comparison" { } ''
   dtb=${panelDtbs}/qcom/x1e80100-microsoft-denali-oled.dtb
@@ -72,6 +88,9 @@ runCommand "denali-dp-plug-comparison" { } ''
     test "$("$fdt" "$dtb" "$phy" compatible)" = qcom,x1e80100-qmp-usb3-dp-phy
     test "$("$fdt" "$dtb" "$mux" compatible)" = parade,ps8830
     test "$("$fdt" "$dtb" "$connector" compatible)" = usb-c-connector
+    "$fdt" -p "$dtb" "$mux" | grep -Fx retimer-switch
+    "$fdt" -p "$dtb" "$phy" | grep -Fx mode-switch
+    for node in "$mux" "$phy"; do "$fdt" -p "$dtb" "$node" | grep -Fx orientation-switch; done
     test "$(hex "$dp" phys)" = "$(hex "$phy" phandle) 1"
     [[ "$(hex "$usb" phys)" == *" $(hex "$phy" phandle) 0" ]]
     edge "$dp" 1 "$phy" 2
@@ -81,11 +100,26 @@ runCommand "denali-dp-plug-comparison" { } ''
   }
   chain ae90000 fd5000 a600000 b8c000 0
   chain ae98000 fda000 a800000 b9c000 1
-  for variant in ${daily} ${upstream} ${shared}; do
-    (cd "$variant" && sha256sum dp_display.o dp_drm.o drm_bridge_connector.o) >> "$out"
-    for obj in dp_display dp_drm drm_bridge_connector; do test -s "$variant/$obj.o"; done
-    cmp ${daily}/dp_drm.o "$variant/dp_drm.o"
-    cmp ${daily}/drm_bridge_connector.o "$variant/drm_bridge_connector.o"
+  # PHY handles share supplies even across controllers and protocols.
+  supply() {
+    local regulator=/soc@0/rsc@17500000/regulators-$3
+    test "$("$fdt" "$dtb" "$regulator" regulator-name)" = "$4"
+    test "$(hex "/soc@0/$1" "$2-supply")" = "$(hex "$regulator" phandle)"
+  }
+  supply phy@fd5000 vdda-phy 7/ldo1 vreg_l1j_0p8
+  supply phy@fda000 vdda-phy 2/ldo2 vreg_l2d_0p9
+  for addr in fd5000 fda000 aec5a00 1bfc000; do
+    supply "phy@$addr" vdda-pll 7/ldo2 vreg_l2j_1p2
+  done
+  for addr in fd3000 fd9000; do supply "phy@$addr" vdda12 7/ldo2 vreg_l2j_1p2; done
+  for pin in qreftx0 refgen2; do supply clock-controller@1fc0000 "vdda-$pin-1p2" 7/ldo2 vreg_l2j_1p2; done
+  for variant in ${daily} ${upstream} ${shared} ${skip}; do
+    (cd "$variant" && sha256sum ${lib.escapeShellArgs (map baseNameOf targets)}) >> "$out"
+    test -s "$variant/dp_display.o"
+    for obj in ${lib.escapeShellArgs (map baseNameOf controls)}; do
+      test -s "$variant/$obj"
+      cmp ${daily}/"$obj" "$variant/$obj"
+    done
   done
   different() {
     local diff=0
@@ -95,4 +129,7 @@ runCommand "denali-dp-plug-comparison" { } ''
   different ${daily} ${upstream}
   different ${daily} ${shared}
   different ${upstream} ${shared}
+  different ${daily} ${skip}
+  different ${upstream} ${skip}
+  different ${shared} ${skip}
 ''

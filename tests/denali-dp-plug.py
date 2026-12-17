@@ -1,4 +1,4 @@
-"""Offline rc4 DRM bridge, DP detection, hotplug and PM accounting replay."""
+"""Offline rc4 DP hotplug, AUX, link, runtime PM and shared USB/DP PHY replay."""
 
 import hashlib
 import re
@@ -12,8 +12,18 @@ VARIANTS = {
     'daily': '946b659aef5ccd9ae44c3e2da83bdf123b8dd17b1f0eab29f0e45dfae16f1589',
     'c354a5ff': 'ca918034f0413052e03efa75de8a3f3ddc454d5fc4832535645484f56324a549',
     'one-ref': 'c54d5241b379cc27918be1ac1add061744a53b6fc38c0efe997c79731b41d8d5',
+    '190629f1': 'ccbedb18df2b817aeaa2e55acbebf6ad55435fcce9549b8e3e2a4b66160fcc65',
 }
 PINS = {
+    'drivers/gpu/drm/msm/dp/dp_ctrl.c': 'f12464883204c3726e8b06c1ee63bd85e04774df57048b834e9f4649d5d0b7e5',
+    'drivers/soc/qcom/pmic_glink_altmode.c': '7e9ae2d7f66c4840dc847c45b09b1da218db3f827a7a49e51b67c6ced9c05a6d',
+    'drivers/usb/typec/mux/ps883x.c': 'e73d203dc2ebba71547668c41719b7b10901f09b550327831e51018adca234e0',
+    'include/linux/usb/typec.h': 'a19188e1e92ed7f57bae8dcff4e65e232f2957b59deecbc2d7b2dce5cd06d2e4',
+    'include/linux/usb/typec_altmode.h': '29807a97f847cdb359f743d70b075085bd92f2570a68f4b7022f77ab539560a3',
+    'include/linux/usb/typec_dp.h': '601bc7daf26aee18d4efce18e18af659c9b5937ca59b16f4026e7cde04ba2c50',
+    'drivers/phy/phy-core.c': '391d9788ff9da26bbbd7bb6ee6dca0cabf38304def43d2b5cb4c7edbc8a38115',
+    'drivers/phy/qualcomm/phy-qcom-qmp-combo.c': 'd8d7eb04e4eced14cd7e49de9617d7d535f2b095720166ed4678d50203a9f9a8',
+    'include/linux/phy/phy.h': '65426bf203ce2b4b3e7cbdb0bee71426ed9d54d437af01b486563ab3661b3322',
     'drivers/gpu/drm/drm_bridge.c': 'c8d2def31f1a208f2b64dd9fe15af4dd0a9f7cf2a90b22359e0af70d9d9955a1',
     'drivers/gpu/drm/drm_probe_helper.c': '5d899eab0a18d459598f9ebf08561ab614990b4411fc5fdb4f54093c7610bcad',
     'drivers/gpu/drm/drm_edid.c': '85dbe1d5f088949a97c4e07fb484df17527ef971ab2431053595ebb42dbd4552',
@@ -34,7 +44,7 @@ PINS = {
 
 
 def function(src, name):
-    m = re.search(rf'^(?:static )?(?:inline )?(?:int|void|bool|u32|enum drm_connector_status) '
+    m = re.search(rf'^(?:static )?(?:inline )?(?:int|void|bool|u32|ssize_t|enum drm_connector_status) '
                   rf'{name}\([^;{{]+\n\{{', src, re.MULTILINE)
     if not m:
         raise ValueError(f'missing {name}')
@@ -57,14 +67,42 @@ def extract(files):
             or 'pm_runtime_force_resume)' not in dp):
         raise ValueError('review bridge ops, initial sink count and system PM')
     yield dp[dp.index('enum {\n\tISR_DISCONNECTED'):dp.index('struct msm_dp_display_private {')]
-    for path in ('drm_dp.h', 'dp_reg.h', 'dp_link.h'):
+    ctrl = files['dp_ctrl.c']
+    qmp = files['phy-qcom-qmp-combo.c']
+    cfg = qmp[qmp.index('static const struct qmp_phy_cfg x1e80100_usb3dpphy_cfg = {'):]
+    if ('qmp_v4_configure_dp_phy' not in cfg[:cfg.index('\n};')]
+            or 'pm_runtime_forbid(dev);' not in qmp
+            or not all(re.search(rf'\bint\s+{key}_count;', files['phy.h']) for key in ('power', 'init'))):
+        raise ValueError('review X1E combo PHY callbacks, runtime defaults and signed counters')
+    yield ctrl[ctrl.index('enum {\n\tDP_TRAINING_NONE'):ctrl.index('struct msm_dp_tu_calc_input {')]
+    for path, anchor in (
+        ('dp_aux.c', 'enum msm_dp_aux_err {'), ('typec.h', 'enum typec_orientation {'),
+        ('typec_altmode.h', 'enum {\n\tTYPEC_STATE_SAFE'), ('typec_altmode.h', 'enum {\n\tTYPEC_MODE_USB2'),
+        ('typec_dp.h', 'enum {\n\tTYPEC_DP_STATE_A'), ('typec_dp.h', 'enum {\n\tDP_PIN_ASSIGN_A'),
+    ):
+        src = files[path]
+        pos = src.index(anchor)
+        yield src[pos:src.index('\n};', pos) + 3]
+    if ('aux->msm_dp_aux.dev = dev;' not in files['dp_aux.c']
+            or 'aux->msm_dp_aux.transfer = msm_dp_aux_transfer;' not in files['dp_aux.c']
+            or 'dp->aux = msm_dp_aux_get(dev, phy,' not in dp):
+        raise ValueError('review AUX runtime-PM device and callback')
+    for path in ('drm_dp.h', 'dp_reg.h', 'dp_link.h', 'pm_runtime.h', 'dp_aux.c',
+                 'typec_altmode.h', 'typec_dp.h', 'pmic_glink_altmode.c'):
         for line in files[path].splitlines():
             if re.match(r'#\s*define\s+(?:DP_(?:DPCD_REV(?:_11)?|DOWNSTREAMPORT_PRESENT|DWN_STRM_PORT_PRESENT|'
                         r'SINK_COUNT|GET_SINK_COUNT|RECEIVER_CAP_SIZE|TEST_LINK_\w+|LINK_STATUS_UPDATED|'
                         r'LANE_ALIGN_STATUS_UPDATED|DOWNSTREAM_PORT_STATUS_CHANGED|DP_HPD_STATE_STATUS_BITS_\w+)|'
-                        r'REG_DP_DP_HPD_INT_STATUS|DS_PORT_STATUS_CHANGED)\b', line):
-                yield line
+                        r'REG_DP_(?:DP_HPD_INT_STATUS|MAINLINK_CTRL|STATE_CTRL|PHY_CTRL|SW_RESET|HW_VERSION)|'
+                        r'DP_(?:PHY_CTRL_SW_RESET(?:_PLL)?|SW_RESET|MAINLINK_CTRL_ENABLE|STATE_CTRL_SEND_VIDEO|'
+                        r'LINK_STATUS_SIZE|AUX_(?:I2C|NATIVE)_\w+|STATUS_(?:ENABLED|HPD_STATE|IRQ_HPD)|'
+                        r'CONF_SET_PIN_ASSIGN)|TYPEC_MODAL_STATE|USB_TYPEC_DP_SID|MUX_CTRL_STATE_\w+|'
+                        r'MAX_AUX_RETRIES|ALTMODE_PAN_ACK|RPM_(?:GET_PUT|ASYNC)|DS_PORT_STATUS_CHANGED)\b', line):
+                yield line.partition('/*')[0].rstrip()
     yield '#include "model.h"'
+    dp_types = files['typec_dp.h']
+    pos = dp_types.index('struct typec_displayport_data {')
+    yield dp_types[pos:dp_types.index('\n};', pos) + 3]
     yield ('static void select_bridges(struct drm_bridge_connector *bridge_connector, struct drm_encoder *encoder, '
            'struct drm_connector *connector) {\n' + bridge[start:end] + '}\n}')
     yield ('static void msm_ops(struct msm_dp *msm_dp_display, struct drm_bridge *bridge) {\n'
@@ -77,7 +115,21 @@ def extract(files):
                          'pm_runtime_resume_and_get pm_runtime_put_sync pm_runtime_put')),
         ('drm_dp_helper.c', 'drm_dp_read_sink_count_cap drm_dp_read_sink_count'),
         ('drm_edid.c', 'drm_edid_connector_add_modes'),
-        ('dp_aux.c', 'msm_dp_aux_enable_xfers msm_dp_aux_is_link_connected'),
+        ('dp_aux.c', ('msm_dp_aux_enable_xfers msm_dp_aux_is_link_connected msm_dp_aux_init '
+                      'msm_dp_aux_deinit msm_dp_aux_transfer')),
+        ('phy-qcom-qmp-combo.c', ('qmp_combo_dp_configure qmp_combo_com_init qmp_combo_com_exit '
+                                  'qmp_combo_dp_init qmp_combo_dp_exit qmp_combo_dp_power_on qmp_combo_dp_power_off '
+                                  'qmp_combo_usb_power_off qmp_combo_usb_init qmp_combo_usb_exit '
+                                  'qmp_combo_reconfigure_phy qmp_combo_typec_mux_set qmp_combo_typec_switch_set')),
+        ('phy-core.c', 'phy_init phy_exit phy_power_on phy_power_off phy_configure'),
+        ('dp_ctrl.c', ('msm_dp_ctrl_reset msm_dp_ctrl_mainlink_disable msm_dp_ctrl_link_rate_down_shift '
+                       'msm_dp_ctrl_link_lane_down_shift msm_dp_ctrl_core_clk_enable msm_dp_ctrl_core_clk_disable '
+                       'msm_dp_ctrl_link_clk_enable msm_dp_ctrl_link_clk_disable msm_dp_ctrl_enable_mainlink_clocks '
+                       'msm_dp_ctrl_phy_reset msm_dp_ctrl_phy_init msm_dp_ctrl_phy_exit '
+                       'msm_dp_ctrl_reinitialize_mainlink msm_dp_ctrl_deinitialize_mainlink '
+                       'msm_dp_ctrl_on_pixel_clk msm_dp_ctrl_off_pixel_clk msm_dp_ctrl_on_link '
+                       'msm_dp_ctrl_link_retrain msm_dp_ctrl_prepare_stream_on msm_dp_ctrl_on_stream '
+                       'msm_dp_ctrl_reinit_phy msm_dp_ctrl_off_link')),
         ('dp_panel.c', 'msm_dp_panel_read_link_caps'),
         ('dp_link.c', ('msm_dp_link_parse_sink_status_field msm_dp_link_process_ds_port_status_change '
                       'msm_dp_link_process_request')),
@@ -97,14 +149,23 @@ def extract(files):
                                    'drm_bridge_connector_disable_hpd drm_bridge_connector_detect_ctx '
                                    'drm_bridge_connector_get_modes')),
         ('drm_probe_helper.c', 'detect_connector_status'),
+        ('ps883x.c', 'ps883x_sw_set ps883x_retimer_set'),
+        ('pmic_glink_altmode.c', ('pmic_glink_altmode_enable_dp pmic_glink_altmode_enable_usb '
+                                 'pmic_glink_altmode_safe pmic_glink_altmode_worker')),
     ):
         for f in funcs.split():
+            if f == 'msm_dp_aux_transfer':
+                # rc4 compares msg->size (size_t) against positive int limits.
+                yield '#pragma GCC diagnostic push'
+                yield '#pragma GCC diagnostic ignored "-Wsign-compare"'
             yield function(files[name], f)
+            if f == 'msm_dp_aux_transfer':
+                yield '#pragma GCC diagnostic pop'
     yield ('static const struct drm_bridge_funcs msm_ops_table = {\n'
            + ops[ops.index('.get_modes'):ops.index('.debugfs_init')] + '};')
 
 
-def run(kernel, variant, fixture):
+def run(kernel, variant, fixture, resources):
     files = {}
     for path, digest in (PINS | {DISPLAY: VARIANTS[variant]}).items():
         raw = (kernel / path).read_bytes()
@@ -114,13 +175,13 @@ def run(kernel, variant, fixture):
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
         model, main = fixture.read_text().split('/* Insert pinned helpers here. */')
-        (out / 'model.h').write_text(model)
+        (out / 'model.h').write_text(model + resources.read_text())
         (out / 'replay.c').write_text('\n'.join(extract(files)) + '\n' + main)
         subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-UNDEBUG',
                         f'-DGUARD={int(variant == "c354a5ff")}', f'-DSHARE={int(variant == "one-ref")}',
-                        'replay.c', '-o', 'replay'], cwd=out, check=True)
+                        f'-DSKIP={int(variant == "190629f1")}', 'replay.c', '-o', 'replay'], cwd=out, check=True)
         subprocess.run(['./replay'], cwd=out, check=True)
 
 
 if __name__ == '__main__':
-    run(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))
+    run(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]))
