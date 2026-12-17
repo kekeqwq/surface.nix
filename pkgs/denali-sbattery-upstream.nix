@@ -4,14 +4,14 @@
 #   7b422125  defer the AC-triggered battery update across suspend
 #
 # When the AC adapter is plugged or removed, spwr_external_power_changed()
-# schedules a battery state update after five seconds on system_wq, which is
-# not frozen for system suspend. If that work runs after the controller
-# suspends it can trip WARN_ON() in ssam_request_do_sync_with_buffer().
+# schedules a battery update after five seconds via schedule_delayed_work()
+# (system_percpu_wq on rc4). If it runs after the controller suspends, the
+# state check in ssam_request_sync_submit() can warn and return -ENODEV.
 # system_freezable_wq freezes before device suspend and thaws after resume;
 # surface_battery_resume() also rechecks the full state. No such WARN found
 # in the retained logs. Lid closure does not request suspend on this host.
 #
-# Do not splice these into the daily, recovery or Live kernels until runtime
+# Do not splice this into the daily, recovery or Live kernels until runtime
 # qualification on the Denali boot.
 { fetchurl }:
 let

@@ -28,7 +28,7 @@ ENTRY, EXIT = 'PM: suspend entry (deep)', 'PM: suspend exit'
 POWER_KEY = 'Power key pressed short.'
 POWER_KEY_ID = 'b72ea4a2881545a0b50e200e55b9b071'
 LOGIND = 'systemd-logind.service'
-JOURNAL_SOURCES = ['_TRANSPORT=kernel', '+', '_TRANSPORT=journal',
+JOURNAL_SOURCES = ['_TRANSPORT=kernel', 'SYSLOG_FACILITY=0', '+', '_TRANSPORT=journal',
                    '_SYSTEMD_UNIT=' + LOGIND, 'MESSAGE_ID=' + POWER_KEY_ID]
 JOURNAL_FIELDS = ('MESSAGE', '_BOOT_ID', '__MONOTONIC_TIMESTAMP', '__REALTIME_TIMESTAMP')
 TOPOLOGY_KEYS = ('usb', 'displays', 'enabled', 'typec', 'attachments', 'ucsi_sinks', 'port1_power_role')
@@ -524,13 +524,20 @@ def replay(rows):
     return report
 
 
+def journal_cursor():
+    # A record written to /dev/kmsg by userspace is not a LOG_KERN PM edge.
+    journal = ['journalctl', '-b', '0', '--no-pager', '-n', '1', '-o', 'json',
+               '--output-fields=_BOOT_ID', *JOURNAL_SOURCES]
+    return json.loads(subprocess.check_output(journal, timeout=5))['__CURSOR']
+
+
 def journal_command(cursor):
     # -k would silently filter out every logind press despite the regexp.
     # Keep boot, transport and sender restrictions as well as the message
     # match. The wake press can arrive *before* the kernel exit message.
     return ['journalctl', '-b', '0', '--no-pager', '--after-cursor=' + cursor,
             '--follow', '--lines=all', '--synchronize-on-exit=no', '-o', 'json',
-            '--output-fields=MESSAGE,_TRANSPORT,_SYSTEMD_UNIT,MESSAGE_ID',
+            '--output-fields=MESSAGE,_TRANSPORT,SYSLOG_FACILITY,_SYSTEMD_UNIT,MESSAGE_ID',
             r'--grep=^(?:PM: suspend (?:entry \([^)]+\)|exit)|Power key pressed short\.)$',
             *JOURNAL_SOURCES]
 
@@ -580,7 +587,7 @@ def events(stream, deadline):
                     if (event.get('_TRANSPORT') != 'journal' or event.get('_SYSTEMD_UNIT') != LOGIND
                             or event.get('MESSAGE_ID') != POWER_KEY_ID):
                         raise ValueError('unexpected power key event source')
-                elif event.get('_TRANSPORT') != 'kernel':
+                elif event.get('_TRANSPORT') != 'kernel' or event.get('SYSLOG_FACILITY') != '0':
                     raise ValueError('unexpected PM event source')
                 yield {k: event[k] for k in JOURNAL_FIELDS}
     raise ValueError('no complete deep cycle within 90 awake seconds')
@@ -612,9 +619,7 @@ def observe(out, *, dp2_only=False):
     time.sleep(50)
     print('10 seconds until the final check. Stay by the power key; do not press yet.', flush=True)
     time.sleep(10)
-    journal = ['journalctl', '-b', '0', '--no-pager', '-n', '1', '-o', 'json',
-               '--output-fields=_BOOT_ID', *JOURNAL_SOURCES]
-    cursor = json.loads(subprocess.check_output(journal, timeout=5))['__CURSOR']
+    cursor = journal_cursor()
     before = snapshot('before', dp2_only=dp2_only)
     emit(before)
     if errors := stability(earlier, before, dp2_only=dp2_only):

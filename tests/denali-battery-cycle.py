@@ -632,7 +632,8 @@ class BatteryCycle(unittest.TestCase):
         logind = dict(press, _TRANSPORT='journal', _SYSTEMD_UNIT='systemd-logind.service',
                       MESSAGE_ID='b72ea4a2881545a0b50e200e55b9b071')
         wake = dict(logind, __MONOTONIC_TIMESTAMP='112800000')
-        rows = [logind, dict(entry, _TRANSPORT='kernel'), wake, dict(exit_, _TRANSPORT='kernel')]
+        kernel = {'_TRANSPORT': 'kernel', 'SYSLOG_FACILITY': '0'}
+        rows = [logind, entry | kernel, wake, exit_ | kernel]
         r, w = os.pipe()
         with os.fdopen(r, 'rb') as stream:
             with os.fdopen(w, 'wb') as out:
@@ -644,7 +645,8 @@ class BatteryCycle(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'no complete'):
                 next(messages)
         for bad in ({**logind, '_TRANSPORT': 'kernel'}, {**logind, 'MESSAGE_ID': 'other'},
-                    {**logind, '_SYSTEMD_UNIT': 'other.service'}, {**entry, '_TRANSPORT': 'journal'}):
+                    {**logind, '_SYSTEMD_UNIT': 'other.service'}, {**entry, '_TRANSPORT': 'journal'},
+                    {**entry, '_TRANSPORT': 'kernel'}, {**entry, **kernel, 'SYSLOG_FACILITY': '1'}):
             r, w = os.pipe()
             with os.fdopen(r, 'rb') as stream:
                 with os.fdopen(w, 'wb') as out:
@@ -755,7 +757,7 @@ class BatteryCycle(unittest.TestCase):
         self.assertNotIn('-k', cmd)  # would silently suppress the logind message
         self.assertIn('Power key pressed short', next(x for x in cmd if x.startswith('--grep=')))
         self.assertEqual(cmd[cmd.index('_TRANSPORT=kernel'):], [
-            '_TRANSPORT=kernel', '+', '_TRANSPORT=journal', '_SYSTEMD_UNIT=systemd-logind.service',
+            '_TRANSPORT=kernel', 'SYSLOG_FACILITY=0', '+', '_TRANSPORT=journal', '_SYSTEMD_UNIT=systemd-logind.service',
             'MESSAGE_ID=b72ea4a2881545a0b50e200e55b9b071'])
         self.assertIn('NOTIFY_SOCKET', journal.call_args.kwargs['env'])
 

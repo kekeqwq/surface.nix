@@ -1180,6 +1180,17 @@
               python3 -IB tests/denali-gen55-check.py
               touch "$out"
             '';
+        # Real journalctl readiness and delivery, against a synthetic .journal only.
+        denali-battery-journal =
+          pkgs.runCommand "denali-battery-journal-tests" { nativeBuildInputs = [ pkgs.python3 pkgs.systemd ]; }
+            ''
+              mkdir scripts tests
+              cp ${./scripts/denali-suspend-readout.py} scripts/denali-suspend-readout.py
+              cp ${./scripts/denali-battery-cycle.py} scripts/denali-battery-cycle.py
+              cp ${./tests/denali-battery-journal.py} tests/denali-battery-journal.py
+              python3 -IB tests/denali-battery-journal.py
+              touch "$out"
+            '';
         denali-battery-cycle =
           pkgs.runCommand "denali-battery-cycle-tests" { nativeBuildInputs = [ pkgs.python3 ]; }
             ''
