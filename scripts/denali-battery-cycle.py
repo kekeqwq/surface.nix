@@ -76,6 +76,9 @@ def policy():
     touch = read(SYS / 'bus/spi/devices/spi0.0/behavior_stats') or ''
     return {
         'board': (read(SYS / 'firmware/devicetree/base/compatible') or '').split('\0')[0],
+        # A sysfs read can reuse an earlier SAM status, notably right after
+        # the driver's resume callback. Not a bound on firmware sample age.
+        'bat1_cache_ms': read(SYS / 'module/surface_battery/parameters/cache_time'),
         'acwake': read(SYS / 'module/qcom_glink_smem/parameters/denali_deep_ac_wake_compare'),
         'gmu': (platform / '3d6a000.gmu/driver').resolve().name,
         'gcc': read(platform / '100000.clock-controller/state_synced'),

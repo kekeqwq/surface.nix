@@ -43,6 +43,7 @@ class Night(unittest.TestCase):
         self.read_cache = Mock(side_effect=lambda path: self.cache[path.name])
         self.enterContext(patch.dict(api['gen55'], snapshot=lambda: self.facts, read=self.read_cache, GEN55=profile))
         self.row = fixtures['receipt']()[0]
+        self.row['policy']['bat1_cache_ms'] = '1000'
         self.enterContext(patch.dict(battery, snapshot=lambda kind: self.row))
         # runpy returns a copy; patch the collector's globals too. No accidental
         # fallthrough to sysfs, to the host journal or to a real wait.
@@ -55,6 +56,7 @@ class Night(unittest.TestCase):
         view = json.loads(self.console.getvalue())
         self.assertIn('ADP1:not_offline', view['bare_preflight_errors_now'])
         self.assertEqual(view['charge_threshold_cache_pct'], [0, 0])
+        self.assertEqual(view['bat1_cache_ms'], 1000)
         self.assertIn('95/100', view['charge_history'])
         self.assertEqual(view['counters'], {'success': '0', 'fail': '0'})
         self.assertNotIn('boot_id', view)
@@ -79,6 +81,13 @@ class Night(unittest.TestCase):
                 review()
         with patch.dict(self.row, current='/tmp/example', booted='/tmp/example'), self.assertRaises(ValueError):
             review()
+
+    def test_cache_time_is_a_separate_read_only_gate(self):
+        for value in (None, '0', '5000'):
+            with (patch.dict(self.row['policy'], bat1_cache_ms=value),
+                  self.assertRaisesRegex(ValueError, 'BAT1 cache time')):
+                review()
+        self.read_cache.assert_not_called()
 
     def test_cache_observation_is_not_a_request_or_a_fallback(self):
         self.cache.update(charge_control_start_threshold='95', charge_control_end_threshold='100')
@@ -143,6 +152,8 @@ class Night(unittest.TestCase):
     def simulated_night(self):
         rows = fixtures['receipt']()
         fixtures['extend_sleep'](rows, 27000)
+        for row in [*rows[:2], *rows[4:]]:
+            row['policy']['bat1_cache_ms'] = '1000'
         for idx, row in enumerate(rows[4:]):
             for gauge in battery['GAUGES']:
                 row['power'][gauge].update(energy_now=str(36400000 - idx * 100000), capacity='75')
@@ -189,6 +200,180 @@ class Night(unittest.TestCase):
             path.write_text('\n'.join(map(json.dumps, invalid)))
             with self.assertRaises(ValueError):
                 replay(path)
+
+    def second_cycle(self, *, reboot=False, extra_s=0):
+        _, first = self.simulated_night()
+        rows = [json.loads(line) for line in first.read_bytes().splitlines()]
+        second = self.tmp / 'second.jsonl'
+        # Start from the same recording schema. For a continuous boot advance
+        # MONOTONIC by awake time only and preserve the first cycle's sleep.
+        for row in rows:
+            if 'boot_id' not in row:
+                if reboot:
+                    row['_BOOT_ID'] = 'newboot'
+                else:
+                    row['__MONOTONIC_TIMESTAMP'] = str(int(row['__MONOTONIC_TIMESTAMP']) + 500_000_000)
+                continue
+            if reboot:
+                row['boot_id'] = 'new-boot'
+            else:
+                row['counters']['success'] = str(int(row['counters']['success']) + 1)
+                for obj in [row, *row['firmware'].values(), *(row['power'][g] for g in battery['GAUGES'])]:
+                    obj['mono_s'] += 500
+                    obj['boot_s'] += 500 + 28800
+                for mode, counter in row['firmware'].items():
+                    if row['kind'] in ('settling', 'before'):
+                        counter['fields'] = deepcopy(rows[-1]['firmware'][mode]['fields'])
+                        continue
+                    fields = counter['fields']
+                    ticks = (28800 if mode == 'apss' else 1500) * battery['TICKS_PER_S']
+                    fields['Count'] += 1
+                    fields['Accumulated Duration'] += ticks
+                    for k in ('Last Entered At', 'Last Exited At'):
+                        fields[k] += 29300 * battery['TICKS_PER_S']
+        # 1 mWh over the eight-hour budget, but the meter mean including
+        # 13 awake seconds is just under 0.30 W. Never pool the two nights.
+        for i, row in enumerate(rows[-3:]):
+            for g in battery['GAUGES']:
+                row['power'][g].update(energy_now=str(35999000 - 100000 * i), capacity='74')
+        fixtures['extend_sleep'](rows[:2] + rows[3:], extra_s)
+        self.save_second(second, rows)
+        return first, second, rows
+
+    @staticmethod
+    def save_second(path, rows):
+        review = rows[0]['review']
+        review['baseline'] = {k: rows[0][k] for k in api['IDENTITY']}
+        review['review_code'] = code({k: v for k, v in review.items() if k not in ('review_code', 'keyboard_reported')})
+        path.write_text('\n'.join(map(json.dumps, rows)))
+
+    def test_compare_offline_separate_budgets_no_dilution_or_awake_subtraction(self):
+        a, b, _ = self.second_cycle()
+        with (patch('os.geteuid', return_value=123), redirect_stdout(io.StringIO()) as buf,
+              patch.dict(battery, snapshot=Mock(side_effect=AssertionError))):
+            api['main'](['--compare', str(a), str(b)])
+        result = json.loads(buf.getvalue())
+        self.assertTrue(result['same_boot'])
+        first, second = result['cycles']
+        self.assertTrue(first['covers_8h'] and second['covers_8h'])
+        self.assertNotEqual(first['cycle_sha256'], second['cycle_sha256'])
+        self.assertEqual(result['bat1_cache_ms'], 1000)
+        self.assertEqual(first['BAT1']['read_ms'], [0.5, 0.5])
+        self.assertAlmostEqual(first['BAT1']['read_awake_limit_s'], 13.0005)
+        self.assertEqual(first['BAT1']['before_uWh'] - first['BAT1']['first_uWh'], 2000000)
+        self.assertEqual(first['BAT1']['budget_for_actual_sleep']['200mW']['remaining_uWh'], -400000)
+        self.assertEqual(first['BAT1']['budget_for_actual_sleep']['300mW']['remaining_uWh'], 400000)
+        self.assertLess(second['BAT1']['interval_mean_W'], 0.30)
+        self.assertEqual(second['BAT1']['budget_for_actual_sleep']['300mW']['remaining_uWh'], -1000)
+        self.assertEqual(second['BAT1']['extra_drop_since_first_uWh'], {'30s': 100000, '60s': 200000})
+        self.assertNotIn('passed', result)
+        self.assertNotIn('boot_id', buf.getvalue())
+        self.assertNotIn('/nix/store/', buf.getvalue())
+
+    def test_exact_budget_and_independent_coarse_gauge(self):
+        a, b, rows = self.second_cycle()
+        first = rows[-3]['power']
+        first['BAT1'].update(energy_now='36000000', capacity='75')
+        first['qcom-battmgr-bat'].update(energy_now='36480000', capacity='76')
+        self.save_second(b, rows)
+        result = api['compare'](a, b)['cycles'][1]
+        self.assertEqual(result['BAT1']['budget_for_actual_sleep']['300mW']['remaining_uWh'], 0)
+        self.assertEqual(result['pmic_minus_sam_uWh'], [0, 480000])
+        self.assertEqual(result['qcom_diagnostic']['drop_uWh'], 1920000)
+        self.assertEqual(result['qcom_diagnostic']['percent_grid_fit']['steps'], 4)
+        first['qcom-battmgr-bat'].update(energy_now='36000000', capacity='75')
+        for row in rows:
+            if 'enabled' in row:
+                row['enabled']['card1-eDP-1'] = 'disabled'  # still bare, but different initial state
+        self.save_second(b, rows)
+        with self.assertRaisesRegex(ValueError, 'topology'):
+            api['compare'](a, b)
+
+    def test_separate_boot_and_actual_shorter_duration(self):
+        a, b, rows = self.second_cycle(reboot=True, extra_s=-3600)
+        for r in rows[:2]:
+            r['policy']['wake']['gpio-keys'] = 'enabled'  # before first oneshot
+        self.save_second(b, rows)
+        result = api['compare'](a, b)
+        self.assertFalse(result['same_boot'])
+        second = result['cycles'][1]
+        self.assertFalse(second['covers_8h'])
+        self.assertEqual(second['BAT1']['budget_for_actual_sleep']['300mW']['budget_uWh'], 2100000)
+
+    def test_duplicate_overlap_and_counter_reuse_rejected(self):
+        a, b, rows = self.second_cycle()
+        for paths in [(a, a), (b, a)]:
+            with self.assertRaisesRegex(ValueError, 'duplicate'):
+                api['compare'](*paths)
+        b.write_text('\n'.join(json.dumps(json.loads(line), sort_keys=True) for line in a.read_text().splitlines()))
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            api['compare'](a, b)
+        for row in rows:
+            if 'counters' in row:
+                row['counters']['success'] = str(int(row['counters']['success']) - 1)
+        self.save_second(b, rows)
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            api['compare'](a, b)
+
+    def test_compare_counts_awake_time_inside_pm_and_rejects_unexplained_sleep(self):
+        a, b, rows = self.second_cycle()
+        for extra, reason in [(20, 'long awake'), (0, 'unexplained sleep')]:
+            changed = deepcopy(rows)
+            if extra:
+                changed[4]['__MONOTONIC_TIMESTAMP'] = str(int(changed[4]['__MONOTONIC_TIMESTAMP']) + extra * 1000000)
+            for row in (changed[-3:] if extra else [*changed[:2], *changed[-3:]]):
+                for obj in [row, *row['firmware'].values(), *(row['power'][g] for g in battery['GAUGES'])]:
+                    obj['boot_s'] += extra or 60
+                    obj['mono_s'] += extra
+            self.save_second(b, changed)
+            with self.assertRaisesRegex(ValueError, reason):
+                api['compare'](a, b)
+
+    def test_compare_preserves_unpaired_adsp_but_not_an_invalid_apss(self):
+        a, b, rows = self.second_cycle()
+        for mode in ('adsp', 'apss'):
+            f = rows[-3]['firmware'][mode]['fields']
+            f['Last Entered At'] = f['Last Exited At'] + 1
+            self.save_second(b, rows)
+            if mode == 'apss':
+                with self.assertRaisesRegex(ValueError, 'flagged cycle'):
+                    api['compare'](a, b)
+            else:
+                self.assertEqual(api['compare'](a, b)['cycles'][1]['cycle_flags'], ['unpaired:adsp'])
+
+    def test_compare_requires_matching_context_even_with_recomputed_codes(self):
+        a, b, original = self.second_cycle()
+        for field, val in [('keyboard_reported', 'folded'), ('charge_threshold_cache_pct', [95, 100]),
+                           ('scripts_sha256', dict.fromkeys(api['SOURCES'], '1' * 64))]:
+            rows = deepcopy(original)
+            rows[0]['review'][field] = val
+            self.save_second(b, rows)
+            with self.assertRaisesRegex(ValueError, 'different system|recording scripts'):
+                api['compare'](a, b)
+        for row in original:
+            if 'kernel' in row:
+                row['current'] = row['booted'] = '/nix/store/other-system'
+        self.save_second(b, original)
+        with self.assertRaisesRegex(ValueError, 'different system'):
+            api['compare'](a, b)
+
+    def test_compare_refuses_missing_press_policy_change_and_suspect_followups(self):
+        a, b, original = self.second_cycle()
+        for change, reason in [
+            (lambda r: r.pop(2), 'initiating press'),
+            (lambda r: r[2].update(__MONOTONIC_TIMESTAMP='600001000'), 'before the meter'),
+            (lambda r: r[-3].update(irq_actions='other'), 'flagged cycle'),
+            (lambda r: r[-2]['policy'].update(wsa_wait=False), 'resume policy'),
+            (lambda r: r[-1]['policy'].update(bat1_cache_ms='0'), 'resume policy'),
+            (lambda r: r[-1]['power']['BAT1'].update(energy_now='36000000'), 'rose'),
+            (lambda r: r[-1]['power'][battery['GAUGES'][1]].update(energy_now='30000000'), 'meter gap'),
+            (lambda r: r[-2]['power']['ADP1'].update(online='1'), 'flagged cycle'),
+        ]:
+            rows = deepcopy(original)
+            change(rows)
+            self.save_second(b, rows)
+            with self.assertRaisesRegex(ValueError, reason):
+                api['compare'](a, b)
 
     def test_cli_refuses_unprivileged_review(self):
         with patch('os.geteuid', return_value=1000), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as rc:
