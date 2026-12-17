@@ -187,7 +187,7 @@ Gen 52 裸机回执的五次 BAT1 `energy_now` 调用依次耗时 **3.504 / 3.47
 
 ### Gen 55 裸机夜：先核对，再由机主启动
 
-[专用入口](../scripts/denali-gen55-night.py)调用原有[配对采集器](../scripts/denali-battery-cycle.py)，不沿用 Gen 52 私有启动器、计数或脚本。**只在机主正常重启并验收 Gen 55 之后**使用。开始前确认解锁、桌面、存储、音频、无线和触控正常，已备妥回退。脚本不能替代这些验收。
+[专用入口](../scripts/denali-gen55-night.py)调用原有[配对采集器](../scripts/denali-battery-cycle.py)，不沿用 Gen 52 私有启动器、计数或脚本。**只在机主正常重启并验收 Gen 55 之后**使用。开始前确认解锁、桌面、存储、音频、无线和触控正常，已备妥回退。脚本不能替代这些验收。另记当前主题与[清醒跨屏对照](denali-oled-resume-candidate.md#cursor-crossing-while-awake)是否仍生效，两晚保持一致。核对码不覆盖 Niri 会话的临时重载。
 
 在 Surface 的 **Bash** 中从消费端锁定的只读源码取脚本，先做一次只读核对。无需 Key，无需提前开服务。源尚未缓存时先按仓库锁获取，不能回退到别处的旧脚本。
 

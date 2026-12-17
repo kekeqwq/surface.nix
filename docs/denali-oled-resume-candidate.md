@@ -207,6 +207,42 @@ unlock, the dead-locker warning and recovery; do not keep the lid-closed
 OLED on, remove the lock or hide persistent errors to mask the flash. The
 non-red cursor crossing flicker is separate.
 
+## Cursor crossing while awake
+
+2026-12-17, Gen 55 (`flakes` `48ac41c`), AC, Niri 26.04, both outputs
+enabled. The owner still saw flicker moving from the dummy DP-2 to the
+OLED. Niri's cached layout showed eDP-1 at (0,0), 2880×1920 at 120 Hz,
+scale 2; DP-2 at (1440,0), 1920×1080 at 60 Hz, scale 1. Both normal, VRR
+off. One DRM software-state snapshot showed a 512×512 linear AR24 plane
+above the internal XR24 primary. It was absent in another **before**
+the change. Snapshots cannot identify a particular bad frame.
+
+In the same session, load the same dark configuration with only
+`debug.disable-cursor-plane` enabled. In `src/backend/tty.rs` this removes
+`ALLOW_CURSOR_PLANE_SCANOUT`, independently of the direct scanout and VRR
+flags. Smithay `ff5fa7df392c` then declines `try_assign_cursor_plane()`.
+Niri logged the reload without a service restart. Geometry and rates were
+unchanged; a later snapshot showed only the two primaries. Asked to repeat
+the crossing five times, the owner reported no more flicker. No captured
+pixels, input events, mode change, suspend or reverse challenge. This is
+an observed workaround, not proof of a DPU or compositor root cause.
+
+The host-only change in `flakes` `cbbe0ccb36b967b67483dfbe588aa06793cec441`
+uses `my.desktop.niri.extraConfig` for both themes. Reproduce the build
+from that checkout with `nix build --no-link --max-jobs 1 --cores 2
+.#checks.aarch64-linux.surface-boundaries`. Both validated configs matched
+the Gen 55 comparison builds byte for byte; only the dark variant was
+visually tested. SHA-256 of the generated KDL:
+
+- dark: `43961c25f406dcbcc341a88319c7e6be731cab6da959b647a9bb43d0128994c9`
+- light: `5877b6bea673699202aa0167450a6977cd54da6cf76afa565f764db5d87705f3`
+
+The session reload does not change the installed generation. Record the
+active variant for any battery comparison; the Gen 55 review code does
+not identify transient compositor settings. Recheck both themes after
+normal deployment. Compositing the pointer may cost redraws while moving;
+no awake or sleep power effect was measured.
+
 ## A separate, verified defect: a lock can be released by a skipped redraw
 
 Found 2026-12-17 while reading the resume path. This is **not** the red flash
