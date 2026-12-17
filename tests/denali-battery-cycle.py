@@ -20,6 +20,19 @@ preflight, stability, replay = (api[k] for k in ('preflight', 'stability', 'repl
 PCIE_WAKE = {'wlan_port': 'disabled', 'wlan': 'disabled', 'nvme_port': 'enabled', 'nvme': 'disabled'}
 
 
+DP_CONTROL = {'ae90000': 'auto', 'ae98000': 'auto'}
+
+
+def add_dp_pm(row):
+    row['policy']['dp_control'] = DP_CONTROL.copy()
+    row['dp_runtime'] = {}
+    for host in DP_CONTROL:
+        status = 'suspended' if host == 'ae90000' else 'active'
+        row['dp_runtime'][host] = {'status': status, 'mono_s': row['mono_s'] + 0.1, 'boot_s': row['boot_s'] + 0.1,
+                                   'read_s': 0.002, 'active_ms': 0, 'suspended_ms': 0,
+                                   status + '_ms': int(row['mono_s'] * 1000) - 500}
+
+
 def usb_settings():
     # The xHCI instance number and bus IDs are observations, not port IDs.
     return {host: {'control': 'on',
@@ -70,7 +83,8 @@ def sample(kind, boot, mono, energy, cycles):
 
 def extend_sleep(rows, extra_s):
     for row in rows[4:]:
-        for obj in [row, *row['firmware'].values(), *(row['power'][name] for name in api['GAUGES'])]:
+        for obj in [row, *row['firmware'].values(), *row.get('dp_runtime', {}).values(),
+                    *(row['power'][name] for name in api['GAUGES'])]:
             obj['boot_s'] += extra_s
         for field in ('Last Exited At', 'Accumulated Duration'):
             row['firmware']['apss']['fields'][field] += round(api['TICKS_PER_S'] * extra_s)
@@ -466,6 +480,129 @@ class BatteryCycle(unittest.TestCase):
         rows = dp2_receipt()
         rows[4]['ucsi_sinks']['ucsi-source-psy-controller.2'] = '1'
         self.assertFalse(replay(rows)['gauges'])
+
+    def test_dp_only_reads_bound_external_controller_accounting(self):
+        with (tempfile.TemporaryDirectory() as tmp, patch('time.monotonic', return_value=50.002),
+              patch.dict(api['dp_pm'].__globals__, SYS=Path(tmp), clock=lambda: {'boot_s': 50, 'mono_s': 50})):
+            root = Path(tmp)
+            platform = root / 'bus/platform'
+            driver = platform / 'drivers/msm-dp-display'
+            driver.mkdir(parents=True)
+            (platform / 'devices').mkdir()
+            self.assertEqual(api['dp_pm'](), (dict.fromkeys(DP_CONTROL), dict.fromkeys(DP_CONTROL)))
+            reads = Mock(wraps=api['read'])
+            paths = set()
+            for addr in (*DP_CONTROL, 'aea0000'):
+                dev = root / 'devices/platform/soc@0/ae00000.display-subsystem' / f'{addr}.displayport-controller'
+                node = root / 'firmware/devicetree/base/soc@0/display-subsystem@ae00000' / f'displayport-controller@{addr}'
+                (dev / 'power').mkdir(parents=True)
+                node.mkdir(parents=True)
+                (node / 'compatible').write_bytes(b'qcom,x1e80100-dp\0')
+                (dev / 'of_node').symlink_to(node)
+                (dev / 'driver').symlink_to(driver)
+                alias = platform / 'devices' / dev.name
+                alias.symlink_to(dev)
+                if addr not in DP_CONTROL:
+                    continue
+                selected = dev, node, alias
+                for name, val in {'control': 'auto', 'runtime_active_time': '399', 'runtime_suspended_time': '30566',
+                                  'runtime_status': 'suspended'}.items():
+                    path = dev / 'power' / name
+                    path.write_text(val + '\n')
+                    paths.add(path)
+            with patch.dict(api['dp_pm'].__globals__, read=reads):
+                controls, samples = api['dp_pm']()
+            self.assertEqual({c.args[0] for c in reads.call_args_list}, paths)
+            self.assertEqual(reads.call_count, 8)
+            self.assertEqual(controls, DP_CONTROL)
+            self.assertEqual(samples['ae90000']['active_ms'], 399)
+            self.assertEqual(samples['ae98000']['suspended_ms'], 30566)
+            with patch.dict(api['snapshot'].__globals__, policy=dict, read=lambda p: reads(p) if root in p.parents else None):
+                result = api['snapshot']('check')
+                self.assertEqual(result['policy']['dp_control'], DP_CONTROL)
+                self.assertEqual(result['dp_runtime']['ae98000']['status'], 'suspended')
+                self.assertTrue(api['timely'](result, result['dp_runtime']['ae90000']))
+            dev, node, alias = selected
+            for link in (dev / 'driver', dev / 'of_node', alias):
+                dest = link.readlink()
+                link.unlink()
+                link.symlink_to(root)
+                self.assertIsNone(api['dp_pm']()[0]['ae98000'])
+                link.unlink()
+                link.symlink_to(dest)
+            (dev / 'power/runtime_status').write_text('private')
+            (dev / 'power/runtime_suspended_time').write_text('-3')
+            (dev / 'power/runtime_active_time').unlink()
+            controls, samples = api['dp_pm']()
+            self.assertEqual(controls, DP_CONTROL)
+            for key in ('status', 'suspended_ms', 'active_ms'):
+                self.assertIsNone(samples['ae98000'][key])
+            (node / 'compatible').write_bytes(b'qcom,x1e80100-dp-extra\0')
+            self.assertIsNone(api['dp_pm']()[1]['ae98000'])
+
+    def test_dp_deltas_only_for_adjacent_awake_snapshots(self):
+        for make in (receipt, dp2_receipt):
+            rows = make()
+            old = replay(rows)
+            self.assertNotIn('dp_awake', old)
+            for row in [*rows[:2], *rows[-3:]]:
+                add_dp_pm(row)
+            # No assertion that a disconnected card has to be runtime suspended.
+            rows[1]['dp_runtime']['ae98000']['status'] = 'suspending'
+            report = replay(rows)
+            self.assertEqual(report.pop('dp_control_before'), DP_CONTROL)
+            pairs = report.pop('dp_awake')
+            self.assertEqual(report, old)
+            self.assertEqual(list(pairs), ['settling_to_before', 'first-resume_to_resume-plus-30s',
+                                           'resume-plus-30s_to_resume-plus-60s'])
+            before = pairs['settling_to_before']
+            self.assertEqual(before['ae98000']['active_delta_ms'], 60000)
+            self.assertEqual(before['ae98000']['status'], ['active', 'suspending'])
+            self.assertEqual(before['ae90000']['active_delta_ms'], 0)
+            self.assertEqual(before['ae90000']['suspended_delta_ms'], 60000)
+            self.assertAlmostEqual(before['ae90000']['elapsed_ms_range'][0], 59998)
+            self.assertAlmostEqual(before['ae90000']['elapsed_ms_range'][1], 60002)
+            for item in list(pairs.values())[1:]:
+                self.assertEqual(item['ae98000']['active_delta_ms'], 30000)
+                self.assertEqual(item['ae98000']['suspended_delta_ms'], 0)
+            self.assertIsNone(api['dp_awake'](rows[1], rows[4], 'ae90000'))
+            for change in ({'boot_id': 'other'}, {'counters': {}}, {'attachments': ['new']}, {'boot_s': 101}):
+                self.assertIsNone(api['dp_awake'](rows[0], rows[1] | change, 'ae90000'))
+            # Separate millisecond floors can add almost 2 ms; more is not
+            # credible, while disabled accounting need not fill the interval.
+            with patch.dict(rows[1]['dp_runtime']['ae98000'], active_ms=98500, suspended_ms=100):
+                item = replay(rows)['dp_awake']['settling_to_before']['ae98000']
+                self.assertEqual(item['active_delta_ms'] + item['suspended_delta_ms'], 59100)
+
+    def test_dp_inconsistent_missing_and_error_evidence(self):
+        rows = receipt()
+        for row in [*rows[:2], *rows[-3:]]:
+            add_dp_pm(row)
+        host = 'ae98000'
+        for control in (None, {}, DP_CONTROL | {host: 'bad'}, DP_CONTROL | {'extra': 'auto'}):
+            with patch.dict(rows[1]['policy'], dp_control=control):
+                self.assertIn('policy:dp_control', preflight(rows[1]))
+        with patch.dict(rows[0]['policy']['dp_control'], ae90000='on'):
+            self.assertIn('not_one_stable_awake_minute', stability(*rows[:2]))
+        sample = rows[1]['dp_runtime'][host]
+        for change in ({'active_ms': -1}, {'active_ms': 10}, {'active_ms': True}, {'active_ms': 2 ** 64},
+                       {'suspended_ms': 10}, {'suspended_ms': '0'}, {'active_ms': None},
+                       {'read_s': -1}, {'read_s': 1.1}, {'mono_s': float('nan')}, {'boot_s': 100.15},
+                       {'mono_s': 104, 'boot_s': 104}, {'read_s': False}):
+            with patch.dict(sample, change):
+                self.assertIsNone(replay(rows)['dp_awake']['settling_to_before'][host], change)
+        with patch.dict(sample, status='error'):
+            self.assertEqual(replay(rows)['flags'], ['before:dp_runtime_error'])
+        with patch.dict(sample, status='private'):
+            self.assertNotIn('private', json.dumps(replay(rows)))
+        with patch.dict(rows[5], dp_runtime=None):
+            report = replay(rows)
+            self.assertIsNone(report['dp_awake']['first-resume_to_resume-plus-30s'][host])
+            self.assertIsNone(report['dp_awake']['resume-plus-30s_to_resume-plus-60s'][host])
+            self.assertEqual(report['flags'], [])
+        for row in rows[-3:]:
+            with patch.dict(row['policy'], dp_control={}):
+                self.assertIn(row['kind'] + ':dp_control_changed_or_missing', replay(rows)['flags'])
 
     def test_usb_bound_chains_only_and_no_peripheral_pm_reads(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(api['usb_pm'].__globals__, SYS=Path(tmp)):

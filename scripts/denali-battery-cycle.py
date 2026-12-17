@@ -16,6 +16,7 @@ import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime
+from itertools import pairwise
 from pathlib import Path
 
 readout = runpy.run_path(str(Path(__file__).with_name('denali-suspend-readout.py')))
@@ -31,7 +32,8 @@ LOGIND = 'systemd-logind.service'
 JOURNAL_SOURCES = ['_TRANSPORT=kernel', 'SYSLOG_FACILITY=0', '+', '_TRANSPORT=journal',
                    '_SYSTEMD_UNIT=' + LOGIND, 'MESSAGE_ID=' + POWER_KEY_ID]
 JOURNAL_FIELDS = ('MESSAGE', '_BOOT_ID', '__MONOTONIC_TIMESTAMP', '__REALTIME_TIMESTAMP')
-REVIEW_KEYS = ('boot_id', 'booted', 'current', 'kernel', 'counters', 'policy')
+BOOT_KEYS = ('boot_id', 'booted', 'current', 'kernel', 'counters')
+REVIEW_KEYS = (*BOOT_KEYS, 'policy')
 TOPOLOGY_KEYS = ('usb', 'displays', 'enabled', 'typec', 'attachments', 'ucsi_sinks', 'port1_power_role')
 
 
@@ -166,6 +168,74 @@ def known_usb_pm(row):
     return True
 
 
+# The two external DP controllers, not the internal panel or DRM card numbers.
+DP_HOSTS = ('ae90000', 'ae98000')
+
+
+def dp_pm():
+    """Only driver-core files. Never probe the sink or request a modeset."""
+    controls, samples = dict.fromkeys(DP_HOSTS), dict.fromkeys(DP_HOSTS)
+    for addr in DP_HOSTS:
+        dev = SYS / 'devices/platform/soc@0/ae00000.display-subsystem' / f'{addr}.displayport-controller'
+        node = SYS / 'firmware/devicetree/base/soc@0/display-subsystem@ae00000' / f'displayport-controller@{addr}'
+        try:
+            if (dev.is_symlink() or not dev.samefile(SYS / 'bus/platform/devices' / dev.name)
+                    or not (dev / 'driver').samefile(SYS / 'bus/platform/drivers/msm-dp-display')
+                    or not (dev / 'of_node').samefile(node)
+                    or (node / 'compatible').read_bytes() != b'qcom,x1e80100-dp\0'):
+                continue
+        except OSError:
+            continue
+        power = dev / 'power'
+        control = read(power / 'control')
+        controls[addr] = control if control in ('on', 'auto') else None
+        stamp = clock()
+        state = read(power / 'runtime_status')
+        stamp['status'] = state if state in RUNTIME else None
+        for key in ('active', 'suspended'):
+            value = read(power / f'runtime_{key}_time')
+            stamp[key + '_ms'] = int(value) if re.fullmatch(r'[0-9]{1,14}', value or '') else None
+        samples[addr] = {**stamp, 'read_s': time.monotonic() - stamp['mono_s']}
+    return controls, samples
+
+
+def known_dp_control(policy):
+    controls = policy.get('dp_control')
+    return (isinstance(controls, dict) and controls.keys() == set(DP_HOSTS)
+            and all(v in ('on', 'auto') for v in controls.values()))
+
+
+def dp_sample(row, addr):
+    data = row.get('dp_runtime')
+    return data[addr] if isinstance(data, dict) and isinstance(data.get(addr), dict) else {}
+
+
+def dp_awake(first, last, addr):
+    # rc4 counts non-RPM_SUSPENDED time (including transitions) as active,
+    # skips disabled periods, and floors each counter separately to ms.
+    if (not first.get('boot_id') or not known_dp_control(first.get('policy', {}))
+            or abs((last['boot_s'] - first['boot_s']) - (last['mono_s'] - first['mono_s'])) > 0.01
+            or first['policy']['dp_control'] != last.get('policy', {}).get('dp_control')
+            or any(first.get(k) != last.get(k) for k in (*BOOT_KEYS, *TOPOLOGY_KEYS))):
+        return None
+    a, b = (dp_sample(row, addr) for row in (first, last))
+    fields = ('active_ms', 'suspended_ms')
+    for row, item in ((first, a), (last, b)):
+        if (any(type(item.get(k)) not in (int, float) or not 0 <= item[k] < 1e11
+                for k in ('mono_s', 'boot_s', 'read_s')) or not timely(row, item)
+                or any(type(item.get(k)) is not int or item[k] < 0 for k in fields)
+                or sum(item[k] for k in fields) > (item['mono_s'] + item['read_s']) * 1000 + 1):
+            return None
+    gap = b['mono_s'] - a['mono_s']
+    lo, hi = 1000 * (gap - a['read_s']), 1000 * (gap + b['read_s'])
+    active, suspended = (b[k] - a[k] for k in fields)
+    if (lo <= 0 or abs(b['boot_s'] - a['boot_s'] - gap) > 0.01
+            or min(active, suspended) < 0 or active + suspended > hi + 2):
+        return None
+    return {'elapsed_ms_range': [lo, hi], 'active_delta_ms': active, 'suspended_delta_ms': suspended,
+            'status': [s.get('status') if s.get('status') in RUNTIME else None for s in (a, b)]}
+
+
 def policy():
     # Inspect the actual suspend unit, not just the release suffix or a flake input.
     unit = subprocess.check_output(['systemctl', 'show', 'systemd-suspend.service',
@@ -229,6 +299,7 @@ def snapshot(kind, *, dp2_only=False):
     # Runtime status can change even between consecutive reads. It is not
     # a policy setting, a PM callback trace or a measurement during sleep.
     row['policy']['usb_pm'], row['usb_runtime_status'] = usb_pm(row['usb'])
+    row['policy']['dp_control'], row['dp_runtime'] = dp_pm()
     if dp2_only:
         row['requested_topology'] = 'dp2-only'
         row['port1_power_role'] = read(SYS / 'class/typec/port1/power_role')
@@ -370,6 +441,8 @@ def preflight(row, *, dp2_only=False):
         errors.append('policy:pcie_wake')
     if 'usb_pm' in row.get('policy', {}) and not known_usb_pm(row):
         errors.append('policy:usb_pm')
+    if 'dp_control' in row.get('policy', {}) and not known_dp_control(row['policy']):
+        errors.append('policy:dp_control')
     for mode in MODES:
         if not valid_counter(counter_fields(row, mode)) or not timely(row, row['firmware'][mode]):
             errors.append('firmware:' + mode)
@@ -562,7 +635,7 @@ def replay(rows):
         if after.get(key) != before.get(key):
             flags.append(key + ':changed')
     policy_before = before.get('policy', {})
-    for field in ('pcie_wake', 'usb_pm'):
+    for field in ('pcie_wake', 'usb_pm', 'dp_control'):
         if field in policy_before:
             for row in (after, *later):
                 if row.get('policy', {}).get(field) != policy_before[field]:
@@ -589,6 +662,18 @@ def replay(rows):
               'firmware': counters, 'flags': flags, 'gauges': {}, 'follow_up': []}
     if known_pcie_wake(policy_before):
         report['pcie_wake_before'] = policy_before['pcie_wake']
+    if known_dp_control(policy_before):
+        report['dp_control_before'] = policy_before['dp_control']
+        report['dp_awake'] = {}
+        for row in (stable, before, after, *later):
+            if row and any(dp_sample(row, addr).get('status') == 'error' for addr in DP_HOSTS):
+                flags.append(row['kind'] + ':dp_runtime_error')
+        # Never take a delta through system suspend. Compare consecutive
+        # snapshots of the settling minute and of the follow-up separately.
+        for a, b in [(stable, before), *pairwise([after, *later])]:
+            if a:
+                report['dp_awake'][a['kind'] + '_to_' + b['kind']] = {
+                    addr: dp_awake(a, b, addr) for addr in DP_HOSTS}
     if known_usb_pm(before):
         settings = policy_before['usb_pm']
         report['usb_pm_before'] = settings
@@ -636,7 +721,7 @@ def replay(rows):
             data['interval_mean_W'] = drop * 0.0036 / seconds
     for r, target in zip(later, (30, 60)):
         seconds, _, additional_sleep = elapsed(after, r)
-        if (any(r[k] != after[k] for k in ('boot_id', 'current', 'booted', 'kernel', 'counters'))
+        if (any(r[k] != after[k] for k in BOOT_KEYS)
                 or abs(seconds - target) > 5 or abs(additional_sleep) > 0.01):
             raise ValueError('follow-up includes another sleep, wrong timing or changed boot')
         errors = battery_errors(r, require_ucsi=require_ucsi)

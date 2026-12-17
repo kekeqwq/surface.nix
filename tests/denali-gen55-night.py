@@ -44,6 +44,7 @@ class Night(unittest.TestCase):
         self.enterContext(patch.dict(api['gen55'], snapshot=lambda: self.facts, read=self.read_cache, GEN55=profile))
         self.row = fixtures['receipt']()[0]
         fixtures['add_usb_pm'](self.row)
+        fixtures['add_dp_pm'](self.row)
         self.row['policy']['bat1_cache_ms'] = '1000'
         self.row['policy']['pcie_wake'] = fixtures['PCIE_WAKE'].copy()
         self.enterContext(patch.dict(battery, snapshot=lambda kind: self.row))
@@ -92,6 +93,47 @@ class Night(unittest.TestCase):
                   self.assertRaisesRegex(ValueError, 'BAT1 cache time')):
                 review()
         self.read_cache.assert_not_called()
+
+    def test_dp_control_not_status_or_accounting_binds_review(self):
+        initial = code(review()[0])
+        self.row['dp_runtime']['ae98000'].update(status='suspended', active_ms=0)
+        self.assertEqual(code(review()[0]), initial)
+        desc = api['describe'](*review())
+        self.assertEqual(desc['dp_control'], fixtures['DP_CONTROL'])
+        self.assertEqual(desc['dp_runtime_status']['ae98000'], 'suspended')
+        with patch.dict(self.row['policy']['dp_control'], ae90000='on'):
+            self.assertNotEqual(code(review()[0]), initial)
+        del self.row['policy']['dp_control']
+        with self.assertRaisesRegex(ValueError, 'external DP'):
+            review()
+
+    def test_dp_controls_constant_but_two_nights_report_separate_awake_intervals(self):
+        a, b, rows = self.second_cycle(reboot=True)
+        samples = [*rows[:2], *rows[-3:]]
+        for row in samples:
+            sample = row['dp_runtime']['ae98000']
+            sample.update(suspended_ms=sample['active_ms'], active_ms=0, status='suspended')
+        self.save_second(b, rows)
+        result = api['compare'](a, b)
+        self.assertEqual(result['dp_control'], fixtures['DP_CONTROL'])
+        self.assertEqual([s['dp_awake']['settling_to_before']['ae98000']['active_delta_ms']
+                          for s in result['cycles']], [60000, 0])
+        with patch.dict(samples[2]['dp_runtime']['ae98000'], status='error'):
+            self.save_second(b, rows)
+            with self.assertRaisesRegex(ValueError, 'flagged cycle'):
+                api['compare'](a, b)
+        for i, row in enumerate(samples):
+            row['policy']['dp_control']['ae90000'] = 'on'
+            if i in (1, 4):
+                self.save_second(b, rows)
+                with self.assertRaisesRegex(ValueError, 'flagged cycle' if i == 1 else 'different system'):
+                    api['compare'](a, b)
+        for row in samples:
+            del row['policy']['dp_control']
+        self.save_second(b, rows)
+        self.assertNotIn('dp_awake', replay(b))
+        with self.assertRaisesRegex(ValueError, 'unknown wake'):
+            api['compare'](a, b)
 
     def test_usb_policy_required_for_review_but_not_runtime_status(self):
         initial = code(review()[0])
@@ -185,6 +227,7 @@ class Night(unittest.TestCase):
         fixtures['extend_sleep'](rows, 27000)
         for row in [*rows[:2], *rows[4:]]:
             fixtures['add_usb_pm'](row)
+            fixtures['add_dp_pm'](row)
             row['policy']['bat1_cache_ms'] = '1000'
             row['policy']['pcie_wake'] = fixtures['PCIE_WAKE'].copy()
         for idx, row in enumerate(rows[4:]):
@@ -251,7 +294,8 @@ class Night(unittest.TestCase):
                 row['boot_id'] = 'new-boot'
             else:
                 row['counters']['success'] = str(int(row['counters']['success']) + 1)
-                for obj in [row, *row['firmware'].values(), *(row['power'][g] for g in battery['GAUGES'])]:
+                for obj in [row, *row['firmware'].values(), *row['dp_runtime'].values(),
+                            *(row['power'][g] for g in battery['GAUGES'])]:
                     obj['mono_s'] += 500
                     obj['boot_s'] += 500 + 28800
                 for mode, counter in row['firmware'].items():

@@ -65,6 +65,8 @@ def review():
         raise ValueError('PCIe wake permissions unavailable; check both ports and endpoints')
     if not battery['known_usb_pm'](row):
         raise ValueError('USB power policy or lid wake unavailable; check both controllers, xHCI, root hubs and gpio-keys')
+    if not battery['known_dp_control'](row['policy']):
+        raise ValueError('external DP runtime policy unavailable; check both msm-dp-display controllers')
     data = {'generation': 55, 'baseline': {k: row[k] for k in IDENTITY},
             'scripts_sha256': source_hashes(),
             'charge_threshold_cache_pct': charge_cache(), 'charge_history': HISTORY}
@@ -79,7 +81,8 @@ def describe(data, row, notes):
             'counters': row['counters'], 'notes': notes, 'charge_history': data['charge_history'],
             'bat1_cache_ms': int(row['policy']['bat1_cache_ms']), 'pcie_wake': row['policy']['pcie_wake'],
             'usb_pm': row['policy']['usb_pm'], 'pre_suspend_wake': row['policy']['wake'],
-            'usb_runtime_status': row.get('usb_runtime_status'),
+            'usb_runtime_status': row.get('usb_runtime_status'), 'dp_control': row['policy']['dp_control'],
+            'dp_runtime_status': {addr: battery['dp_sample'](row, addr).get('status') for addr in battery['DP_HOSTS']},
             'charge_threshold_cache_pct': data['charge_threshold_cache_pct'], 'gauges': gauges,
             'online': {k: row['power'][k]['online'] for k in battery['INPUTS']},
             'bare_preflight_errors_now': battery['preflight'](row)}
@@ -157,7 +160,7 @@ def comparison_input(path):
     wake = policy.pop('wake')
     resumed = {**policy, 'wake': first['policy']['wake']}
     if (policy.get('bat1_cache_ms') != BAT1_CACHE_MS or not battery['known_pcie_wake'](policy)
-            or not battery['known_usb_pm'](before)
+            or not battery['known_usb_pm'](before) or not battery['known_dp_control'](policy)
             or any(r['policy'] != resumed for r in (first, p30, p60))):
         raise ValueError('unknown wake permissions or changed resume policy')
     common = {'system': start['current'], 'policy': policy, 'keyboard_reported': report['keyboard_reported'],
@@ -183,7 +186,7 @@ def comparison_input(path):
                         'read_ms': [1000 * m['read_s'] for m in (a, b)],
                         'budget_for_actual_sleep': margins,
                         'extra_drop_since_first_uWh': {'30s': levels[0] - levels[1], '60s': levels[0] - levels[2]}},
-               'wake_before': wake, 'usb_runtime_status': report['usb_runtime_status'],
+               'wake_before': wake, 'usb_runtime_status': report['usb_runtime_status'], 'dp_awake': report['dp_awake'],
                'qcom_diagnostic': report['gauges']['qcom-battmgr-bat'],
                'pmic_minus_sam_uWh': report['pmic_minus_sam_uWh'], 'cycle_flags': report['flags']}
     return common, start, p60, summary
@@ -208,7 +211,7 @@ def compare(earlier, later):
     return {'generation': 55, 'same_boot': same_boot, 'keyboard_reported': a['keyboard_reported'],
             'charge_history': HISTORY, 'charge_threshold_cache_pct': a['charge_threshold_cache_pct'],
             'bat1_cache_ms': int(a['policy']['bat1_cache_ms']), 'pcie_wake': a['policy']['pcie_wake'],
-            'usb_pm': a['policy']['usb_pm'], 'cycles': [first, second]}
+            'usb_pm': a['policy']['usb_pm'], 'dp_control': a['policy']['dp_control'], 'cycles': [first, second]}
 
 
 def main(argv=None):
