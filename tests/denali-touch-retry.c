@@ -16,6 +16,11 @@ struct g6ts {
 	struct delayed_work recovery_work;
 	struct drm_panel_follower follower;
 	struct denali_panel_retry panel;
+#ifdef TEST_LID
+	struct input_handler lid;
+	struct input_handle lid_handle;
+	bool lid_registered, lid_eligible;
+#endif
 	bool io_lock, panel_lock, stopping, mode_enabled;
 	bool fatal_transport_error, resume_before_heat, a1_no_first_reply;
 	unsigned recovery_fail_streak, recovery_failures, recovery_successes;
@@ -183,6 +188,10 @@ static void reblank_and_pause(void)
 	assert(!queued(&ts) && ts.mode_enabled && starts == 3);
 }
 
+#ifdef TEST_LID
+static void lid_cases(void);
+#endif
+
 int main(void)
 {
 	unsigned stale = 0, total = 0;
@@ -206,5 +215,8 @@ int main(void)
 	}
 	printf("A1 claim=%d: %u/%u orders dispatched stale work; simulated, not a frequency\n",
 	       CLAIM, stale, total);
+#ifdef TEST_LID
+	lid_cases();
+#endif
 	return 0;
 }

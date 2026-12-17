@@ -1,0 +1,139 @@
+--- a/mshw0485_touch.c
++++ b/mshw0485_touch.c
+@@ -18,6 +18,8 @@
+ #include <linux/math64.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
+ #include <linux/pm.h>
+ #include <linux/property.h>
+ #include <linux/regulator/consumer.h>
+@@ -323,6 +325,10 @@
+ 	struct drm_panel_follower follower;
+ 	spinlock_t panel_lock;
+ 	struct denali_panel_retry panel;
++	struct input_handler lid;
++	struct input_handle lid_handle;
++	bool lid_registered;
++	bool lid_eligible;
+ 	bool resume_before_heat;
+ 	bool a1_no_first_reply;
+ 	int last_host_fault;
+@@ -2820,26 +2826,30 @@
+ 	return ret;
+ }
+ 
++#include "denali-lid-retry.h"
++
+ /* DRM holds its follower mutex here. Never wait for SPI or take io_lock. */
+ static int g6ts_panel_enabled(struct drm_panel_follower *follower)
+ {
+ 	struct g6ts *ts = container_of(follower, struct g6ts, follower);
+-
+-	spin_lock(&ts->panel_lock);
++	unsigned long flags;
++
++	spin_lock_irqsave(&ts->panel_lock, flags);
+ 	if (denali_panel_event(&ts->panel, true))
+ 		schedule_delayed_work(&ts->recovery_work,
+ 				      msecs_to_jiffies(G6TS_RECOVERY_RETRY_MS));
+-	spin_unlock(&ts->panel_lock);
++	spin_unlock_irqrestore(&ts->panel_lock, flags);
+ 	return 0;
+ }
+ 
+ static int g6ts_panel_disabling(struct drm_panel_follower *follower)
+ {
+ 	struct g6ts *ts = container_of(follower, struct g6ts, follower);
+-
+-	spin_lock(&ts->panel_lock);
++	unsigned long flags;
++
++	spin_lock_irqsave(&ts->panel_lock, flags);
+ 	denali_panel_event(&ts->panel, false);
+-	spin_unlock(&ts->panel_lock);
++	spin_unlock_irqrestore(&ts->panel_lock, flags);
+ 	return 0;
+ }
+ 
+@@ -2850,9 +2860,11 @@
+ 
+ static void g6ts_panel_pause(struct g6ts *ts, bool paused)
+ {
+-	spin_lock(&ts->panel_lock);
++	unsigned long flags;
++
++	spin_lock_irqsave(&ts->panel_lock, flags);
+ 	denali_panel_pause(&ts->panel, paused);
+-	spin_unlock(&ts->panel_lock);
++	spin_unlock_irqrestore(&ts->panel_lock, flags);
+ }
+ 
+ static void g6ts_recovery_work(struct work_struct *work)
+@@ -2860,18 +2872,25 @@
+ 	struct g6ts *ts = container_of(to_delayed_work(work), struct g6ts,
+ 				      recovery_work);
+ 	bool retry = false, gated, dispatch, parked = false;
++	unsigned long flags;
+ 	int ret;
+ 
+ 	mutex_lock(&ts->io_lock);
+-	spin_lock(&ts->panel_lock);
++	if (ts->lid_registered && ts->lid_eligible &&
++	    input_handler_for_each_handle(&ts->lid, ts, g6ts_lid_hold)) {
++		mutex_unlock(&ts->io_lock);
++		return;
++	}
++	spin_lock_irqsave(&ts->panel_lock, flags);
+ 	gated = ts->panel.pending;
+ 	dispatch = denali_panel_begin(&ts->panel);
+-	spin_unlock(&ts->panel_lock);
++	spin_unlock_irqrestore(&ts->panel_lock, flags);
+ 	if (ts->stopping || !dispatch) {
+ 		mutex_unlock(&ts->io_lock);
+ 		return;
+ 	}
+ 
++	ts->lid_eligible = false;
+ 	ts->mode_enabled = false;
+ 	g6ts_release_contacts(ts);
+ 	if (gated)
+@@ -2892,14 +2911,17 @@
+ 		retry = !ts->fatal_transport_error &&
+ 			ts->recovery_fail_streak < G6TS_RECOVERY_LIMIT;
+ 		if (retry) {
+-			spin_lock(&ts->panel_lock);
++			spin_lock_irqsave(&ts->panel_lock, flags);
+ 			retry = denali_panel_retry_now(&ts->panel,
+ 					ts->resume_before_heat && ts->a1_no_first_reply);
++			/* Only the final retry after two consecutive eligible A1 misses. */
++			ts->lid_eligible = gated && ts->panel.pending &&
++				ts->recovery_fail_streak + 1 == G6TS_RECOVERY_LIMIT;
+ 			parked = ts->panel.pending && !retry;
+ 			if (retry)
+ 				schedule_delayed_work(&ts->recovery_work,
+ 					msecs_to_jiffies(G6TS_RECOVERY_RETRY_MS));
+-			spin_unlock(&ts->panel_lock);
++			spin_unlock_irqrestore(&ts->panel_lock, flags);
+ 		}
+ 		dev_warn(&ts->spi->dev,
+ 			 "touch controller initialization failed stage=%s ret=%d failures=%llu%s\n",
+@@ -3031,6 +3053,8 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* No fallible probe steps after optional observer registration. */
++	g6ts_lid_register(ts, pm_mode);
+ 	g6ts_clear_last_response(ts);
+ 	schedule_delayed_work(&ts->recovery_work,
+ 			      msecs_to_jiffies(G6TS_RECOVERY_DELAY_MS));
+@@ -3054,6 +3078,8 @@
+ 	if (was_active && !ts->fatal_transport_error)
+ 		(void)g6ts_hidspi_set_power_locked(ts, HIDSPI_OFF);
+ 	mutex_unlock(&ts->io_lock);
++	if (ts->lid_registered)
++		input_unregister_handler(&ts->lid);
+ 	(void)g6ts_power_off(ts);
+ }
+ 

@@ -627,6 +627,10 @@
           echo '4baa736221a953dff6dec55e19768f9e200f9e9d53470d4e1e53e295265813f3  mshw0485_touch.c' | sha256sum -c -
         '';
       });
+      touchRetryChecks = pkgs.callPackage ./pkgs/denali-touch-retry-check.nix {
+        kernel = mainlineDailyKernel;
+        inherit touchPanelRetry touchPen;
+      };
       penIptsd = pkgs.callPackage ./pkgs/denali-pen-iptsd.nix { };
       mkPanelDtbs = dtbs: pkgs.callPackage ./pkgs/denali-touch-panel-dtb.nix { inherit dtbs; };
       touchDtbs = pkgs.callPackage ./pkgs/denali-touch-dtb-candidate.nix {
@@ -1303,10 +1307,8 @@
             grep -Fx 'of:N*T*Cqcom,adreno-gmu' aliases
             touch "$out"
           '';
-        denali-touch-retry-claim = pkgs.callPackage ./pkgs/denali-touch-retry-check.nix {
-          kernel = mainlineDailyKernel;
-          inherit touchPanelRetry touchPen;
-        };
+        denali-touch-retry-claim = touchRetryChecks.claim;
+        denali-touch-lid = touchRetryChecks.lid;
         denali-panel-retry = dailyPkgs.runCommandCC "denali-panel-retry-state" { } ''
           $CC -std=c11 -Wall -Wextra -Werror -include stdbool.h \
             -include ${./pkgs/denali-panel-retry.h} -o check ${./tests/denali-panel-retry.c}
