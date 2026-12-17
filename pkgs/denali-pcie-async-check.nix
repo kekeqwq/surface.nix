@@ -1,5 +1,6 @@
 # Comparison only. No controller PM change is part of a bootable output.
 {
+  fetchurl,
   kernel,
   lib,
   python3,
@@ -7,12 +8,19 @@
 }:
 let
   dwc = "drivers/pci/controller/dwc";
+  # Independent of the WLAN experiment. This upstream fix also affects
+  # the root SSD controller, and must be checked with the unmodified DPM graph.
+  rev = "50844983934e98872a242b471a27e659f8bf7891";
+  skipWalk = fetchurl {
+    name = "${rev}.patch";
+    url = "https://git.kernel.org/pub/scm/linux/kernel/git/pci/pci.git/patch/?id=${rev}";
+    hash = "sha256-y6NNW5GHYGXibSGkQQjAxKo8FhGokqc7jZ/4Gn0iUFs=";
+  };
   objects =
-    variant: hash:
+    variant: hash: patch:
     kernel.overrideAttrs (old: {
-      pname = "denali-pcie-async-${variant}";
-      patches =
-        old.patches ++ lib.optional (variant == "wlan") ./patches/denali-pcie-wlan-async-check.patch;
+      pname = if variant == "aspm" then "denali-pcie-aspm" else "denali-pcie-async-${variant}";
+      patches = old.patches ++ lib.optional (patch != null) patch;
       patchFlags = [
         "-p1"
         "--batch"
@@ -34,9 +42,14 @@ let
         "${dwc}/pcie-qcom.o"
         "${dwc}/pcie-designware-host.o"
       ];
-      postBuild = lib.optionalString (variant == "wlan") ''
-        ${python3}/bin/python3 -IB ${../tests/denali-pcie-async.py} . ${../tests/denali-pcie-async.c}
-      '';
+      postBuild =
+        lib.optionalString (variant == "wlan") ''
+          ${python3}/bin/python3 -IB ${../tests/denali-pcie-async.py} . ${../tests/denali-pcie-async.c}
+        ''
+        + lib.optionalString (variant == "aspm") ''
+          ${python3}/bin/python3 -IB ${../tests/denali-pcie-aspm.py} . \
+            ${kernel.src}/${dwc}/pcie-qcom.c ${../tests/denali-pcie-aspm.c}
+        '';
       installPhase = ''
         mkdir -p "$out" "$dev" "$modules"
         cp "$buildRoot/${dwc}/"pcie-{qcom,designware-host}.o "$out/"
@@ -44,17 +57,26 @@ let
       postInstall = "";
       dontFixup = true;
     });
-  daily = objects "daily" "628ed3acbe38fba04ae12b53791c26fc9912f22fc11349e86686d4406ff891b0";
-  wlan = objects "wlan" "9e9bf23e8c7435fa71a46f1a69d9223f6259a38854c3e02f3f8ce6927ab451cb";
+  daily = objects "daily" "628ed3acbe38fba04ae12b53791c26fc9912f22fc11349e86686d4406ff891b0" null;
+  wlan =
+    objects "wlan" "9e9bf23e8c7435fa71a46f1a69d9223f6259a38854c3e02f3f8ce6927ab451cb"
+      ./patches/denali-pcie-wlan-async-check.patch;
+  aspm = objects "aspm" "85a9538ca0799d0749155c9ccb119b873551ad28c4dcbfbce09738da3b168cac" skipWalk;
+  compare =
+    name: candidate:
+    runCommand "denali-pcie-${name}-comparison" { } ''
+      for variant in ${daily} ${candidate}; do
+        test -s "$variant/pcie-qcom.o"
+        test -s "$variant/pcie-designware-host.o"
+        (cd "$variant" && sha256sum pcie-{qcom,designware-host}.o) >> "$out"
+      done
+      cmp ${daily}/pcie-designware-host.o ${candidate}/pcie-designware-host.o
+      diff=0
+      cmp -s ${daily}/pcie-qcom.o ${candidate}/pcie-qcom.o || diff=$?
+      test "$diff" -eq 1
+    '';
 in
-runCommand "denali-pcie-async-comparison" { } ''
-  for variant in ${daily} ${wlan}; do
-    test -s "$variant/pcie-qcom.o"
-    test -s "$variant/pcie-designware-host.o"
-    (cd "$variant" && sha256sum pcie-{qcom,designware-host}.o) >> "$out"
-  done
-  cmp ${daily}/pcie-designware-host.o ${wlan}/pcie-designware-host.o
-  diff=0
-  cmp -s ${daily}/pcie-qcom.o ${wlan}/pcie-qcom.o || diff=$?
-  test "$diff" -eq 1
-''
+{
+  async = compare "async" wlan;
+  aspm = compare "aspm" aspm;
+}

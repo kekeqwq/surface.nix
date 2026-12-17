@@ -246,6 +246,7 @@
       mainlineDailyKernel = gmuAcWakeBuildOnlyKernel.override { mainlineReleaseSuffix = ""; };
       mainlineDailyPackages = dailyPkgs.linuxPackagesFor mainlineDailyKernel;
       ps883xChecks = pkgs.callPackage ./pkgs/denali-ps883x-check.nix { kernel = mainlineDailyKernel; };
+      pcieChecks = pkgs.callPackage ./pkgs/denali-pcie-async-check.nix { kernel = mainlineDailyKernel; };
       compileGmuObjects = kernel: name: upstream: kernel.overrideAttrs (old: {
         pname = name;
         patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
@@ -1151,8 +1152,8 @@
             python3 -IB ${./tests/denali-pcie-timers.py} ${mainlineDailyKernel.src} \
               ${./pkgs/config-denali-mainline.aarch64} ${./tests/denali-pcie-timers.c} > "$out"
           '';
-        denali-pcie-wlan-async =
-          pkgs.callPackage ./pkgs/denali-pcie-async-check.nix { kernel = mainlineDailyKernel; };
+        denali-pcie-wlan-async = pcieChecks.async;
+        denali-pcie-aspm-restore = pcieChecks.aspm;
         denali-wcn7850-board =
           let
             fw = "lib/firmware/ath12k/WCN7850/hw2.0";
