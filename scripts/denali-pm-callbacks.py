@@ -44,6 +44,25 @@ DEVICES = {
     'touch': ('mshw0485-touch spi0.0', 'spi0'),
     'dpu': ('msm_dpu ae01000.display-controller', 'ae00000.display-subsystem'),
 }
+# This opt-in projection is for the two Dec 3 archives only. Verify the
+# recorded instance/parent pairs; never derive current roles from bus numbers.
+USB_DEVICES = {
+    'dwc3_a600000': ('dwc3-qcom a600000.usb', 'soc@0'),
+    'dwc3_a800000': ('dwc3-qcom a800000.usb', 'soc@0'),
+    'hs_fd3000': ('snps-eusb2-hsphy fd3000.phy', 'soc@0'),
+    'hs_fd9000': ('snps-eusb2-hsphy fd9000.phy', 'soc@0'),
+    'combo_fd5000': ('qcom-qmp-combo-phy fd5000.phy', 'soc@0'),
+    'combo_fda000': ('qcom-qmp-combo-phy fda000.phy', 'soc@0'),
+    'xhci0': ('xhci-hcd xhci-hcd.0.auto', 'a600000.usb'),
+    'xhci1': ('xhci-hcd xhci-hcd.1.auto', 'a800000.usb'),
+    **{f'usb{n}': (f'usb usb{n}', f'xhci-hcd.{(n - 1) // 2}.auto') for n in range(1, 5)},
+}
+USB_PORTS = {f'usb{n}_port1': (f'usb {n}-1', f'usb{n}') for n in range(1, 5)}
+USB_TAGS = {tag.split()[1]: (key, tag, parent) for key, (tag, parent) in (USB_DEVICES | USB_PORTS).items()}
+USB_NOIRQ = dict.fromkeys(('dwc3_a600000', 'dwc3_a800000', 'combo_fd5000', 'combo_fda000'), 'noirq power domain')
+USB_NORMAL = (dict.fromkeys(('dwc3_a600000', 'dwc3_a800000'), 'driver')
+              | dict.fromkeys(('hs_fd3000', 'hs_fd9000', 'xhci0', 'xhci1'), 'bus')
+              | dict.fromkeys(('usb1', 'usb2', 'usb3', 'usb4'), 'type'))
 PCI = dict.fromkeys(('nvme_port', 'wlan_port', 'nvme', 'wlan'), 'bus')
 NOIRQ = PCI | {'soc': 'driver'} | dict.fromkeys(
     ('gcc', 'nvme_host', 'wlan_host', 'nvme_phy', 'wlan_phy', 'dpu'), 'power domain')
@@ -80,7 +99,12 @@ def expected(phase):
     return NORMAL
 
 
-def identify(tag, parent):
+def identify(tag, parent, *, usb=False):
+    if usb and (match := USB_TAGS.get(tag.rsplit(' ', 1)[-1])):
+        name, device, supplier = match
+        if tag != device or parent != supplier:
+            raise ValueError('wrong USB driver or parent')
+        return name
     for name, (device, supplier) in DEVICES.items():
         if tag == device:
             if parent != supplier:
@@ -94,8 +118,35 @@ def identify(tag, parent):
     return None
 
 
-def callbacks(records, phase, leader, begin, end):
+def usb_requirements(phase, prepared):
+    if phase == 'dpm_prepare':
+        return dict.fromkeys(USB_DEVICES, '')
+    if phase.endswith('_noirq'):
+        return USB_NOIRQ
+    if phase in ('dpm_suspend', 'dpm_resume'):
+        return USB_NORMAL | dict.fromkeys(USB_PORTS.keys() & prepared.keys(), 'type')
+    return {}
+
+
+def usb_order(phase, required):
+    # Require end-before-start in trace order even for equal microseconds.
+    # Siblings can overlap. Do not assume order between PHY and host callbacks.
+    waits = {}
+    if phase in ('dpm_suspend', 'dpm_resume'):
+        for child, (_, parent) in (USB_DEVICES | USB_PORTS).items():
+            if child in required and parent in USB_TAGS:
+                owner = USB_TAGS[parent][0]
+                first, second = (child, owner) if phase == 'dpm_suspend' else (owner, child)
+                waits.setdefault(second, set()).add(first)
+    return waits
+
+
+def callbacks(records, phase, leader, begin, end, *, usb=False, prepared=None):
     required = expected(phase)
+    waits = {}
+    if usb:
+        required = required | usb_requirements(phase, prepared)
+        waits = usb_order(phase, required)
     direction = 'resume' if phase.startswith('dpm_resume') else 'suspend'
     active, selected, order = {}, {}, []
     count = 0
@@ -105,8 +156,12 @@ def callbacks(records, phase, leader, begin, end):
             if not m or task in active or (phase == 'dpm_prepare' and task != leader):
                 raise ValueError('invalid or overlapping callback')
             tag, parent, kind = m.groups()
-            name = identify(tag, parent)
+            name = identify(tag, parent, usb=usb)
             if name:
+                if usb and phase == 'dpm_prepare' and name in USB_PORTS:
+                    required[name] = ''
+                if name in waits and not waits[name] <= selected.keys():
+                    raise ValueError('USB callback before dependency completed')
                 if name in order or name not in required or kind != (required[name] + ' ' if required[name] else ''):
                     raise ValueError('unexpected callback')
                 order.append(name)
@@ -133,7 +188,7 @@ def callbacks(records, phase, leader, begin, end):
     return result
 
 
-def project(raw):
+def project(raw, *, usb=False):
     cycles = []
     # These two trace_pipe archives both end in dpm_complete, one mid-line.
     # Require a complete transition *into* that phase for every result. Never
@@ -185,7 +240,8 @@ def project(raw):
                 begin, records = stamp, []
             else:
                 if phase != 'machine_suspend':
-                    cycle[phase] = callbacks(records, phase, leader, begin, stamp)
+                    prepared = cycle['dpm_prepare']['callbacks'] if index else None
+                    cycle[phase] = callbacks(records, phase, leader, begin, stamp, usb=usb, prepared=prepared)
                 index += 1
                 begin = None
         elif event == 'suspend_resume':
@@ -201,22 +257,23 @@ def project(raw):
             'last_complete_phase_unfinished': tail is not None, 'partial_final_line': bool(lines[-1])}
 
 
-def archive(directory):
+def archive(directory, *, usb=False):
     date, release, boot, clocks = regular(directory / 'baseline', 1024).decode('ascii').splitlines()
     events = regular(directory / 'events', 1024).decode('ascii').splitlines()
     if (release != '7.4.0-rc4-Surface' or datetime.fromisoformat(date).utcoffset() is None
             or str(UUID(boot)) != boot or [c for c in clocks.split() if '[' in c or ']' in c] != ['[boot]']
             or sorted(events) != sorted('power/' + e for e in EVENTS)):
         raise ValueError('wrong archive metadata')
-    return project(regular(directory / 'trace.log', 4 * 1024 * 1024))
+    return project(regular(directory / 'trace.log', 4 * 1024 * 1024), usb=usb)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archive', type=Path, help='private directory with baseline, events, trace.log')
+    parser.add_argument('--usb', action='store_true', help='also require the archived Dec 3 USB chains and PM order')
     args = parser.parse_args()
     try:
-        print(json.dumps(archive(args.archive), indent=2))
+        print(json.dumps(archive(args.archive, usb=args.usb), indent=2))
     except (OSError, ValueError, KeyError, IndexError, OverflowError):
         parser.exit(2, 'PM callbacks unavailable: check the archive, phases and callback pairs.\n')
 

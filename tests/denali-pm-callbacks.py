@@ -20,15 +20,29 @@ DEVICES = api['DEVICES'] | {'wlan_phy_class': ('phy phy-1c0e000.phy.11', '1c0e00
 SECRET = 'private-name'
 
 
-def trace(start=0, overlap=False):
+def trace(start=0, overlap=False, ports=None):
     lines = []
+    usb_devices = {
+        'dwc3_a600000': ('dwc3-qcom a600000.usb', 'soc@0'),
+        'dwc3_a800000': ('dwc3-qcom a800000.usb', 'soc@0'),
+        'hs_fd3000': ('snps-eusb2-hsphy fd3000.phy', 'soc@0'),
+        'hs_fd9000': ('snps-eusb2-hsphy fd9000.phy', 'soc@0'),
+        'combo_fd5000': ('qcom-qmp-combo-phy fd5000.phy', 'soc@0'),
+        'combo_fda000': ('qcom-qmp-combo-phy fda000.phy', 'soc@0'),
+        'xhci0': ('xhci-hcd xhci-hcd.0.auto', 'a600000.usb'),
+        'xhci1': ('xhci-hcd xhci-hcd.1.auto', 'a800000.usb'),
+        'usb1': ('usb usb1', 'xhci-hcd.0.auto'), 'usb2': ('usb usb2', 'xhci-hcd.0.auto'),
+        'usb3': ('usb usb3', 'xhci-hcd.1.auto'), 'usb4': ('usb usb4', 'xhci-hcd.1.auto'),
+        **{f'usb{i}_port1': (f'usb {i}-1', f'usb{i}') for i in (ports or ())},
+    }
+    devices = DEVICES if ports is None else DEVICES | usb_devices
 
     def emit(message, task=15772):
         stamp = start + len(lines) * 137
         lines.append(f'    {SECRET}-{task}   [000] .....  {stamp // 1000000}.{stamp % 1000000:06}: {message}\n')
 
     def callback(name, kind, action, task=15772, defer=False):
-        dev, parent = DEVICES[name]
+        dev, parent = devices[name]
         emit(f'device_pm_callback_start: {dev}, parent: {parent}, {kind}[{action}]', task)
         if not defer:
             emit(f'device_pm_callback_end: {dev}, err=0', task)
@@ -41,7 +55,7 @@ def trace(start=0, overlap=False):
         number = 3 if phase == 'machine_suspend' else 16 if action == 'resume' else 2
         emit(f'suspend_resume: {phase}[{number}] begin')
         if phase == 'dpm_prepare':
-            for key in DEVICES:
+            for key in devices:
                 callback(key, '', action)
         elif phase != 'machine_suspend':
             if phase.endswith('_noirq'):
@@ -65,6 +79,16 @@ def trace(start=0, overlap=False):
                     callback(key, 'driver ', action)
             for key in ('nvme_port', 'nvme', 'wlan_port', 'wlan'):
                 callback(key, layer + 'bus ', action, 7900)
+        if ports is not None and phase.endswith('_noirq'):
+            for key in ('dwc3_a600000', 'dwc3_a800000', 'combo_fd5000', 'combo_fda000'):
+                callback(key, 'noirq power domain ', action)
+        if ports is not None and phase in ('dpm_suspend', 'dpm_resume'):
+            branch = [('hs_fd3000', 'bus'), ('dwc3_a600000', 'driver'), ('xhci0', 'bus'),
+                      ('usb1', 'type'), ('usb2', 'type'), ('hs_fd9000', 'bus'),
+                      ('dwc3_a800000', 'driver'), ('xhci1', 'bus'), ('usb3', 'type'), ('usb4', 'type')]
+            branch.extend((f'usb{i}_port1', 'type') for i in ports)
+            for key, kind in branch if action == 'resume' else reversed(branch):
+                callback(key, kind + ' ', action, 7900 if kind == 'type' else 15772)
         emit(f'suspend_resume: {phase}[{number}] end')
     emit('suspend_resume: dpm_complete[16] begin')
     callback('touch', '', 'resume')
@@ -93,6 +117,93 @@ class Callbacks(unittest.TestCase):
         self.assertFalse(a['dpm_resume_early']['callbacks']['wlan']['phase_task'])
         self.assertEqual(second['callbacks']['nvme_host']['duration_us'], 411)
         self.assertNotRegex(json.dumps(a), SECRET + '|15772|7900|pcie|soc@|spi0|parent:|machine_suspend')
+
+    def test_usb_chains_are_per_cycle_and_the_default_is_unchanged(self):
+        raw = (trace(ports=(1, 4)) + trace(2000000, ports=())).encode()
+        normal = api['project'](raw)
+        extended = api['project'](raw, usb=True)
+        a, b = extended['cycles']
+        for phase in ('dpm_prepare', 'dpm_suspend', 'dpm_resume'):
+            devices = a[phase]['callbacks']
+            self.assertTrue({'usb1_port1', 'usb4_port1', 'usb2', 'usb3', 'xhci0', 'xhci1', 'dwc3_a600000',
+                             'dwc3_a800000', 'hs_fd3000', 'hs_fd9000'} <= devices.keys())
+            self.assertNotIn('usb1_port1', b[phase]['callbacks'])
+            self.assertEqual(devices['usb1']['duration_us'], 137)
+        for phase in ('dpm_suspend_noirq', 'dpm_resume_noirq'):
+            devices = a[phase]['callbacks']
+            self.assertTrue({'combo_fd5000', 'combo_fda000', 'dwc3_a600000', 'dwc3_a800000'} <= devices.keys())
+            self.assertNotIn('usb3', devices)
+        self.assertFalse(a['dpm_suspend']['callbacks']['usb1_port1']['phase_task'])
+        self.assertNotRegex(json.dumps(extended), SECRET + '|15772|7900|xhci-hcd|soc@|usb 1-1|parent:')
+        for cycle in extended['cycles']:
+            for phase in cycle.values():
+                for key in api['USB_DEVICES'] | api['USB_PORTS']:
+                    phase['callbacks'].pop(key, None)
+        self.assertEqual(normal, extended)
+        with self.assertRaises(ValueError):
+            api['project'](trace().encode(), usb=True)
+
+    def test_usb_identity_layer_and_port_continuity(self):
+        data = trace(ports=(1,))
+        for before, after in [
+                ('usb usb1, parent: xhci-hcd.0.auto', 'usb usb1, parent: xhci-hcd.1.auto'),
+                ('xhci-hcd.0.auto, parent: a600000.usb', 'xhci-hcd.0.auto, parent: a800000.usb'),
+                ('dwc3-qcom a800000.usb', 'other a800000.usb'),
+                ('usb 1-1, parent: usb1', 'usb 1-1, parent: usb2'),
+                ('usb1, type [resume]', 'usb1, bus [resume]'),
+                ('usb4, parent: xhci-hcd.1.auto, type [suspend]', 'usb4, parent: xhci-hcd.1.auto, bus [suspend]'),
+                ('qcom-qmp-combo-phy fda000.phy', 'qcom-qmp-combo-phy fd5000.phy'),
+                ('snps-eusb2-hsphy fd3000.phy', 'snps-eusb2-hsphy fd9000.phy')]:
+            self.assertIn(before, data)
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                api['project'](data.replace(before, after, 1).encode(), usb=True)
+        for layer in ('[suspend]', 'type [suspend]', 'type [resume]'):
+            lines = data.splitlines(keepends=True)
+            i = next(i for i, line in enumerate(lines) if 'usb 1-1, parent: usb1, ' + layer in line)
+            pair = lines[i:i+2]
+            duplicate = [pair[0], pair[1].replace(pair[1].split(': ')[0], pair[0].split(': ')[0])]
+            missing = {'[suspend]': 'unexpected callback', 'type [suspend]': 'before dependency',
+                       'type [resume]': 'incomplete phase'}[layer]
+            for replacement, error in [
+                    ([], missing), (duplicate + pair, 'unexpected callback'),
+                    ([line.replace('usb 1-1', 'usb 1-1.1') for line in pair], missing),
+                    ([line.replace('usb 1-1', 'other 1-1') for line in pair], 'wrong USB driver')]:
+                raw = ''.join(lines[:i] + replacement + lines[i+2:]).encode()
+                api['project'](raw)  # The pairs in the trace are otherwise valid.
+                with self.assertRaisesRegex(ValueError, error):
+                    api['project'](raw, usb=True)
+        with self.assertRaisesRegex(ValueError, 'wrong USB driver'):
+            api['project'](data.replace('usb 1-1', 'other 1-1').encode(), usb=True)
+        # A device below an external hub is outside this projection.
+        nested, = api['project'](data.replace('usb 1-1', 'usb 1-1.1').encode(), usb=True)['cycles']
+        self.assertNotIn('usb1_port1', nested['dpm_resume']['callbacks'])
+
+    def test_usb_order_is_completion_not_just_start_time(self):
+        lines = trace(ports=(1,)).splitlines(keepends=True)
+
+        def find(tag, action):
+            layers = tuple(f'{kind} [{action}]\n' for kind in ('type', 'driver', 'bus'))
+            return next(i for i, line in enumerate(lines) if f'start: {tag},' in line and line.endswith(layers))
+
+        for action in ('suspend', 'resume'):
+            for first, second in [('usb 1-1', 'usb usb1'), ('usb usb2', 'xhci-hcd xhci-hcd.0.auto'),
+                                  ('xhci-hcd xhci-hcd.1.auto', 'dwc3-qcom a800000.usb')]:
+                if action == 'resume':
+                    first, second = second, first
+                i, j = find(first, action), find(second, action)
+                self.assertLess(i, j)
+                changed = lines.copy()
+                prefix = lines[j].split('device_pm_callback_start:')[0]
+                # The dependent starts before the other task finishes, same microsecond.
+                changed.insert(j + 1, prefix.replace('-7900 ', '-6500 ').replace('-15772 ', '-6500 ')
+                               + 'device_pm_callback_end: ' + first + ', err=0\n')
+                for index in (i, i+1):
+                    changed[index] = changed[index].replace('-7900 ', '-6500 ').replace('-15772 ', '-6500 ')
+                del changed[i+1]
+                raw = ''.join(changed).encode()
+                api['project'](raw)
+                with self.assertRaisesRegex(ValueError, 'before dependency'):
+                    api['project'](raw, usb=True)
 
     def test_never_use_partial_target_phase(self):
         lines = trace().splitlines(keepends=True)
@@ -184,6 +295,10 @@ class Callbacks(unittest.TestCase):
                     self.assertEqual(exitcode.exception.code, 2)
                     self.assertNotRegex(buf.getvalue(), f'{SECRET}|{BOOT}|Traceback|trace_sha256')
                     (root / key).write_text(files[key])
+            (root / 'trace.log').write_text(trace(ports=(2,)))
+            with patch.object(sys, 'argv', ['callbacks', '--usb', temp]), redirect_stdout(io.StringIO()) as buf:
+                api['main']()
+                self.assertIn('usb2_port1', json.loads(buf.getvalue())['cycles'][0]['dpm_resume']['callbacks'])
             (root / 'trace.log').unlink()
             (root / 'trace.log').symlink_to(root / 'baseline')
             with self.assertRaises(ValueError):
