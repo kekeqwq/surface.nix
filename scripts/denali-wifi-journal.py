@@ -34,6 +34,12 @@ MLME = {
     'disconnected': r'(?:deauthenticated|disassociated) from ',
 }
 WPA = {
+    # A wiphy event may reach more than one supplicant context and be
+    # logged twice under the parent. Keep each timestamp, not the alpha2.
+    'regdom_driver_world': r'CTRL-EVENT-REGDOM-CHANGE init=DRIVER type=WORLD$',
+    'regdom_driver_country': r'CTRL-EVENT-REGDOM-CHANGE init=DRIVER type=COUNTRY alpha2=[A-Z]{2}$',
+    'channels_6ghz_enabled': r'Channel list changed: 6 GHz was enabled$',
+    'scan_6ghz_only_requested': r'Triggering 6GHz-only scan$',
     'supplicant_auth': r'SME: Trying to authenticate with ', 'supplicant_assoc': r'Trying to associate with ',
     'supplicant_associated': r'Associated with ', 'supplicant_keys': r'WPA: Key negotiation completed with ',
     'supplicant_connected': r'CTRL-EVENT-CONNECTED - Connection to \S+ completed ',

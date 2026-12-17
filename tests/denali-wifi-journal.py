@@ -83,6 +83,35 @@ class Journal(unittest.TestCase):
         for token in (SECRET, iface, 'thisboot', 'Connection to', 'address='):
             self.assertNotIn(token, json.dumps(result))
 
+    def test_driver_regdom_receipts_are_not_scan_boundaries(self):
+        prefix = f'{iface}: CTRL-EVENT-REGDOM-CHANGE init='
+        country = prefix + 'DRIVER type=COUNTRY alpha2=ZZ'
+        enabled = 'Channel list changed: 6 GHz was enabled'
+        records = [
+            event(289816, prefix + 'DRIVER type=WORLD', WPA),
+            event(289971, 'p2p-dev-test: ' + enabled, WPA),
+            event(290009, iface + ': ' + enabled, WPA),
+            event(290029, prefix + 'DRIVER type=WORLD', WPA),
+            event(7526920, country, WPA), event(7527437, '23.456: ' + country, WPA),
+            event(7527440, country, NM), event(7527450, country + ' ' + SECRET, WPA),
+            event(7527460, prefix + 'COUNTRY_IE type=COUNTRY alpha2=ZZ', WPA),
+            event(7527470, prefix + 'USER type=COUNTRY alpha2=ZZ', WPA),
+        ]
+        rows = journal()
+        result = analyze([*rows[:7], *records, *rows[8:]])
+        self.assertEqual(result['events_us_from_pm_exit'][5:10], [
+            [289816, 'regdom_driver_world'], [290009, 'channels_6ghz_enabled'],
+            [290029, 'regdom_driver_world'], [7526920, 'regdom_driver_country'],
+            [7527437, 'regdom_driver_country']])
+        self.assertEqual(result['repeated_after_exit'], ['regdom_driver_country', 'regdom_driver_world'])
+        self.assertIn('nm_scanning', result['not_seen_after_exit'])
+        self.assertFalse(result['errors_or_disconnects_after_exit'])
+        self.assertEqual(result['printk_us_from_kernel_pm_exit'], analyze(rows)['printk_us_from_kernel_pm_exit'])
+        for token in ('alpha2', 'ZZ', SECRET, iface, 'scan_6ghz_only_requested'):
+            self.assertNotIn(token, json.dumps(result))
+        requested = event(8000000, f'{iface}: Triggering 6GHz-only scan', WPA)
+        self.assertEqual(api['classify'](requested, iface), 'scan_6ghz_only_requested')
+
     def test_no_printk_conversion_if_sources_missing_conflicting_or_inconsistent(self):
         for i, replacement in [(1, {'_SOURCE_MONOTONIC_TIMESTAMP': None}), (5, {'_SOURCE_BOOTTIME_TIMESTAMP': '7'}),
                                (0, event(-2900000, entry['MESSAGE'], source=-13000000) | entry),
@@ -154,6 +183,11 @@ class Journal(unittest.TestCase):
             pattern, = [x[7:] for x in cmd if x.startswith('--grep=')]
             self.assertFalse(re.search(pattern, 'wifiX9: associated'))
             self.assertFalse(re.search(pattern, f'{iface}: Some other log {SECRET}'))
+            for msg in ('CTRL-EVENT-REGDOM-CHANGE init=DRIVER type=WORLD',
+                        'CTRL-EVENT-REGDOM-CHANGE init=DRIVER type=COUNTRY alpha2=ZZ',
+                        'Channel list changed: 6 GHz was enabled', 'Triggering 6GHz-only scan'):
+                self.assertRegex(f'{iface}: {msg}', pattern)
+                self.assertNotRegex(f'{iface}: {msg} {SECRET}', pattern)
             for row in journal():
                 self.assertRegex(row['MESSAGE'], pattern)
             return Mock(stdout=b'\n'.join(json.dumps(row).encode() for row in reversed(journal())))
