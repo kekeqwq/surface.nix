@@ -484,6 +484,39 @@
       });
       ssamPtlCompileFixed = compileSsamPtlObject mainlineDailyKernel "denali-ssam-ptl-compile-object" true;
       ssamPtlCompileControl = compileSsamPtlObject mainlineDailyKernel "denali-ssam-ptl-compile-object-control" false;
+      compileSbatteryObject = kernel: name: upstream: kernel.overrideAttrs (old: {
+        pname = name;
+        patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
+        postPatch = (old.postPatch or "") + pkgs.lib.optionalString upstream (
+          pkgs.callPackage ./pkgs/denali-sbattery-upstream.nix { }
+        );
+        buildFlags = [ "drivers/power/supply/surface_battery.o" ];
+        postBuild = ''
+          ${pkgs.lib.optionalString upstream ''
+            src=drivers/power/supply/surface_battery.c
+            # The AC-triggered update must run on the freezable workqueue so
+            # it does not execute after the aggregator controller suspends.
+            grep -qF 'queue_delayed_work(system_freezable_wq, &bat->update_work' $src
+            test "$(grep -cF 'schedule_delayed_work(&bat->update_work' $src)" = 0
+            grep -qF 'surface_battery_resume() rechecks' $src
+          ''}
+          ${pkgs.lib.optionalString (!upstream) ''
+            src=drivers/power/supply/surface_battery.c
+            # Negative control: rc4 still schedules on the non-freezable queue.
+            grep -qF 'schedule_delayed_work(&bat->update_work' $src
+            test "$(grep -cF 'system_freezable_wq' $src)" = 0
+          ''}
+        '';
+        installPhase = ''
+          mkdir -p "$out" "$dev" "$modules" "$out/source"
+          cp "$buildRoot"/drivers/power/supply/surface_battery.o "$out/"
+          cp drivers/power/supply/surface_battery.c "$out/source/"
+        '';
+        postInstall = "";
+        dontFixup = true;
+      });
+      sbatteryCompileFixed = compileSbatteryObject mainlineDailyKernel "denali-sbattery-compile-object" true;
+      sbatteryCompileControl = compileSbatteryObject mainlineDailyKernel "denali-sbattery-compile-object-control" false;
       mkTouchModule =
         kernelPackages: extraPatches:
         kernelPackages.callPackage ./pkgs/denali-module-candidate.nix {
@@ -869,6 +902,25 @@
               test "$(grep -cF 'list_for_each_entry_safe(p, n, &complete' "${ssamPtlCompileFixed}/source/ssh_packet_layer.c")" = 2
               test "$(grep -cF 'list_for_each_entry(p, &complete' "${ssamPtlCompileControl}/source/ssh_packet_layer.c")" = 2
               echo "fixed uses safe iteration, control does not; objects differ" > "$out"
+            '';
+        # The AC-triggered battery update is queued on system_wq in rc4, which
+        # is not frozen for suspend, so a charger-unplug-then-lid-close can run
+        # the request after the aggregator controller suspended and trip the
+        # WARN_ON. The fixed object uses the freezable queue instead.
+        denali-sbattery-compile-object = sbatteryCompileFixed;
+        denali-sbattery-compile-object-control = sbatteryCompileControl;
+        denali-sbattery-compile-object-diff =
+          pkgs.runCommand "denali-sbattery-compile-object-diff" { }
+            ''
+              test -s "${sbatteryCompileFixed}/surface_battery.o"
+              test -s "${sbatteryCompileControl}/surface_battery.o"
+              if cmp -s "${sbatteryCompileFixed}/surface_battery.o" "${sbatteryCompileControl}/surface_battery.o"; then
+                echo 'the patched object is byte-identical to the control' >&2
+                exit 1
+              fi
+              test "$(grep -cF 'system_freezable_wq' "${sbatteryCompileFixed}/source/surface_battery.c")" = 1
+              test "$(grep -cF 'system_freezable_wq' "${sbatteryCompileControl}/source/surface_battery.c")" = 0
+              echo "fixed uses the freezable queue, control does not; objects differ" > "$out"
             '';
         # The fixed object must carry the teardown guard and the signed
         # temperature; the control must keep rc4's unsigned field and the
