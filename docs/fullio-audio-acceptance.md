@@ -33,6 +33,35 @@ converts a verified **independent** microphone input into time-stamped
 scalar measurements without writing audio. The frontend must be configured
 for the actual acoustic device, not a digital sink monitor.
 
+## Gen 55 attended duplex check
+
+On December 17, 2026 the owner confirmed hearing left then right and
+seeing `Detected both tones` on the awake Denali OLED. This was a separate
+check after normal video playback and volume changes. It verifies **short
+simultaneous playback and pickup**, not speech quality, microphone channel
+separation, PA startup noise, long-term level stability or resume.
+
+To repeat only with consent, pause all other streams and use a local
+terminal at a comfortable volume. Use the [attended checker](../scripts/denali-fullio-duplex-check.py)
+at `7773630` (SHA-256 `3082739a2e336b3bf96d6d76a7953c172668b16f99395287be1d1722957191e9`).
+From that checkout run `python3 -IB scripts/denali-fullio-duplex-check.py --attended`.
+It requires the protected speaker sink, the independent MicArray source
+and only the running silent holder stream. It requests 144,000 stereo
+frames at 48 kHz in memory without saving audio. Two 0.4 s tones (700 Hz
+left, 1100 Hz right) must be detected in order on at least one capture
+channel. Do not disable protection or stop the holder to pass the check.
+
+The terminal result is owner-reported. Afterward PipeWire 1.6.12 showed
+only the holder stream running and the MicArray node suspended. PipeWire,
+WirePlumber, keeper and holder were active with zero restarts; PM remained
+0/0. For this boot, filtering the current keeper invocation's existing
+stdout by user, unit and [fixed message forms](../scripts/fullio-endpoint-keeper.sh)
+gave one attempt and one armed message **before** the media checks.
+Neither the media nor duplex window contained another such message, a
+changed trigger, refused unmute or failed arm. That does not demonstrate
+a fresh graph initialization. The [five offline tests](../tests/denali-fullio-duplex-check.py)
+also passed; those exercise the detector and capture length, not hardware.
+
 ## Opt-in LPASS audit candidate
 
 Layer `inputs.surface.nixosModules.fullio-reference-clock-audit` on an
