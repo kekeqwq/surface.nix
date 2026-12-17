@@ -1128,6 +1128,10 @@
               done
               echo "three objects differ, two byte-identical" > "$out"
             '';
+        denali-eusb2 = pkgs.callPackage ./pkgs/denali-eusb2-check.nix {
+          kernel = mainlineDailyKernel;
+          panelDtbs = mkPanelDtbs nativeQceIceThermalDtbs;
+        };
         denali-ps883x = ps883xChecks.replay;
         denali-ps883x-control-compile-object = ps883xChecks.control;
         denali-ps883x-idle-xo-compile-object = ps883xChecks.idleXo;
