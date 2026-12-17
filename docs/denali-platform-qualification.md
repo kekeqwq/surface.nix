@@ -2,6 +2,8 @@
 
 范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。机主在同一 Gen 52 boot 完成了带外设的电池夜和一次裸机短测。两轮之间未更换内核或唤醒策略。之后已依次切换到 [Gen 54](denali-kernel-config.md#gen-54-deployment-2026-12-16) 和 [Gen 55](denali-kernel-config.md#gen-55-deployment-the-adc-gen3-module-and-a-retention-fix-2026-12-17)，12 月 17 日机主在场时正常重启到 55，[八个 PMIC 温区均已可读](denali-kernel-config.md#gen-55-boot-verification)；未在实机启用 Iris、笔、参考时钟或新增 GMU 实验。
 
+**12 月 17 日 Gen 55 清醒验收：** 机主确认触屏、键盘、触控板及扬声器正常。双屏指针返回内屏仍会闪，改成[软件光标](denali-oled-resume-candidate.md#cursor-crossing-while-awake)后机主复试未再闪烁。此时仍接电，挂起成功/失败 `0/0`；未测这一代的睡醒恢复、红闪或离电待机。
+
 ## 顺序与完成条件
 
 1. **先解决离电待机。** 当前能整夜留在 `deep`，但接着 DP-2 和 U 盘时，电池消耗远超目标。同栈裸机短测已取得配对电量与驻留，仍缺边界短、可重复的裸机长测。不要把两口物理断电设为前置条件。
