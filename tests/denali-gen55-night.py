@@ -44,6 +44,7 @@ class Night(unittest.TestCase):
         self.enterContext(patch.dict(api['gen55'], snapshot=lambda: self.facts, read=self.read_cache, GEN55=profile))
         self.row = fixtures['receipt']()[0]
         self.row['policy']['bat1_cache_ms'] = '1000'
+        self.row['policy']['pcie_wake'] = fixtures['PCIE_WAKE'].copy()
         self.enterContext(patch.dict(battery, snapshot=lambda kind: self.row))
         # runpy returns a copy; patch the collector's globals too. No accidental
         # fallthrough to sysfs, to the host journal or to a real wait.
@@ -57,6 +58,7 @@ class Night(unittest.TestCase):
         self.assertIn('ADP1:not_offline', view['bare_preflight_errors_now'])
         self.assertEqual(view['charge_threshold_cache_pct'], [0, 0])
         self.assertEqual(view['bat1_cache_ms'], 1000)
+        self.assertEqual(view['pcie_wake'], fixtures['PCIE_WAKE'])
         self.assertIn('95/100', view['charge_history'])
         self.assertEqual(view['counters'], {'success': '0', 'fail': '0'})
         self.assertNotIn('boot_id', view)
@@ -88,6 +90,19 @@ class Night(unittest.TestCase):
                   self.assertRaisesRegex(ValueError, 'BAT1 cache time')):
                 review()
         self.read_cache.assert_not_called()
+
+    def test_pcie_wake_is_required_and_bound_to_the_review(self):
+        old = code(review()[0])
+        del self.row['policy']['pcie_wake']
+        with self.assertRaisesRegex(ValueError, 'PCIe wake'):
+            review()
+        for device in fixtures['PCIE_WAKE']:
+            self.row['policy']['pcie_wake'] = fixtures['PCIE_WAKE'] | {device: None}
+            with self.assertRaisesRegex(ValueError, 'PCIe wake'):
+                review()
+            self.row['policy']['pcie_wake'][device] = (
+                'disabled' if fixtures['PCIE_WAKE'][device] == 'enabled' else 'enabled')
+            self.assertNotEqual(code(review()[0]), old)
 
     def test_cache_observation_is_not_a_request_or_a_fallback(self):
         self.cache.update(charge_control_start_threshold='95', charge_control_end_threshold='100')
@@ -154,6 +169,7 @@ class Night(unittest.TestCase):
         fixtures['extend_sleep'](rows, 27000)
         for row in [*rows[:2], *rows[4:]]:
             row['policy']['bat1_cache_ms'] = '1000'
+            row['policy']['pcie_wake'] = fixtures['PCIE_WAKE'].copy()
         for idx, row in enumerate(rows[4:]):
             for gauge in battery['GAUGES']:
                 row['power'][gauge].update(energy_now=str(36400000 - idx * 100000), capacity='75')
@@ -258,6 +274,7 @@ class Night(unittest.TestCase):
         self.assertTrue(first['covers_8h'] and second['covers_8h'])
         self.assertNotEqual(first['cycle_sha256'], second['cycle_sha256'])
         self.assertEqual(result['bat1_cache_ms'], 1000)
+        self.assertEqual(result['pcie_wake'], fixtures['PCIE_WAKE'])
         self.assertEqual(first['BAT1']['read_ms'], [0.5, 0.5])
         self.assertAlmostEqual(first['BAT1']['read_awake_limit_s'], 13.0005)
         self.assertEqual(first['BAT1']['before_uWh'] - first['BAT1']['first_uWh'], 2000000)
@@ -355,6 +372,26 @@ class Night(unittest.TestCase):
                 row['current'] = row['booted'] = '/nix/store/other-system'
         self.save_second(b, original)
         with self.assertRaisesRegex(ValueError, 'different system'):
+            api['compare'](a, b)
+
+    def test_pcie_wake_never_inherits_the_usb_and_lid_exception(self):
+        a, b, rows = self.second_cycle(reboot=True)
+        snapshots = [*rows[:2], *rows[-3:]]
+        for row in snapshots[:2]:
+            row['policy']['pcie_wake']['wlan'] = 'enabled'
+        self.save_second(b, rows)
+        with self.assertRaisesRegex(ValueError, 'flagged cycle'):
+            api['compare'](a, b)
+        for row in snapshots[-3:]:
+            row['policy']['pcie_wake']['wlan'] = 'enabled'
+        self.save_second(b, rows)
+        with self.assertRaisesRegex(ValueError, 'different system'):
+            api['compare'](a, b)
+        for row in snapshots:
+            del row['policy']['pcie_wake']
+        self.save_second(b, rows)
+        self.assertNotIn('pcie_wake_before', replay(b))
+        with self.assertRaisesRegex(ValueError, 'unknown wake'):
             api['compare'](a, b)
 
     def test_compare_refuses_missing_press_policy_change_and_suspect_followups(self):

@@ -68,6 +68,33 @@ def firmware(mode):
     return {'fields': fields, **stamp}
 
 
+# On this board both root ports matter, not just the endpoints. Read the
+# driver-core permission, not PCI config space, radio or NVMe status.
+PCIE = {'wlan': ('1c08000.pcie', '0004', 'ath12k_wifi7_pci'),
+        'nvme': ('1bf8000.pcie', '0006', 'nvme')}
+
+
+def pcie_wake():
+    result = {}
+    for role, (host, domain, driver) in PCIE.items():
+        port = SYS / 'devices/platform/soc@0' / host / f'pci{domain}:00' / f'{domain}:00:00.0'
+        endpoint = port / f'{domain}:01:00.0'
+        for name, dev, expected in ((role + '_port', port, 'pcieport'), (role, endpoint, driver)):
+            try:
+                bound = (dev / 'driver').readlink().name == expected
+            except OSError:
+                bound = False
+            value = read(dev / 'power/wakeup') if bound else None
+            result[name] = value if value in ('enabled', 'disabled') else None
+    return result
+
+
+def known_pcie_wake(policy):
+    wake = policy.get('pcie_wake')
+    return (isinstance(wake, dict) and wake.keys() == {'wlan_port', 'wlan', 'nvme_port', 'nvme'}
+            and all(v in ('enabled', 'disabled') for v in wake.values()))
+
+
 def policy():
     # Inspect the actual suspend unit, not just the release suffix or a flake input.
     unit = subprocess.check_output(['systemctl', 'show', 'systemd-suspend.service',
@@ -89,7 +116,8 @@ def policy():
         'key_policy': any('denali-power-key-wake.service' in line.split('=', 1)[1].split()
                           for line in unit.splitlines() if line.startswith('Requires=')),
         'pmic_key': read(SYS / 'bus/platform/drivers/pm8941-pwrkey/c42d000.spmi:pmic@0:pon@1300:pwrkey/power/wakeup'),
-        # The required oneshot applies these permissions just before suspend.
+        'pcie_wake': pcie_wake(),
+        # The required oneshot applies only these permissions just before suspend.
         'wake': {dev: read(platform / dev / 'power/wakeup')
                  for dev in ('a600000.usb', 'a800000.usb', 'gpio-keys')},
     }
@@ -263,6 +291,9 @@ def preflight(row, *, dp2_only=False):
                 'gpucc': '1', 'touch_sleep': 'off', 'touch_ready': True, 'wsa_wait': True,
                 'key_policy': True, 'pmic_key': 'enabled'}
     errors.extend('policy:' + k for k, v in required.items() if row.get('policy', {}).get(k) != v)
+    # Old generic receipts predate the PCIe fields. Do not invent them.
+    if 'pcie_wake' in row.get('policy', {}) and not known_pcie_wake(row['policy']):
+        errors.append('policy:pcie_wake')
     for mode in MODES:
         if not valid_counter(counter_fields(row, mode)) or not timely(row, row['firmware'][mode]):
             errors.append('firmware:' + mode)
@@ -454,6 +485,11 @@ def replay(rows):
     for key in TOPOLOGY_KEYS:
         if after.get(key) != before.get(key):
             flags.append(key + ':changed')
+    pci = before.get('policy', {}).get('pcie_wake')
+    if pci is not None:
+        for row in (after, *later):
+            if row.get('policy', {}).get('pcie_wake') != pci:
+                flags.append(row['kind'] + ':pcie_wake_changed_or_missing')
     if after.get('irq_actions') != 'pmic_pwrkey' or not (after.get('last_wake_irq') or '').isdigit():
         flags.append('power_key_not_verified')
     if after.get('policy', {}).get('wake') != dict.fromkeys(('a600000.usb', 'a800000.usb', 'gpio-keys'), 'disabled'):
@@ -474,6 +510,8 @@ def replay(rows):
               'before_to_entry_s': first - before['mono_s'], 'exit_to_first_s': after['mono_s'] - last,
               'wake_irq': after.get('last_wake_irq'), 'irq_actions': after.get('irq_actions'),
               'firmware': counters, 'flags': flags, 'gauges': {}, 'follow_up': []}
+    if known_pcie_wake(before.get('policy', {})):
+        report['pcie_wake_before'] = pci
     if press is not None:
         press_s = int(press['__MONOTONIC_TIMESTAMP']) / 1e6
         report['before_to_press_s'] = press_s - before['mono_s']

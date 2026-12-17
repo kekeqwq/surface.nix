@@ -4,7 +4,9 @@ import json
 import os
 import runpy
 import socket
+import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -13,6 +15,9 @@ from unittest.mock import Mock, call, patch
 
 api = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'scripts/denali-battery-cycle.py'))
 preflight, stability, replay = (api[k] for k in ('preflight', 'stability', 'replay'))
+
+
+PCIE_WAKE = {'wlan_port': 'disabled', 'wlan': 'disabled', 'nvme_port': 'enabled', 'nvme': 'disabled'}
 
 
 def sample(kind, boot, mono, energy, cycles):
@@ -443,6 +448,44 @@ class BatteryCycle(unittest.TestCase):
         rows = dp2_receipt()
         rows[4]['ucsi_sinks']['ucsi-source-psy-controller.2'] = '1'
         self.assertFalse(replay(rows)['gauges'])
+
+    def test_pcie_permissions_are_for_the_bound_direct_pairs_only(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(api['policy'].__globals__, SYS=Path(tmp)):
+            soc = Path(tmp) / 'devices/platform/soc@0'
+            self.assertEqual(api['pcie_wake'](), dict.fromkeys(PCIE_WAKE))
+            for role, host, domain, driver in [('nvme', '1bf8000', '0006', 'nvme'),
+                                                ('wlan', '1c08000', '0004', 'ath12k_wifi7_pci')]:
+                port = soc / (host + '.pcie') / f'pci{domain}:00' / f'{domain}:00:00.0'
+                end = port / f'{domain}:01:00.0'
+                for key, dev, binding in [(role + '_port', port, 'pcieport'), (role, end, driver)]:
+                    (dev / 'power').mkdir(parents=True)
+                    (dev / 'power/wakeup').write_text(PCIE_WAKE[key] + '\n')
+                    (dev / 'driver').symlink_to('../../drivers/' + binding)
+            with patch.object(subprocess, 'check_output', return_value=''):
+                self.assertEqual(api['policy']()['pcie_wake'], PCIE_WAKE)
+            (end / 'driver').unlink()
+            (end / 'driver').symlink_to('../../drivers/nvme')
+            (port / 'power/wakeup').write_text('unknown')
+            self.assertEqual(api['pcie_wake'](), PCIE_WAKE | {'wlan_port': None, 'wlan': None})
+
+    def test_pcie_legacy_missing_unknown_and_changed_reads(self):
+        rows = receipt()
+        self.assertNotIn('pcie_wake_before', replay(rows))
+        for row in [*rows[:2], *rows[-3:]]:
+            row['policy']['pcie_wake'] = PCIE_WAKE.copy()
+        self.assertEqual(replay(rows)['pcie_wake_before'], PCIE_WAKE)
+        self.assertFalse(replay(rows)['flags'])
+        for invalid in (None, {}, PCIE_WAKE | {'other': 'enabled'}, PCIE_WAKE | {'nvme': None},
+                        PCIE_WAKE | {'wlan': 'unknown'}, PCIE_WAKE | {'nvme_port': ''}):
+            with patch.dict(rows[1]['policy'], pcie_wake=invalid):
+                self.assertIn('policy:pcie_wake', preflight(rows[1]))
+        with patch.dict(rows[1]['policy']['pcie_wake'], wlan_port='enabled'):
+            self.assertIn('not_one_stable_awake_minute', stability(*rows[:2]))
+        for row in rows[-3:]:
+            with patch.dict(row['policy'], pcie_wake=PCIE_WAKE | {'nvme_port': 'disabled'}):
+                self.assertEqual(replay(rows)['flags'], [row['kind'] + ':pcie_wake_changed_or_missing'])
+            with patch.dict(row['policy'], clear=True):
+                self.assertIn(row['kind'] + ':pcie_wake_changed_or_missing', replay(rows)['flags'])
 
     def test_real_boot_and_policy_not_suffix_only(self):
         for key, value in [('kernel', '7.4.0-rc4-Surface-ACWake'), ('boot_id', ''),

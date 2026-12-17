@@ -61,6 +61,8 @@ def review():
         raise ValueError('boot, system or suspend counters unavailable or inconsistent')
     if row['policy'].get('bat1_cache_ms') != BAT1_CACHE_MS:
         raise ValueError('missing or unexpected BAT1 cache time')
+    if not battery['known_pcie_wake'](row['policy']):
+        raise ValueError('PCIe wake permissions unavailable; check both ports and endpoints')
     data = {'generation': 55, 'baseline': {k: row[k] for k in IDENTITY},
             'scripts_sha256': source_hashes(),
             'charge_threshold_cache_pct': charge_cache(), 'charge_history': HISTORY}
@@ -73,7 +75,7 @@ def describe(data, row, notes):
     # Review is allowed on AC. These are NOT the two required unplugged samples.
     return {'review_code': review_code(data), 'generation': data['generation'], 'kernel': row['kernel'],
             'counters': row['counters'], 'notes': notes, 'charge_history': data['charge_history'],
-            'bat1_cache_ms': int(row['policy']['bat1_cache_ms']),
+            'bat1_cache_ms': int(row['policy']['bat1_cache_ms']), 'pcie_wake': row['policy']['pcie_wake'],
             'charge_threshold_cache_pct': data['charge_threshold_cache_pct'], 'gauges': gauges,
             'online': {k: row['power'][k]['online'] for k in battery['INPUTS']},
             'bare_preflight_errors_now': battery['preflight'](row)}
@@ -150,7 +152,8 @@ def comparison_input(path):
     policy = before['policy'].copy()
     wake = policy.pop('wake')
     resumed = {**policy, 'wake': first['policy']['wake']}
-    if (policy.get('bat1_cache_ms') != BAT1_CACHE_MS or wake.keys() != resumed['wake'].keys()
+    if (policy.get('bat1_cache_ms') != BAT1_CACHE_MS or not battery['known_pcie_wake'](policy)
+            or wake.keys() != resumed['wake'].keys()
             or any(v not in ('disabled', 'enabled') for v in wake.values())
             or any(r['policy'] != resumed for r in (first, p30, p60))):
         raise ValueError('unknown wake permissions or changed resume policy')
@@ -200,7 +203,8 @@ def compare(earlier, later):
             raise ValueError('unexplained sleep between cycles')
     return {'generation': 55, 'same_boot': same_boot, 'keyboard_reported': a['keyboard_reported'],
             'charge_history': HISTORY, 'charge_threshold_cache_pct': a['charge_threshold_cache_pct'],
-            'bat1_cache_ms': int(a['policy']['bat1_cache_ms']), 'cycles': [first, second]}
+            'bat1_cache_ms': int(a['policy']['bat1_cache_ms']), 'pcie_wake': a['policy']['pcie_wake'],
+            'cycles': [first, second]}
 
 
 def main(argv=None):
