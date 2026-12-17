@@ -1138,6 +1138,8 @@
           postInstall = "";
           dontFixup = true;
         });
+        denali-pcie-wlan-async =
+          pkgs.callPackage ./pkgs/denali-pcie-async-check.nix { kernel = mainlineDailyKernel; };
         denali-wcn7850-board =
           let
             fw = "lib/firmware/ath12k/WCN7850/hw2.0";

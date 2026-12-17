@@ -1,0 +1,210 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* A reduced graph, not a PM transition. Log waits and enqueues; no scheduling,
+ * locking, firmware, hardware or timing is emulated. */
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef uint32_t u32;
+typedef void (*async_func_t)(void);
+struct device {
+	const char *of_node;
+	struct device *parent, *children[3];
+	struct device_link *suppliers, *consumers;
+	struct {
+		bool is_prepared, async_suspend, no_pm, in_dpm_list, work_in_progress;
+		unsigned int completion;
+	} power;
+	int refs;
+};
+struct device_link {
+	struct device *supplier, *consumer;
+	int status;
+	u32 flags;
+};
+struct pci_bus {
+	int domain;
+	struct pci_host_bridge *bridge;
+};
+struct pci_host_bridge { struct pci_bus *bus; };
+struct pci_dev {
+	struct device dev;
+	struct pci_bus *bus;
+	int vendor, device, class;
+};
+
+static struct pci_dev *enumerated;
+static const char *machine;
+static int lookups, puts_done, dpm_list_mtx, async_wip_mtx;
+static bool pm_async_enabled, tracing, capacity;
+static unsigned int queued, waited;
+
+#define PCI_DEVFN(s, f) (((s) << 3) | (f))
+#define pci_domain_nr(bus) ((bus)->domain)
+#define pci_find_host_bridge(bus) ((bus)->bridge)
+#define of_machine_is_compatible(s) (!strcmp(machine, s))
+#define of_device_is_compatible(node, s) ((node) && !strcmp(node, s))
+static struct pci_dev *pci_get_domain_bus_and_slot(int domain, int bus, int devfn)
+{
+	assert(domain == 4 && bus == 1 && devfn == 0);
+	lookups++;
+	if (enumerated)
+		enumerated->dev.refs++;
+	return enumerated;
+}
+static void pci_dev_put(struct pci_dev *ep)
+{
+	assert(ep == enumerated && --ep->dev.refs == 0);
+	puts_done++;
+}
+
+#define BIT(n) (1U << (n))
+#define READ_ONCE(x) (x)
+#define DL_STATE_DORMANT 1
+#define pm_trace_is_enabled() tracing
+/* guard(mutex)(&lock); is just an unused lock address in the fixture. */
+#define guard(name) (void)
+#define mutex_lock(m) ((void)(m))
+#define mutex_unlock(m) ((void)(m))
+#define device_links_read_lock() 0
+#define device_links_read_unlock(idx) ((void)(idx))
+#define dev_for_each_link_to_supplier(l, d) for (l = (d)->suppliers; l && l->supplier; ++l)
+#define dev_for_each_link_to_consumer(l, d) for (l = (d)->consumers; l && l->consumer; ++l)
+static void device_for_each_child(struct device *dev, void *arg, int (*fn)(struct device *, void *))
+{
+	for (int i = 0; dev->children[i]; ++i)
+		assert(fn(dev->children[i], arg) == 0);
+}
+static struct device *get_device(struct device *dev) { dev->refs++; return dev; }
+static void put_device(struct device *dev) { assert(--dev->refs >= 0); }
+static void wait_for_completion(unsigned int *done) { waited |= *done; }
+static bool async_schedule_dev_nocall(async_func_t fn, struct device *dev)
+{
+	(void)fn;
+	if (capacity)
+		queued |= dev->power.completion;
+	return capacity;
+}
+
+#include "dpm-under-test.h"
+
+static void gate(void)
+{
+	/* Cross product of board, controller, domain, enumeration, host identity,
+	 * vendor, device, class, endpoint DT and transition-already-prepared. */
+	for (int bad = 0; bad < 1024; ++bad) {
+		struct device host = { .of_node = bad & 2 ? NULL : "qcom,pcie-x1e80100" };
+		struct pci_bus root = { .domain = bad & 4 ? 6 : 4 };
+		struct pci_host_bridge bridge = { .bus = &root };
+		struct pci_bus bus = { .bridge = bad & 16 ? NULL : &bridge };
+		struct pci_dev ep = {
+			.bus = &bus, .vendor = bad & 32 ? 0 : 0x17cb,
+			.device = bad & 64 ? 0 : 0x1107,
+			.class = bad & 128 ? 0x010802 : 0x028000,
+			.dev.of_node = bad & 256 ? NULL : "pci17cb,1107",
+		};
+		machine = bad & 1 ? "microsoft,denali" : "microsoft,denali-oled";
+		enumerated = bad & 8 ? NULL : &ep;
+		host.power.is_prepared = bad & 512;
+		lookups = puts_done = 0;
+		qcom_pcie_denali_wlan_async(&host, &bridge);
+		assert(host.power.async_suspend == !bad);
+		assert(lookups == !(bad & 7) && puts_done == !(bad & 15));
+		assert(!ep.dev.refs && !ep.dev.power.async_suspend);
+	}
+}
+
+enum { SOC = 1, WLAN = 2, NVME = 4, PCI = 8, PWR = 16, PMU = 32, GCC = 64, PHY = 128 };
+#define DEV(id) { .power = { .completion = id, .in_dpm_list = true } }
+
+static void ordering(void)
+{
+	struct device soc = DEV(SOC), wlan = DEV(WLAN), nvme = DEV(NVME);
+	struct device pci = DEV(PCI), pwr = DEV(PWR), pmu = DEV(PMU), gcc = DEV(GCC), phy = DEV(PHY);
+	/* Keep these synthetic links separate from the observed active PMU
+	 * supplier of the pwrctrl platform child. */
+	struct device_link hw[] = {
+		{ &gcc, &wlan, 2, DL_FLAG_MANAGED }, { &phy, &wlan, 0, DL_FLAG_STATELESS },
+		{ &pmu, &wlan, 2, DL_FLAG_INFERRED | DL_FLAG_SYNC_STATE_ONLY },
+		{ &nvme, &wlan, DL_STATE_DORMANT, 0 }, { 0 }
+	};
+	struct device_link seq[] = { { &pmu, &pwr, 2, DL_FLAG_MANAGED }, { 0 } };
+
+	wlan.parent = nvme.parent = &soc;
+	soc.children[0] = &nvme;
+	soc.children[1] = &wlan;
+	wlan.suppliers = hw;
+	pci.parent = pwr.parent = &wlan;
+	wlan.children[0] = &pci;
+	wlan.children[1] = &pwr;
+	pwr.suppliers = pmu.consumers = seq;
+	device_enable_async_suspend(&pci); /* existing PCI host bridge flag */
+	pm_async_enabled = true;
+	capacity = true;
+	dpm_async_resume_subordinate(&soc, NULL);
+	assert(!queued && !is_async(&wlan));
+	dpm_wait_for_subordinate(&wlan, false);
+	assert(waited == PCI);
+
+	device_enable_async_suspend(&wlan);
+	pm_async_enabled = false;
+	assert(!is_async(&wlan));
+	pm_async_enabled = tracing = true;
+	assert(!is_async(&wlan));
+	tracing = capacity = false;
+	dpm_async_resume_subordinate(&soc, NULL);
+	assert(!queued && !wlan.refs && !wlan.power.work_in_progress);
+	/* At list traversal, schedule failure is a synchronous fallback,
+	 * not a host completion. The caller runs device_resume_noirq(). */
+	assert(!dpm_async_fn(&wlan, NULL) && !wlan.refs);
+	assert(wlan.power.work_in_progress);
+	wlan.power.work_in_progress = false;
+
+	capacity = true;
+	dpm_async_resume_subordinate(&soc, NULL);
+	dpm_async_resume_subordinate(&soc, NULL);
+	assert(dpm_async_fn(&wlan, NULL));
+	assert(queued == WLAN && wlan.refs == 1 && !nvme.refs);
+	waited = 0;
+	assert(dpm_wait_for_superior(&wlan, true));
+	/* Real PMU dependency belongs to the child. No inherited wait, even
+	 * if an extra sync-state-only link to the same supplier is modeled. */
+	assert(waited == (SOC | GCC | PHY));
+	waited = 0;
+	/* The synchronous child waits for its async host but doesn't issue
+	 * a completion wait for a synchronous supplier (normal list order). */
+	assert(dpm_wait_for_superior(&pwr, false));
+	assert(waited == WLAN);
+	waited = 0;
+	assert(dpm_wait_for_superior(&pwr, true)); /* hypothetical async child */
+	assert(waited == (WLAN | PMU));
+	waited = 0;
+	phy.power.no_pm = true;
+	assert(dpm_wait_for_superior(&wlan, true));
+	assert(waited == (SOC | GCC));
+	wlan.power.in_dpm_list = false;
+	assert(!dpm_wait_for_superior(&wlan, true));
+	wlan.power.in_dpm_list = true;
+	put_device(&wlan);
+	wlan.power.work_in_progress = false;
+	queued = waited = 0;
+	dpm_async_suspend_superior(&pci, NULL);
+	assert(queued == WLAN && wlan.refs == 1);
+	dpm_wait_for_subordinate(&wlan, true);
+	assert(waited == (PCI | PWR));
+	put_device(&wlan);
+	waited = 0;
+	dpm_wait_for_subordinate(&pmu, true);
+	assert(waited == PWR);
+	assert(!nvme.power.async_suspend && !wlan.refs && !soc.refs);
+}
+
+int main(void)
+{
+	gate();
+	ordering();
+	puts("1024 probe cases; WLAN-only selection; async queues and direct waits; no inherited PMU wait");
+	return 0;
+}
