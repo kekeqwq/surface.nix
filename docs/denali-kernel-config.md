@@ -745,3 +745,22 @@ hit the WARN on this board. The trigger is a narrow five-second window around
 a charger edge plus a fast lid close, which we have not produced in testing.
 It is still a Windows-parity improvement because the battery gauge is part of
 daily use, and the race is real in the code.
+
+## Aggregator registry fixes already present in rc4 (2026-12-17)
+
+Two more queued `platform/surface` aggregator fixes were checked and **both are
+already in the rc4 baseline**, so there is nothing to apply:
+
+- **`acd0acb8` (missing `fwnode_handle_put()` in the registry walk).** rc4
+  `bus.c:492` already carries `fwnode_handle_put(child)` inside the
+  `fwnode_for_each_child_node()` loop, and `bus.c:56` has the companion
+  `fwnode_handle_put(sdev->dev.fwnode)`. The patch fails to apply because the
+  context it targets is already fixed.
+- **`bc923d59` (wrong warning when the controller is destroyed in probe).**
+  The patch widens `WARN_ON(ctrl->state != SSAM_CONTROLLER_STOPPED)` to also
+  accept `SSAM_CONTROLLER_INITIALIZED`. It fails to apply, and the probe
+  warning it would silence has never appeared in any journal on this board, so
+  there is no observed regression to close.
+
+Both were excluded from the candidate set rather than fuzzed in, matching the
+rule that a hunk conflict is not grounds for acceptance.
