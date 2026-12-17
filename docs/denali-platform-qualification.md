@@ -155,6 +155,15 @@ python3 -IB tests/denali-apss-window.py
 - 12 月 10 日裸机首对 Qualcomm 41.856→41.375 Wh，满充量 48.110 Wh，约一个百分点；一格在 1,862.32 s 读表窗相当于 **0.930 W**。不能据此声称能分辨 0.30 与 0.20 W，更不能用这一格纠正 BAT1 的 0.220 Wh 下降。Gen 52 满充量 48.580 Wh 时，一格在 8 h 也相当于 0.0607 W。两表睡前的 8.744 Wh 差距远超一格，原因仍不明。
 - [SAM 驱动](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c#L209-L278)在本机的读缓存是 1,000 ms，恢复时主动重读 BIX/BST；[X1E 的 Qualcomm 路径](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L473-L536)对各属性请求状态，仍不保证固件这时更新读数。两个 sysfs 文件不是同时采样的精密电表。
 
+### 读表有多新？（2026-12-17）
+
+Gen 52 裸机回执的五次 BAT1 `energy_now` 调用依次耗时 **3.504 / 3.476 / 0.093 / 3.508 / 0.128 ms**。第三次虽在 PM exit 后约 83 ms 开读，**不能当作固件在那一刻新采的样本**。
+
+- rc4 [SAM 状态缓存](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c#L209-L264)：`spwr_battery_get_property()` 在锁内以 `cached=true` 查 BST。若尚在有效期内就复用；过期且电池在位则读 STA、BST，成功后以 jiffies 记时间。满充量来自 BIX，不保证每次读取都刷新。Gen 52 此次检查 `/sys/module/surface_battery/parameters/cache_time` 为默认 **1000 ms**，`CONFIG_HZ=1000`；旧回执没有记这个参数。
+- [正常系统恢复回调](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c#L811-L815)走 `spwr_battery_recheck_full()`，在位时重读 STA、BIX、BST 并更新时间戳。正常调用发生在 [dpm_resume_end 阶段，早于打印 exit](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/kernel/power/suspend.c#L538-L650)。所以快速返回可以是在用**恢复时**重读的值，不等于睡前旧值。两轮 PM 边沿之间的内核日志都没匹配到电池设备或恢复失败提示，没记录逐次请求，不能凭时延判定命中或回调成功。
+- X1E 用 [Qualcomm 的 SC8280XP 更新路径](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L473-L531)。`info.valid` 省略的是信息请求；即使有效，正常读属性仍会发状态请求。返回相同也不能推定没有请求、固件刷新过或耗电为零。多项属性是分次读取，不是原子快照。裸机睡前同为满充 **48.530 Wh**，BAT1 **41.250 Wh / 84%**，Qualcomm **41.251 Wh / 85%**，恰在 85% 的 **41.2505 Wh** 两侧，整数截断就能造成显示差一档，实差仅 **1 mWh**。
+- 下述清醒时间约束的是**读调用**，不覆盖此前 Linux 缓存、固件采样延迟或校准误差。不以缓存期限平移读表窗，不改参数、不额外轮询。新回执记录 `policy.bat1_cache_ms`；Gen 55 核对要求实读 1000，和限充缓存是两件事。
+
 ### 充电阈值写入记录（2026-12-17）
 
 12 月 16 日下午同一内核、外电在线，两表都报告 48.400/48.400 Wh，阈值缓存为 `0/0`。X1E 读取属性时虽会请求电池状态，阈值字段却来自驱动缓存；探测初始化调用在本机缺少 `charge_limit_*` NVMEM 引用时不能给出固件设定。[rc4 的两个 setter](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L662-L758)即使传输失败也返回 0。[上游错误传播修复](denali-kernel-config.md#four-queued-qcom_battmgr-fixes-checked-on-rc4-2026-12-17)只通过了编译和对照，未部署，也不提供禁用或回读。
@@ -207,6 +216,19 @@ sudo -n python3 -IB "$src/scripts/denali-apss-window.py" "$receipt"
 ```
 
 专用回放要求完整裸机随访，重算摘要并与实际静置起点核对。它不证明机主声明、固件行为或记录未被人为重写。旧档和另行安排的 DP 对照仍用通用 `denali-battery-cycle.py --replay`，不伪造 Gen 55 上下文。旧 [ACWake 跟随器](../scripts/denali-acwake-night.py)只适配 `-Surface-ACWake`，不用于这里。
+
+### 两晚独立对照
+
+只有分别完成上述核对、测量和单轮复算后，才按先后给出两个私有文件名。使用录制时同一套脚本；离线操作不启动服务、不读真机，权限足够时无须 sudo。
+
+```bash
+sudo -n python3 -IB "$src/scripts/denali-gen55-night.py" --compare "$earlier" "$later"
+```
+
+- 每份先独立验证。要求同一系统、同一组脚本摘要、键盘声明、两项限充缓存、裸机拓扑和政策。启动后首次挂起前的 USB 和盖子唤醒许可可与后一次不同，要求三项均可读，且每次首样和随访均已禁用。要有起始短按、PMIC 键唤醒证据、APSS 对齐、BAT1 两次读调用间清醒上界 ≤30 s（含 PM 过程），随访不得出现 BAT1 回升或表差超过较小满充量的 2%。只容许 `unpaired:cxsd/aosd/ddr/adsp` 这类非 APSS 驻留缺口，保留标记，不当零。其余标记均转为单轮人工复核。
+- 同 boot 时后一轮的静置起点须晚于前一轮 +60 s 的两表读取结束，双时钟和 PM 计数不能回退，成功数不变时不允许有未解释的实睡。改文件名或重排 JSON 不能把一轮变两轮。跨 boot 只核对各自记录和共同条件，不跨启动比较时钟原点。摘要用于找回原件，不证明两次确为不同夜、期间从未插拔或没有人改过记录；还须核对机主记录和恢复表现。
+- 两轮各报 BAT1 原值、读窗均值、清醒边界、首样后的额外掉电、两表差和独立的 Qualcomm 诊断。按各自 OS 实睡秒数 S 算 `budget_uWh = 目标毫瓦 × 1000 × S / 3600`，`remaining_uWh` 是预算减去**整段** BAT1 下降，不扣清醒耗电，不把 +30/+60 s 纳入主窗口，不在两夜间抵消。负数表示这个保守口径超支，不等于纯睡必然超支；非负也不消除电量计误差。`covers_8h` 仅表示该轮实睡是否达到 28,800 s，不外推早醒短窗。没有自动通过结论。
+- [合成反例](../tests/denali-gen55-night.py)：实睡 8 h、清醒 13 s、掉 2.401 Wh，读窗均值略低于 0.30 W，但首档仍**超出 1 mWh**。另一轮掉 2.000 Wh 也不能替它达标。`c3768e5` 在 Surface 串行运行 `denali-gen55-check`（19+20）、`denali-battery-cycle`（86）、`denali-battery-journal`（2）和 `denali-wifi-recovery`（24）共 **151 项**通过。Gen 52 启动、Gen 55 当前的只读核对仍以 2 拒绝。无真机 Gen 55 电池夜数据。
 
 ### 配对采集的共同条件
 
