@@ -1138,6 +1138,19 @@
           postInstall = "";
           dontFixup = true;
         });
+        denali-pm-callbacks =
+          pkgs.runCommand "denali-pm-callbacks-tests" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            mkdir scripts tests
+            cp ${./scripts/denali-pm-callbacks.py} scripts/denali-pm-callbacks.py
+            cp ${./tests/denali-pm-callbacks.py} tests/denali-pm-callbacks.py
+            python3 -IB tests/denali-pm-callbacks.py
+            touch "$out"
+          '';
+        denali-pcie-timers =
+          pkgs.runCommandCC "denali-pcie-timer-model" { nativeBuildInputs = [ pkgs.python3 ]; } ''
+            python3 -IB ${./tests/denali-pcie-timers.py} ${mainlineDailyKernel.src} \
+              ${./pkgs/config-denali-mainline.aarch64} ${./tests/denali-pcie-timers.c} > "$out"
+          '';
         denali-pcie-wlan-async =
           pkgs.callPackage ./pkgs/denali-pcie-async-check.nix { kernel = mainlineDailyKernel; };
         denali-wcn7850-board =
