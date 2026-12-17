@@ -1,0 +1,49 @@
+--- a/denali-panel-retry.h
++++ b/denali-panel-retry.h
+@@ -4,19 +4,30 @@
+ 	bool enabled;
+ 	bool pending;
+ 	bool paused;
++	/* Includes a dequeued invocation waiting for io_lock or panel_lock. */
++	bool claimed;
+ };
++
++static inline bool denali_panel_claim(struct denali_panel_retry *g)
++{
++	if (!g->pending || !g->enabled || g->paused || g->claimed)
++		return false;
++	g->claimed = true;
++	return true;
++}
+ 
+ static inline bool denali_panel_event(struct denali_panel_retry *g, bool enabled)
+ {
+ 	bool rising = enabled && !g->enabled;
+ 
+ 	g->enabled = enabled;
+-	return rising && g->pending && !g->paused;
++	return rising && denali_panel_claim(g);
+ }
+ 
+ static inline void denali_panel_pause(struct denali_panel_retry *g, bool paused)
+ {
+ 	g->pending = false;
++	g->claimed = false;
+ 	g->paused = paused;
+ }
+ 
+@@ -24,12 +35,13 @@
+ static inline bool denali_panel_retry_now(struct denali_panel_retry *g, bool eligible)
+ {
+ 	g->pending = eligible && !g->paused;
+-	return !g->paused && (!g->pending || g->enabled);
++	return !g->paused && (!eligible || denali_panel_claim(g));
+ }
+ 
+ /* Recheck the display at work dispatch, not just at queue time. */
+ static inline bool denali_panel_begin(struct denali_panel_retry *g)
+ {
++	g->claimed = false;
+ 	if (g->paused || (g->pending && !g->enabled))
+ 		return false;
+ 	g->pending = false;

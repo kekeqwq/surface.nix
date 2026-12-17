@@ -1303,6 +1303,10 @@
             grep -Fx 'of:N*T*Cqcom,adreno-gmu' aliases
             touch "$out"
           '';
+        denali-touch-retry-claim = pkgs.callPackage ./pkgs/denali-touch-retry-check.nix {
+          kernel = mainlineDailyKernel;
+          inherit touchPanelRetry touchPen;
+        };
         denali-panel-retry = dailyPkgs.runCommandCC "denali-panel-retry-state" { } ''
           $CC -std=c11 -Wall -Wextra -Werror -include stdbool.h \
             -include ${./pkgs/denali-panel-retry.h} -o check ${./tests/denali-panel-retry.c}
