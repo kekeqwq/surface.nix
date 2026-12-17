@@ -299,7 +299,7 @@ sudo -n python3 -IB "$src/scripts/denali-display-journal.py" --cycle "$receipt"
 | 路径 | 已核查 | 下一项实机验收 |
 |---|---|---|
 | 启动、NVMe、LUKS、ZFS | 本轮 `1bf8000.pcie` 恢复 Gen4 ×4，后续池健康。当前 OpenZFS 用户态/模块均 `2.4.99-1` | 正常冷启动、重启、FIDO2/独立恢复口令、可用旧代及独立救援读盘分别验；ESP 先核对引用和剩余空间，保留当前四代（52–55），部署前重新审核回退窗口。不改池特性、`stateVersion` 或解锁链 |
-| 显示、触控、键盘 | 既有 2880×1920、120 Hz 与 [Adreno 渲染验证](gpu-rendering-investigation.md)；G6 Touch、09AE/09AF、POS tablet switch 已枚举，清醒反折时键盘停用、触屏可用，翻回及拆装恢复 | 内屏首帧/红闪、60/120 Hz、双屏和 Sunshine 切换；真手指边缘/多点、HHKB、反折时触控板防误触及睡醒后恢复。保留 [OLED 有界恢复](denali-oled-resume-candidate.md)，红闪和提早醒分开判断 |
+| 显示、触控、键盘 | 既有 2880×1920、120 Hz 与 [Adreno 渲染验证](gpu-rendering-investigation.md)；G6 Touch、09AE/09AF、POS tablet switch 已枚举，清醒反折时键盘停用、触屏可用，翻回及拆装恢复；12 月 17 日机主确认 Sunshine 长期日用正常，串流验收合格 | 内屏首帧/红闪、60/120 Hz、双屏布局；真手指边缘/多点、HHKB、反折时触控板防误触及睡醒后恢复。保留 [OLED 有界恢复](denali-oled-resume-candidate.md)，红闪和提早醒分开判断 |
 | 声音、麦克风 | 保护静音、校准和解除静音均有回执；Gen 55 另经机主确认清醒播放、音量和[左右声道及 MicArray 短双工](fullio-audio-acceptance.md#gen-55-attended-duplex-check)正常 | 醒后首播、静置重开、持续双工、语音质量和长播失真分开。保持 v19c Q28、0 dB/GainStep 30、PA/保护门；不重放同一不确定 trigger。参见 [FullIO](fullio-audio-acceptance.md) |
 | 无线及存储恢复 | `1c08000.pcie` 是 WLAN；两条 PCIe 都重新训练。[WCN7850](denali-wifi-recovery.md) 有 API 2 精确匹配；32 位 coherent DMA、全高区 CMA 和 order 10 上限可解释大块失败，已回放 QMI 拆分路径 | 细分 SME 认证前 16.4 s、首次可用连接和重试，验证 hwmon 恢复；配对 BT 键鼠及音频另验。不动 NVMe，不把告警直接当 2 W 原因 |
 | USB-C、供电与温控 | 两个 PS883x 已绑定，电池夜的 SanDisk 枚举 480 Mb/s。[Gen 52 清醒裸机对照](denali-ps883x.md)：两口六路供电使用数为零，`clk3` / `clk4` 仍各有一次引用；睡中功耗未知。USB 与盖子唤醒许可关闭，PMIC 键保留 | 每口正反向 USB 3、DP Alt Mode、充电及复合坞在睡醒前后的链路；480 Mb/s 盘不能验证 SuperSpeed。保留 CPU 温控，记录实际负载/温度/降频与离电亮屏续航。物理 VBUS 仍未切断，维持默认禁用 |
