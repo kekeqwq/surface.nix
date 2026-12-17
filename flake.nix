@@ -517,6 +517,41 @@
       });
       sbatteryCompileFixed = compileSbatteryObject mainlineDailyKernel "denali-sbattery-compile-object" true;
       sbatteryCompileControl = compileSbatteryObject mainlineDailyKernel "denali-sbattery-compile-object-control" false;
+      compilePmicAltmodeObject = kernel: name: upstream: kernel.overrideAttrs (old: {
+        pname = name;
+        patchFlags = [ "-p1" "--batch" "--forward" "--fuzz=0" ];
+        postPatch = (old.postPatch or "") + pkgs.lib.optionalString upstream (
+          pkgs.callPackage ./pkgs/denali-pmic-altmode-upstream.nix { }
+        );
+        buildFlags = [ "drivers/soc/qcom/pmic_glink_altmode.o" ];
+        postBuild = ''
+          ${pkgs.lib.optionalString upstream ''
+            src=drivers/soc/qcom/pmic_glink_altmode.c
+            # On unbind the per-port and enable works must be disabled and
+            # waited for before the client and altmode context go away.
+            test "$(grep -cF 'pmic_glink_altmode_disable_work' $src)" = 2
+            grep -qF 'disable_work_sync(&altmode->enable_work);' $src
+            test "$(grep -cF 'disable_work_sync(&alt_port->work);' $src)" = 1
+            grep -qF 'devm_add_action_or_reset(dev, pmic_glink_altmode_disable_work, altmode);' $src
+            grep -qF 'Registered after the client' $src
+          ''}
+          ${pkgs.lib.optionalString (!upstream) ''
+            src=drivers/soc/qcom/pmic_glink_altmode.c
+            # Negative control: rc4 has no unbind-time work disable at all.
+            test "$(grep -cF 'pmic_glink_altmode_disable_work' $src)" = 0
+            test "$(grep -cF 'disable_work_sync' $src)" = 0
+          ''}
+        '';
+        installPhase = ''
+          mkdir -p "$out" "$dev" "$modules" "$out/source"
+          cp "$buildRoot"/drivers/soc/qcom/pmic_glink_altmode.o "$out/"
+          cp drivers/soc/qcom/pmic_glink_altmode.c "$out/source/"
+        '';
+        postInstall = "";
+        dontFixup = true;
+      });
+      pmicAltmodeCompileFixed = compilePmicAltmodeObject mainlineDailyKernel "denali-pmic-altmode-compile-object" true;
+      pmicAltmodeCompileControl = compilePmicAltmodeObject mainlineDailyKernel "denali-pmic-altmode-compile-object-control" false;
       mkTouchModule =
         kernelPackages: extraPatches:
         kernelPackages.callPackage ./pkgs/denali-module-candidate.nix {
@@ -921,6 +956,24 @@
               test "$(grep -cF 'system_freezable_wq' "${sbatteryCompileFixed}/source/surface_battery.c")" = 1
               test "$(grep -cF 'system_freezable_wq' "${sbatteryCompileControl}/source/surface_battery.c")" = 0
               echo "fixed uses the freezable queue, control does not; objects differ" > "$out"
+            '';
+        # rc4 never disables the altmode works on unbind, so a still-running
+        # worker can touch freed altmode state. The fixed object carries the
+        # disable action; the control carries none.
+        denali-pmic-altmode-compile-object = pmicAltmodeCompileFixed;
+        denali-pmic-altmode-compile-object-control = pmicAltmodeCompileControl;
+        denali-pmic-altmode-compile-object-diff =
+          pkgs.runCommand "denali-pmic-altmode-compile-object-diff" { }
+            ''
+              test -s "${pmicAltmodeCompileFixed}/pmic_glink_altmode.o"
+              test -s "${pmicAltmodeCompileControl}/pmic_glink_altmode.o"
+              if cmp -s "${pmicAltmodeCompileFixed}/pmic_glink_altmode.o" "${pmicAltmodeCompileControl}/pmic_glink_altmode.o"; then
+                echo 'the patched object is byte-identical to the control' >&2
+                exit 1
+              fi
+              test "$(grep -cF 'pmic_glink_altmode_disable_work' "${pmicAltmodeCompileFixed}/source/pmic_glink_altmode.c")" = 2
+              test "$(grep -cF 'pmic_glink_altmode_disable_work' "${pmicAltmodeCompileControl}/source/pmic_glink_altmode.c")" = 0
+              echo "fixed disables the works on unbind, control does not; objects differ" > "$out"
             '';
         # The fixed object must carry the teardown guard and the signed
         # temperature; the control must keep rc4's unsigned field and the
