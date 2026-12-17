@@ -15,7 +15,10 @@ from itertools import pairwise
 from pathlib import Path
 
 wifi = runpy.run_path(str(Path(__file__).with_name('denali-wifi-recovery.py')))
-LIMIT = 4096
+journal = runpy.run_path(str(Path(__file__).with_name('denali-journal-window.py')))
+LIMIT = journal['LIMIT']
+kernel = journal['kernel']
+printk_stamp = journal['printk_stamp']
 # Match the kernel MESSAGE or the part *after* the exact device name. Never
 # take output labels, addresses, reason strings, SSIDs or IDs from MESSAGE.
 PLATFORM = {
@@ -77,11 +80,6 @@ def match(patterns, message):
     return next((label for label, pattern in patterns.items() if re.match(pattern, message)), None)
 
 
-def kernel(row):
-    # Only LOG_KERN, not userspace messages sent to /dev/kmsg.
-    return row.get('_TRANSPORT') == 'kernel' and row.get('SYSLOG_FACILITY') == '0'
-
-
 def classify(row, iface):
     message = row['MESSAGE']
     if not isinstance(message, str) or '\n' in message or '\r' in message:
@@ -105,17 +103,6 @@ def classify(row, iface):
             prefix = f'{kind} ({iface}): '
             if message.startswith(prefix):
                 return match(patterns, message[len(prefix):])
-    return None
-
-
-def printk_stamp(row):
-    # journald-kmsg.c in systemd 262.2 writes both names from the same
-    # /dev/kmsg field. On rc4 that field is printk's local_clock(), NOT
-    # either journal receipt time or the nl80211 BOOTTIME time base.
-    first = row.get('_SOURCE_MONOTONIC_TIMESTAMP')
-    if (isinstance(first, str) and first == row.get('_SOURCE_BOOTTIME_TIMESTAMP')
-            and re.fullmatch('[1-9][0-9]{0,19}', first)):
-        return int(first)
     return None
 
 
@@ -163,17 +150,10 @@ def collect(after, last_sample, entry, exit_event):
                rf'|(?:{NM_PREFIX})?(?:manager: sleep: wake requested '
                rf'|device \({name}\): (?:{"|".join(NM_DEVICE.values())})'
                rf'|dhcp4 \({name}\): (?:{"|".join(DHCP.values())})))')
-    fields = ','.join((*wifi['battery']['JOURNAL_FIELDS'], '_SYSTEMD_UNIT', '_COMM', '_TRANSPORT', 'NM_DEVICE',
-                       'SYSLOG_FACILITY', '_SOURCE_MONOTONIC_TIMESTAMP', '_SOURCE_BOOTTIME_TIMESTAMP'))
-    cmd = ['journalctl', '--boot=0', '--reverse', '--no-pager', '--quiet', '--output=json', '--output-fields=' + fields,
-           '--case-sensitive=yes', '--grep=' + pattern, '--lines=' + str(LIMIT + 1), '_TRANSPORT=kernel', '+',
-           '_SYSTEMD_UNIT=wpa_supplicant.service', '+', '_SYSTEMD_UNIT=NetworkManager.service']
-    output = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                            check=True, timeout=20).stdout.splitlines()
-    if len(output) > LIMIT:
-        raise ValueError('refuse a possibly truncated journal')
-    # Restore journal order even for ties, not alphabetical order by label.
-    events = project((json.loads(line) for line in reversed(output)), iface, entry, exit_event)
+    fields = ('_SYSTEMD_UNIT', '_COMM', 'NM_DEVICE', '_SOURCE_MONOTONIC_TIMESTAMP', '_SOURCE_BOOTTIME_TIMESTAMP')
+    sources = ('_TRANSPORT=kernel', '+', '_SYSTEMD_UNIT=wpa_supplicant.service', '+',
+               '_SYSTEMD_UNIT=NetworkManager.service')
+    events = project(journal['query']('0', pattern, fields, sources), iface, entry, exit_event)
     wifi['same_cycle'](after, last_sample)
     if wifi['identify']()[0] != index or socket.if_indextoname(index) != iface:
         raise ValueError('interface changed')

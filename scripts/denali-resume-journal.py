@@ -1,0 +1,170 @@
+"""Project existing Denali kernel messages for a completed deep cycle.
+
+No hardware access, journal follower or PM changes. Each clock is relative
+to its own PM exit; neither measures time asleep or end-to-end wake latency.
+"""
+
+import argparse
+import json
+import re
+import runpy
+import subprocess
+from collections import defaultdict
+from pathlib import Path
+
+journal = runpy.run_path(str(Path(__file__).with_name('denali-journal-window.py')))
+US = journal['US']
+TAIL = 5  # seconds; bounded view of deferred touch initialization, not a deadline
+# Require both the kernel device metadata and the driver prefix. Keep instance
+# names for MHI and NVMe: those log records alone do not identify the PCI parent.
+RULES = {
+    (None, None): {
+        'cpu_disable': r'Disabling non-boot CPUs \.\.\.',
+        'cpu_enable': r'Enabling non-boot CPUs \.\.\.',
+        'cpu11_up': r'CPU11 is up',
+        'thaw_start': r'Restarting tasks: Starting',
+        'thaw_done': r'Restarting tasks: Done',
+    },
+    ('mhi', '+mhi:mhi0'): {
+        'mhi0_request': r'mhi mhi0: Requested to power ON',
+        'mhi0_setup': r'mhi mhi0: Power on setup success',
+        'mhi0_wait': r'mhi mhi0: Wait for device to enter SBL or Mission mode',
+    },
+    ('nvme', 'char0'): {
+        'nvme0_queues': r'nvme nvme0: [0-9]+/[0-9]+/[0-9]+ default/read/poll queues',
+    },
+    ('pci', '+pci:0004:01:00.0'): {
+        'qmi_delayed': (r'ath12k_wifi7_pci 0004:01:00\.0: qmi dma allocation failed '
+                        r'\([0-9]+ B type [0-9]+\), will try later with small size'),
+        'qmi_caps': (r'ath12k_wifi7_pci 0004:01:00\.0: chip_id 0x[0-9a-f]+ chip_family 0x[0-9a-f]+ '
+                     r'board_id 0x[0-9a-f]+ soc_id 0x[0-9a-f]+'),
+        'restart_timeout': r'ath12k_wifi7_pci 0004:01:00\.0: timeout while waiting for restart complete',
+    },
+    ('spi', '+spi:spi0.0'): {
+        'touch_init': r'mshw0485-touch spi0\.0: touch controller initialized recoveries=[0-9]+ resets=[0-9]+',
+        'touch_failed': (r'mshw0485-touch spi0\.0: touch controller initialization failed stage=[a-z0-9-]+ '
+                         r'ret=-[0-9]+ failures=[0-9]+(?:; waiting for OLED enable|; retrying)?'),
+        'touch_retry': r'mshw0485-touch spi0\.0: dispatching post-resume A1 retry with OLED enabled \(attempt [1-3]/3\)',
+    },
+}
+for role, address in (('nvme', '1bf8000'), ('wlan', '1c08000')):
+    prefix = rf'qcom-pcie {address}\.pcie: '
+    RULES['platform', f'+platform:{address}.pcie'] = {
+        role + '_l2_timeout': prefix + r'Timeout waiting for L2 entry! LTSSM: 0x[0-9a-f]+',
+        role + '_link': prefix + r'PCIe Gen\.[0-9]+ x[0-9]+ link up',
+        role + '_link_failed': prefix + r'Link failed to come up\. LTSSM: [A-Za-z0-9._-]+',
+    }
+
+LABELS = {label for rules in RULES.values() for label in rules}
+FILTER = (r'^(?:PM: suspend (?:entry|exit)|(?:'
+          + '|'.join(pattern for rules in RULES.values() for pattern in rules.values()) + r')$)')
+
+
+def classify(row):
+    msg = row['MESSAGE']
+    if not journal['kernel'](row) or not isinstance(msg, str) or len(msg) > 512:
+        return None
+    subsystem, device = row.get('_KERNEL_SUBSYSTEM'), row.get('_KERNEL_DEVICE')
+    if subsystem == 'nvme':
+        if not isinstance(device, str) or not re.fullmatch('c[1-9][0-9]*:0', device):
+            return None
+        device = 'char0'
+    rules = RULES.get((subsystem, device), {})
+    return next((label for label, pattern in rules.items() if re.fullmatch(pattern, msg)), None)
+
+
+def collect(boot):
+    fields = ('_KERNEL_SUBSYSTEM', '_KERNEL_DEVICE', '_SOURCE_MONOTONIC_TIMESTAMP', '_SOURCE_BOOTTIME_TIMESTAMP')
+    return journal['query'](boot, FILTER, fields, ('_TRANSPORT=kernel', 'SYSLOG_FACILITY=0'))
+
+
+def summarize(events, info):
+    # Recompute gaps even for previously minimized receipts. Never pick the
+    # first/last of several attempts or add up overlapping device timelines.
+    start, upper = info['window_us_from_pm_exit']
+    if (type(start) is not int or type(upper) is not int or not start < 0 <= upper <= TAIL * US
+            or not isinstance(events, list) or not 2 <= len(events) <= journal['LIMIT']):
+        raise ValueError('invalid window')
+    received, source = start, start - US
+    seen = defaultdict(list)
+    for event in events:
+        if not isinstance(event, list) or len(event) != 3:
+            raise ValueError('invalid event')
+        stamp, origin, label = event
+        if (type(stamp) is not int or type(origin) is not int or not received <= stamp <= upper
+                or not source <= origin <= TAIL * US or label not in LABELS | {'pm_entry', 'pm_exit'}):
+            raise ValueError('invalid timestamp, order or event')
+        received, source = stamp, origin
+        seen[label].append(origin)
+    if (events[0][0] != start or events[0][2] != 'pm_entry' or len(seen['pm_entry']) != 1
+            or events[0][1] >= 0 or abs(events[0][1] - start) > US
+            or seen['pm_exit'] != [0] or [0, 0, 'pm_exit'] not in events):
+        raise ValueError('inconsistent PM edges')
+
+    # Only link announcements during a uniquely marked kernel resume. Keep
+    # signed differences: a WLAN-first order must not turn into a speedup.
+    gaps = {}
+    if len(seen['cpu_enable']) == 1 and seen['cpu_enable'][0] < 0:
+        anchor = seen['cpu_enable'][0]
+        gaps['cpu_enable_to_exit'] = -anchor
+        for name in ('cpu11_up', 'nvme_link', 'wlan_link', 'mhi0_request', 'qmi_caps', 'nvme0_queues', 'thaw_done'):
+            if len(seen[name]) == 1 and anchor <= seen[name][0] <= 0:
+                gaps['cpu_enable_to_' + name] = seen[name][0] - anchor
+        if 'cpu_enable_to_nvme_link' in gaps and 'cpu_enable_to_wlan_link' in gaps:
+            gaps['wlan_minus_nvme_link'] = seen['wlan_link'][0] - seen['nvme_link'][0]
+    return {**info, 'journal_us_printk_us_label': events, 'printk_gaps_us': gaps,
+            'repeated': sorted(k for k, stamps in seen.items() if len(stamps) > 1)}
+
+
+def project(rows, boot, target):
+    (entry, leave), selected, info = journal['window'](rows, boot, target, lead_s=0, tail_s=TAIL)
+    end = journal['printk_stamp'](leave)
+    events = []
+    for offset, row in selected:
+        if row is entry:
+            label = 'pm_entry'
+        elif row is leave:
+            label = 'pm_exit'
+        else:
+            label = classify(row)
+        if label:
+            origin = journal['printk_stamp'](row)
+            if origin is None or end is None:
+                raise ValueError('missing or conflicting printk clock')
+            events.append([offset, origin - end, label])
+    return summarize(events, info)
+
+
+def replay(saved, target, digest):
+    if not digest or saved['cycle_sha256'] != digest or saved['pm_edges_sha256'] != journal['edge_digest'](target):
+        raise ValueError('different cycle')
+    start, end = [int(row['__MONOTONIC_TIMESTAMP']) for row in target]
+    bounds = saved['window_us_from_pm_exit']
+    if not isinstance(bounds, list) or len(bounds) != 2 or bounds[0] != start - end:
+        raise ValueError('different PM window')
+    info = {'pm_edges_sha256': journal['edge_digest'](target), 'pm_entry_us_from_pm_exit': start - end,
+            'window_us_from_pm_exit': bounds}
+    return summarize(saved['journal_us_printk_us_label'], info)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--cycle', type=Path, help='completed battery JSONL')
+    mode.add_argument('--archived', nargs=2, metavar=('BOOT_ID', 'EXIT_SECOND'),
+                      help='legacy: full boot UUID and PM exit ISO second with timezone')
+    parser.add_argument('--replay', type=Path, help='offline: reduced projection with original --cycle only')
+    args = parser.parse_args()
+    try:
+        boot, target, digest = journal['selection'](args.cycle, args.archived)
+        if args.replay:
+            result = replay(json.loads(args.replay.read_bytes()), target, digest)
+        else:
+            result = project(collect(boot), boot, target)
+        print(json.dumps({'cycle_sha256': digest, **result}, indent=2))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, OverflowError, subprocess.SubprocessError):
+        parser.exit(2, 'Resume timeline unavailable: check receipt, boot, journal and both clocks.\n')
+
+
+if __name__ == '__main__':
+    main()
