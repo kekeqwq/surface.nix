@@ -9,11 +9,14 @@
 
 typedef uint32_t u32;
 typedef void (*async_func_t)(void);
+struct node { struct device *next; };
 struct device {
 	const char *of_node;
 	struct device *parent, *children[3];
 	struct device_link *suppliers, *consumers;
+	struct { struct node suppliers; } links;
 	struct {
+		struct node entry;
 		bool is_prepared, async_suspend, no_pm, in_dpm_list, work_in_progress;
 		unsigned int completion;
 	} power;
@@ -77,8 +80,8 @@ static void device_for_each_child(struct device *dev, void *arg, int (*fn)(struc
 	for (int i = 0; dev->children[i]; ++i)
 		assert(fn(dev->children[i], arg) == 0);
 }
-static struct device *get_device(struct device *dev) { dev->refs++; return dev; }
-static void put_device(struct device *dev) { assert(--dev->refs >= 0); }
+static struct device *get_device(struct device *dev) { if (dev) dev->refs++; return dev; }
+static void put_device(struct device *dev) { if (dev) assert(--dev->refs >= 0); }
 static void wait_for_completion(unsigned int *done) { waited |= *done; }
 static bool async_schedule_dev_nocall(async_func_t fn, struct device *dev)
 {
@@ -87,6 +90,28 @@ static bool async_schedule_dev_nocall(async_func_t fn, struct device *dev)
 		queued |= dev->power.completion;
 	return capacity;
 }
+
+/* Only consumption of the source list matters. No lock or interrupt
+ * behavior, tracing or time is simulated. */
+typedef struct { int event; } pm_message_t;
+typedef int ktime_t;
+static int async_error;
+static pm_message_t pm_transition;
+static struct node dpm_noirq_list;
+static unsigned int done;
+#define ktime_get() 0
+#define trace_suspend_resume(tag, event, start) ((void)(event))
+#define dpm_show_time(start, state, err, name) ((void)(start))
+#define dpm_save_failed_step(phase) assert(false)
+#define lockdep_assert_held(m) ((void)(m))
+#define reinit_completion(id) (done &= ~*(id))
+#define list_empty(list) (!(list)->next)
+#define list_for_each_entry(d, list, member) for (d = (list)->next; d; d = d->member.next)
+#define to_device(node) (node)
+#define list_move_tail(entry, target) (dpm_noirq_list.next = (entry)->next)
+static void async_resume_noirq(void) {}
+static void device_resume_noirq(struct device *dev, pm_message_t state, bool async);
+static void async_synchronize_full(void);
 
 #include "dpm-under-test.h"
 
@@ -201,10 +226,120 @@ static void ordering(void)
 	assert(!nvme.power.async_suspend && !wlan.refs && !soc.refs);
 }
 
+/* Use rc4's noirq list walk. At each boundary ask whether a queued
+ * WLAN host could pass all direct waits with the completions so far.
+ * An ideal worker finishes immediately once eligible. This is not a
+ * prediction of the workqueue's actual progress or elapsed latency. */
+enum { QMP = 256, ICC = 512, REG = 1024 };
+static struct device *radio;
+static unsigned int before_nvme, before_radio, pending_at_nvme;
+
+static unsigned int deps(struct device *dev, bool async)
+{
+	waited = 0;
+	assert(dpm_wait_for_superior(dev, async));
+	return waited;
+}
+
+static void advance(void)
+{
+	if ((queued & WLAN) && !(done & WLAN) && !(deps(radio, true) & ~done)) {
+		before_radio = done;
+		done |= WLAN;
+		put_device(radio);
+	}
+}
+
+static void device_resume_noirq(struct device *dev, pm_message_t state, bool async)
+{
+	unsigned int id = dev->power.completion;
+
+	assert(state.event == 16 && !async);
+	assert(!(done & id));
+	advance();
+	assert(!(deps(dev, false) & ~done));
+	if (id == NVME) {
+		before_nvme = done;
+		pending_at_nvme = (queued & WLAN) ? deps(radio, true) & ~done : 0;
+	}
+	if (id == WLAN)
+		before_radio = done;
+	done |= id;
+	dpm_async_resume_subordinate(dev, async_resume_noirq);
+}
+
+static void async_synchronize_full(void)
+{
+	advance();
+	assert(!(queued & ~done));
+}
+
+static void traversal(bool phy_first, bool opt_in, bool space, bool pmu_barrier)
+{
+	struct device reg = DEV(REG), soc = DEV(SOC), gcc = DEV(GCC), icc = DEV(ICC);
+	struct device qmp = DEV(QMP), phy = DEV(PHY), nvme = DEV(NVME);
+	struct device wlan = DEV(WLAN), pmu = DEV(PMU), pwr = DEV(PWR);
+	struct device_link supplies[] = {
+		{ &gcc, &wlan, 2, DL_FLAG_MANAGED }, { &icc, &wlan, 2, DL_FLAG_MANAGED },
+		{ &reg, &wlan, 0, DL_FLAG_STATELESS }, { &phy, &wlan, 0, DL_FLAG_STATELESS },
+		{ &pmu, &wlan, 2, DL_FLAG_MANAGED }, { 0 }
+	};
+	struct device_link seq[] = { { &pmu, &pwr, 2, DL_FLAG_MANAGED }, { 0 } };
+	/* Collapse the earlier interconnect suppliers into ICC. The QMP
+	 * platform device is not the PHY class supplier. Prepare order in
+	 * archive A vs B; only B also puts the PMU before the WLAN host. */
+	struct device *list[] = {
+		&reg, &soc, &gcc, &icc,
+		phy_first ? &qmp : &nvme, phy_first ? &phy : &qmp, phy_first ? &nvme : &phy,
+		phy_first ? &pmu : &wlan, phy_first ? &wlan : &pmu, &pwr, NULL,
+	};
+
+	assert(!pmu_barrier || phy_first);
+	if (!pmu_barrier)
+		supplies[4].supplier = NULL; /* actual link belongs to pwr */
+	wlan.suppliers = supplies;
+	wlan.links.suppliers.next = &gcc;
+	pwr.suppliers = seq;
+	pwr.links.suppliers.next = &pmu;
+	radio = &wlan;
+	soc.children[0] = &nvme;
+	soc.children[1] = &wlan;
+	wlan.parent = nvme.parent = gcc.parent = qmp.parent = &soc;
+	phy.parent = &qmp;
+	pwr.parent = &wlan;
+	wlan.children[0] = &pwr;
+	if (opt_in)
+		device_enable_async_suspend(&wlan);
+	pm_async_enabled = true;
+	capacity = space;
+	queued = done = before_nvme = before_radio = pending_at_nvme = 0;
+	dpm_noirq_list.next = list[0];
+	for (int i = 0; list[i]; i++) {
+		list[i]->power.entry.next = list[i + 1];
+		list[i]->power.work_in_progress = true; /* previous phase */
+		done |= list[i]->power.completion;
+	}
+	dpm_noirq_resume_devices((pm_message_t){ .event = 16 });
+	bool early = opt_in && space && phy_first && !pmu_barrier;
+	assert(queued == (opt_in && space ? WLAN : 0));
+	assert(!!(before_nvme & WLAN) == early);
+	assert(!!(before_radio & NVME) == !early);
+	assert(pending_at_nvme == (opt_in && space ? (phy_first ? (pmu_barrier ? PMU : 0) : PHY) : 0));
+	assert((before_radio & (GCC | ICC | REG | SOC | PHY | QMP)) == (GCC | ICC | REG | SOC | PHY | QMP));
+	assert(!!(before_radio & PMU) == (phy_first && !early));
+	for (int i = 0; list[i]; i++)
+		assert((done & list[i]->power.completion) && !list[i]->refs);
+	radio = NULL;
+}
+
 int main(void)
 {
 	gate();
 	ordering();
+	for (int i = 0; i < 8; ++i)
+		traversal(i & 1, i & 2, i & 4, false);
+	traversal(true, true, true, true); /* hypothetical direct PMU wait */
 	puts("1024 probe cases; WLAN-only selection; async queues and direct waits; no inherited PMU wait");
+	puts("noirq walk: two PHY placements, queue fallback and a synthetic PMU barrier");
 	return 0;
 }

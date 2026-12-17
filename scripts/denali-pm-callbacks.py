@@ -22,6 +22,13 @@ PHASES = ('dpm_prepare', 'dpm_suspend', 'dpm_suspend_late', 'dpm_suspend_noirq',
 # Match trace_device_pm_callback_start(driver, device, parent, info, event),
 # not a substring in a process name or a coincidentally similar child device.
 DEVICES = {
+    'soc': ('simple-pm-bus soc@0', 'platform'),
+    'gcc': ('gcc-x1e80100 100000.clock-controller', 'soc@0'),
+    'reg_dummy': ('regulator regulator.0', 'reg-dummy'),
+    'icc_1': ('qnoc-x1e80100 interconnect-1', 'platform'),
+    'icc_150': ('qnoc-x1e80100 1500000.interconnect', 'soc@0'),
+    'icc_174': ('qnoc-x1e80100 1740000.interconnect', 'soc@0'),
+    'icc_264': ('qnoc-x1e80100 26400000.interconnect', 'soc@0'),
     'nvme_host': ('qcom-pcie 1bf8000.pcie', 'soc@0'),
     'wlan_host': ('qcom-pcie 1c08000.pcie', 'soc@0'),
     'nvme_phy': ('qcom-qmp-pcie-phy 1bfc000.phy', 'soc@0'),
@@ -38,8 +45,13 @@ DEVICES = {
     'dpu': ('msm_dpu ae01000.display-controller', 'ae00000.display-subsystem'),
 }
 PCI = dict.fromkeys(('nvme_port', 'wlan_port', 'nvme', 'wlan'), 'bus')
-NOIRQ = PCI | dict.fromkeys(('nvme_host', 'wlan_host', 'nvme_phy', 'wlan_phy', 'dpu'), 'power domain')
-NORMAL = PCI | dict.fromkeys(('pwrctrl', 'pmu', 'keys'), 'bus') | dict.fromkeys(('bt', 'touch', 'dpu'), 'driver')
+NOIRQ = PCI | {'soc': 'driver'} | dict.fromkeys(
+    ('gcc', 'nvme_host', 'wlan_host', 'nvme_phy', 'wlan_phy', 'dpu'), 'power domain')
+NORMAL = (PCI | {'reg_dummy': 'class'} | dict.fromkeys(
+    ('soc', 'icc_1', 'icc_150', 'icc_174', 'icc_264', 'pwrctrl', 'pmu', 'keys'), 'bus')
+    | dict.fromkeys(('bt', 'touch', 'dpu'), 'driver'))
+OTHER_PHASE = re.compile(r'(?:(?:sync_filesystems|freeze_processes|syscore_suspend|syscore_resume|thaw_processes)\[0\]'
+                         r'|console_resume_all\[3\]|CPU_(?:ON|OFF)\[(?:[1-9]|1[01])\]) (?:begin|end)')
 
 
 def regular(path, limit):
@@ -90,7 +102,7 @@ def callbacks(records, phase, leader, begin, end):
     for stamp, task, event, data in records:
         if event == 'device_pm_callback_start':
             m = re.fullmatch(r'(.+), parent: (.+), ([a-z ]*)\[' + direction + r'\]', data)
-            if not m or task in active:
+            if not m or task in active or (phase == 'dpm_prepare' and task != leader):
                 raise ValueError('invalid or overlapping callback')
             tag, parent, kind = m.groups()
             name = identify(tag, parent)
@@ -127,8 +139,12 @@ def project(raw):
     # Require a complete transition *into* that phase for every result. Never
     # accept a partial target phase or join callbacks across two cycles.
     index, leader, begin, last, tail, entered = 0, None, None, -1, None, False
+    if b'LOST' in raw:
+        raise ValueError('trace loss marker')
     lines = raw.decode('ascii').split('\n')
     for i, line in enumerate(lines):
+        if len(line) > 1024:
+            raise ValueError('oversized record')
         if i == len(lines) - 1:
             if line and tail is None:
                 raise ValueError('partial line')
@@ -172,20 +188,24 @@ def project(raw):
                     cycle[phase] = callbacks(records, phase, leader, begin, stamp)
                 index += 1
                 begin = None
+        elif event == 'suspend_resume':
+            if begin is not None or tail is not None or not OTHER_PHASE.fullmatch(data):
+                raise ValueError('unexpected phase marker')
         elif event.startswith('device_pm_callback_') and tail is None:
             if begin is None or PHASES[index] == 'machine_suspend':
                 raise ValueError('callback outside phase')
             records.append((stamp, task, event, data))
     if not cycles or leader is not None:
         raise ValueError('no complete phases')
-    return {'trace_sha256': hashlib.sha256(raw).hexdigest(), 'cycles': cycles}
+    return {'trace_sha256': hashlib.sha256(raw).hexdigest(), 'cycles': cycles,
+            'last_complete_phase_unfinished': tail is not None, 'partial_final_line': bool(lines[-1])}
 
 
 def archive(directory):
     date, release, boot, clocks = regular(directory / 'baseline', 1024).decode('ascii').splitlines()
     events = regular(directory / 'events', 1024).decode('ascii').splitlines()
     if (release != '7.4.0-rc4-Surface' or datetime.fromisoformat(date).utcoffset() is None
-            or str(UUID(boot)) != boot or re.findall(r'\[[^]]*\]', clocks) != ['[boot]']
+            or str(UUID(boot)) != boot or [c for c in clocks.split() if '[' in c or ']' in c] != ['[boot]']
             or sorted(events) != sorted('power/' + e for e in EVENTS)):
         raise ValueError('wrong archive metadata')
     return project(regular(directory / 'trace.log', 4 * 1024 * 1024))

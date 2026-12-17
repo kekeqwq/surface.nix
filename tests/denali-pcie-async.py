@@ -32,7 +32,8 @@ def extract(root):
     for name in ('dpm_wait', 'dpm_wait_fn', 'dpm_wait_for_children', 'dpm_wait_for_suppliers',
                  'dpm_wait_for_superior', 'dpm_wait_for_consumers', 'dpm_wait_for_subordinate',
                  'is_async', '__dpm_async', 'dpm_async_fn', 'dpm_async_with_cleanup', 'dpm_async_resume_children',
-                 'dpm_async_resume_subordinate', 'dpm_async_suspend_parent', 'dpm_async_suspend_superior'):
+                 'dpm_async_resume_subordinate', 'dpm_async_suspend_parent', 'dpm_async_suspend_superior',
+                 'dpm_clear_async_state', 'dpm_root_device', 'dpm_noirq_resume_devices'):
         yield function(pm, name)
 
 
