@@ -69,11 +69,66 @@ for role, address in (('nvme', '1bf8000'), ('wlan', '1c08000')):
 
 COMMON = {label for key, rules in RULES.items() if key != SPI for label in rules} | {'pm_entry', 'pm_exit'}
 LEGACY = COMMON | {'touch_init', 'touch_failed', 'touch_retry'}
-LABELS = (COMMON | RULES[SPI].keys() | {'touch_other_failure'}
-          | {f'touch_{stage}_timeout_{action}' for stage in TIMEOUT.values()
-             for action in ('retry', 'no_retry')} | {'touch_a1_timeout_parked'})
-FILTER = (r'^(?:PM: suspend (?:entry|exit)|(?:' + FAILURE + '|'
+V2_LABELS = (COMMON | RULES[SPI].keys() | {'touch_other_failure'}
+             | {f'touch_{stage}_timeout_{action}' for stage in TIMEOUT.values()
+                for action in ('retry', 'no_retry')} | {'touch_a1_timeout_parked'})
+
+# Keep instance and bus labels separate: neither a bus number nor an
+# xhci-hcd.N.auto suffix is a physical receptacle identifier.
+USB_PLATFORM = {}
+for address in ('a600000', 'a800000'):
+    prefix = rf'dwc3-qcom {address}\.usb: '
+    USB_PLATFORM['platform', f'+platform:{address}.usb'] = {
+        f'dwc3_{address}_hs_not_in_l2': prefix + r'port-1 HS-PHY not in L2',
+        **{f'dwc3_{address}_icc_{op}_failed': prefix + rf'failed to {op} interconnect: -[1-9][0-9]*'
+           for op in ('disable', 'enable')},
+    }
+for instance in (0, 1):
+    prefix = rf'xhci-hcd xhci-hcd\.{instance}\.auto: '
+    USB_PLATFORM['platform', f'+platform:xhci-hcd.{instance}.auto'] = {
+        f'xhci{instance}_save_failed': prefix + r'Controller Save State failed(?: -[1-9][0-9]*|, USBSTS 0x[0-9a-f]{8})',
+        f'xhci{instance}_save_error': prefix + r'Suspend Save Error \(SRE\), USBSTS 0x[0-9a-f]{8}',
+        f'xhci{instance}_not_ready': prefix + r'Controller not ready at resume -[1-9][0-9]*',
+        f'xhci{instance}_restore_timeout': prefix + r'WARN: xHC restore state timeout',
+        f'xhci{instance}_reinit': prefix + r'xHC error in resume, USBSTS 0x[0-9a-f]{1,8}, Reinit',
+        f'xhci{instance}_host_error': prefix + r'WARNING: Host System Error',
+        f'xhci{instance}_abort_failed': prefix + r'Abort failed to stop command ring: -[1-9][0-9]*',
+        f'xhci{instance}_not_responding': prefix + r'xHCI host controller not responding, assume dead',
+        f'xhci{instance}_died': prefix + r'HC died; cleaning up',
+        **{f'xhci{instance}_bus{bus}_port1_plc_timeout': prefix + rf'port {bus}-1 resume PLC timeout'
+           for bus in range(1, 5)},
+    }
+RULES.update(USB_PLATFORM)
+# Direct port 1 only, not downstream hubs. Address 1 belongs to the root.
+NUMBER = r'([2-9]|[1-9][0-9]|1[01][0-9]|12[0-7])'
+SPEED = r'(?:(?:low|full|high)-speed|SuperSpeed(?: Plus)?(?: Gen (?:1x2|2x1|2x2))?)'
+USB = {
+    'root_loss_notice': r'usb usb([1-4]): root hub lost power or was reset',
+    'port1_disconnect': r'usb ([1-4])-1: USB disconnect, device number ' + NUMBER,
+    **{f'port1_{op}': rf'usb ([1-4])-1: {op} {SPEED} USB device number {NUMBER} using xhci-hcd'
+       for op in ('new', 'reset')},
+}
+USB_LABELS = ({label for rules in USB_PLATFORM.values() for label in rules}
+              | {f'usb{bus}_{op}' for bus in range(1, 5) for op in USB})
+FILTER = (r'^(?:PM: suspend (?:entry|exit)|(?:' + FAILURE + '|' + '|'.join(USB.values()) + '|'
           + '|'.join(pattern for rules in RULES.values() for pattern in rules.values()) + r')$)')
+
+
+def usb_event(msg, device):
+    for op, pattern in USB.items():
+        if match := re.fullmatch(pattern, msg):
+            bus = int(match[1])
+            # hub_port_init(new) precedes usb_new_device's devt assignment.
+            # A reset of a registered device, a disconnect or a root notice
+            # must instead match the exact usbfs major and minor.
+            if op == 'port1_new':
+                expected = f'+usb:{bus}-1'
+            else:
+                number = 1 if op == 'root_loss_notice' else int(match[2])
+                expected = f'c189:{(bus - 1) * 128 + number - 1}'
+            if device == expected:
+                return f'usb{bus}_{op}'
+    return None
 
 
 def classify(row):
@@ -81,6 +136,10 @@ def classify(row):
     if not journal['kernel'](row) or not isinstance(msg, str) or len(msg) > 512:
         return None
     subsystem, device = row.get('_KERNEL_SUBSYSTEM'), row.get('_KERNEL_DEVICE')
+    if any(v is not None and not isinstance(v, str) for v in (subsystem, device)):
+        return None
+    if subsystem == 'usb':
+        return usb_event(msg, device)
     if subsystem == 'nvme':
         if not isinstance(device, str) or not re.fullmatch('c[1-9][0-9]*:0', device):
             return None
@@ -102,12 +161,13 @@ def collect(boot):
     return journal['query'](boot, FILTER, fields, ('_TRANSPORT=kernel', 'SYSLOG_FACILITY=0'))
 
 
-def summarize(events, info, version=2):
+def summarize(events, info, version=3):
     # Recompute gaps even for previously minimized receipts. Never pick the
     # first/last of several attempts or add up overlapping device timelines.
-    if type(version) is not int or version not in (1, 2):
+    if type(version) is not int or version not in (1, 2, 3):
         raise ValueError('unknown projection')
-    labels, tail = (LEGACY, TAIL) if version == 1 else (LABELS, TOUCH_TAIL)
+    labels = {1: LEGACY, 2: V2_LABELS, 3: V2_LABELS | USB_LABELS}[version]
+    tail = TAIL if version == 1 else TOUCH_TAIL
     start, upper = info['window_us_from_pm_exit']
     if (type(start) is not int or type(upper) is not int or not start < 0 <= upper <= tail * US
             or not isinstance(events, list) or not 2 <= len(events) <= journal['LIMIT']):
@@ -174,8 +234,8 @@ def replay(saved, target, digest):
         raise ValueError('different PM window')
     info = {'pm_edges_sha256': journal['edge_digest'](target), 'pm_entry_us_from_pm_exit': start - end,
             'window_us_from_pm_exit': bounds}
-    # Original projections had no version and only five seconds of generic
-    # touch messages. Replaying must never upgrade them to a longer view.
+    # Do not extend v1's five-second window or infer that v1/v2 looked
+    # for USB events. Missing labels are not evidence of missing activity.
     return summarize(saved['journal_us_printk_us_label'], info, saved.get('format_version', 1))
 
 

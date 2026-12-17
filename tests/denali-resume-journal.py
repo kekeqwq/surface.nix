@@ -115,6 +115,94 @@ class Resume(unittest.TestCase):
         post = report(rows[:5] + rows[6:-1] + [rows[5], rows[-1]])
         self.assertNotIn('wlan_minus_nvme_link', post['printk_gaps_us'])
 
+    def test_usb_dwc3_xhci_root_and_direct_device_have_distinct_labels(self):
+        events = [
+            event(-1100000, -2614041, 'dwc3-qcom a800000.usb: port-1 HS-PHY not in L2',
+                  ('platform', '+platform:a800000.usb')),
+            event(-1099000, -2611983, 'dwc3-qcom a600000.usb: port-1 HS-PHY not in L2',
+                  ('platform', '+platform:a600000.usb')),
+            event(-250000, -820000, 'xhci-hcd xhci-hcd.1.auto: xHC error in resume, USBSTS 0x1000, Reinit',
+                  ('platform', '+platform:xhci-hcd.1.auto')),
+            event(-249000, -819000, 'usb usb3: root hub lost power or was reset', ('usb', 'c189:256')),
+            event(-248000, -818000, 'usb usb4: root hub lost power or was reset', ('usb', 'c189:384')),
+            event(-247000, -813685, 'usb 3-1: reset high-speed USB device number 4 using xhci-hcd', ('usb', 'c189:259')),
+            event(105000, 104000, 'usb 3-1: USB disconnect, device number 4', ('usb', 'c189:259')),
+            event(1000000, 999000, 'usb 4-1: new SuperSpeed Plus Gen 2x1 USB device number 2 using xhci-hcd',
+                  ('usb', '+usb:4-1')),
+        ]
+        original = logs()
+        rows = sorted(original + events, key=lambda r: int(r['__MONOTONIC_TIMESTAMP']))
+        result = report(rows)
+        self.assertEqual(result['format_version'], 3)
+        usb = [e for e in result[EVENTS] if e[-1] in api['USB_LABELS']]
+        self.assertEqual([e[-1] for e in usb],
+                         ['dwc3_a800000_hs_not_in_l2', 'dwc3_a600000_hs_not_in_l2', 'xhci1_reinit',
+                          'usb3_root_loss_notice', 'usb4_root_loss_notice', 'usb3_port1_reset',
+                          'usb3_port1_disconnect', 'usb4_port1_new'])
+        self.assertEqual(usb[-3][:2], [-247000, -813685])
+        self.assertEqual(result['printk_gaps_us'], report(original)['printk_gaps_us'])
+        self.assertNotRegex(json.dumps(result), 'USBSTS|c189|device number|xhci-hcd|Gen 2x1')
+        for row in events:
+            self.assertRegex(row['MESSAGE'], api['FILTER'])
+            for changes in ({'_TRANSPORT': 'journal'}, {'SYSLOG_FACILITY': '1'}, {'_KERNEL_DEVICE': None},
+                            {'_KERNEL_SUBSYSTEM': 'scsi'}, {'_KERNEL_DEVICE': ['usb']},
+                            {'MESSAGE': row['MESSAGE'] + SECRET}):
+                self.assertIsNone(api['classify'](row | changes))
+        saved = result | {'cycle_sha256': 'abc'}
+        self.assertEqual(api['replay'](saved, receipt()[3:5], 'abc'), result)
+        for version in (1, 2):
+            with self.assertRaisesRegex(ValueError, 'invalid label'):
+                api['replay'](saved | {'format_version': version, 'window_us_from_pm_exit': [-2900000, 5000000]},
+                              receipt()[3:5], 'abc')
+
+    def test_usb_enumeration_metadata_changes_after_devt_assignment(self):
+        classify = api['classify']
+        for bus in range(1, 5):
+            base = (bus - 1) * 128
+            for num in (2, 9, 10, 99, 100, 120, 127):
+                address, char = f'+usb:{bus}-1', f'c189:{base + num - 1}'
+                for op, valid, wrong in [('new', address, char), ('reset', char, address)]:
+                    msg = f'usb {bus}-1: {op} full-speed USB device number {num} using xhci-hcd'
+                    self.assertEqual(classify(event(0, 0, msg, ('usb', valid))), f'usb{bus}_port1_{op}')
+                    for mismatch in (wrong, f'c188:{base + num - 1}', f'c189:{base + num}', f'+usb:{bus}-2'):
+                        self.assertIsNone(classify(event(0, 0, msg, ('usb', mismatch))))
+                    self.assertIsNone(classify(event(0, 0, msg.replace('-1:', '-1.1:'), ('usb', valid))))
+            for num in (0, 1, '02', 128, 999):
+                msg = f'usb {bus}-1: new low-speed USB device number {num} using xhci-hcd'
+                self.assertIsNone(classify(event(0, 0, msg, ('usb', f'+usb:{bus}-1'))))
+            msg = f'usb usb{bus}: root hub lost power or was reset'
+            self.assertIsNone(classify(event(0, 0, msg, ('usb', f'c189:{base + 1}'))))
+            self.assertIsNone(classify(event(0, 0, msg, ('usb', f'+usb:usb{bus}'))))
+
+    def test_usb_platform_metadata_repetitions_and_five_second_tail(self):
+        for name, driver, msg, label in [
+                ('a600000.usb', 'dwc3-qcom', 'failed to disable interconnect: -5', 'dwc3_a600000_icc_disable_failed'),
+                ('a800000.usb', 'dwc3-qcom', 'failed to enable interconnect: -22', 'dwc3_a800000_icc_enable_failed'),
+                ('xhci-hcd.0.auto', 'xhci-hcd', 'Controller Save State failed -110', 'xhci0_save_failed'),
+                ('xhci-hcd.1.auto', 'xhci-hcd', 'Controller Save State failed, USBSTS 0x00000011', 'xhci1_save_failed'),
+                ('xhci-hcd.0.auto', 'xhci-hcd', 'Suspend Save Error (SRE), USBSTS 0x00000f00', 'xhci0_save_error'),
+                ('xhci-hcd.1.auto', 'xhci-hcd', 'Controller not ready at resume -110', 'xhci1_not_ready'),
+                ('xhci-hcd.0.auto', 'xhci-hcd', 'WARN: xHC restore state timeout', 'xhci0_restore_timeout'),
+                ('xhci-hcd.0.auto', 'xhci-hcd', 'WARNING: Host System Error', 'xhci0_host_error'),
+                ('xhci-hcd.1.auto', 'xhci-hcd', 'Abort failed to stop command ring: -110', 'xhci1_abort_failed'),
+                ('xhci-hcd.0.auto', 'xhci-hcd', 'xHCI host controller not responding, assume dead',
+                 'xhci0_not_responding'),
+                ('xhci-hcd.0.auto', 'xhci-hcd', 'port 3-1 resume PLC timeout', 'xhci0_bus3_port1_plc_timeout'),
+                ('xhci-hcd.1.auto', 'xhci-hcd', 'HC died; cleaning up', 'xhci1_died')]:
+            row = event(5000000, 5000000, f'{driver} {name}: {msg}', ('platform', '+platform:' + name))
+            self.assertEqual(api['classify'](row), label)
+            self.assertRegex(row['MESSAGE'], api['FILTER'])
+            for dev in ('+platform:xhci-hcd.1.auto', '+platform:a800000.usb', '+platform:xhci-hcd.0.auto'):
+                if dev != row['_KERNEL_DEVICE']:
+                    self.assertIsNone(api['classify'](row | {'_KERNEL_DEVICE': dev}))
+            self.assertEqual(report(logs() + [row, row])['repeated'], [label])
+            late = row | {'__MONOTONIC_TIMESTAMP': '117900001', '_SOURCE_MONOTONIC_TIMESTAMP': None}
+            self.assertEqual(report(logs() + [late]), report(logs()))
+            with self.assertRaisesRegex(ValueError, 'mixed or unordered journal'):
+                report(logs() + [row | {'_BOOT_ID': 'b' * 32}])
+            with self.assertRaisesRegex(ValueError, 'missing or conflicting'):
+                report(logs() + [row | {'_SOURCE_BOOTTIME_TIMESTAMP': None}])
+
     def test_touch_attempts_not_merged_or_called_usable(self):
         rows = logs()
         spi = ('spi', '+spi:spi0.0')
@@ -135,7 +223,7 @@ class Resume(unittest.TestCase):
                      touch(90000, 'touch input ready after first valid Heat frame'),
                      touch(90001, 'touch input ready after first valid Heat frame')]
             data = report(logs()[:-1] + extra)
-            self.assertEqual(data['format_version'], 2)
+            self.assertEqual(data['format_version'], 3)
             self.assertEqual(data['window_us_from_pm_exit'], [-2900000, 90000000])
             self.assertEqual([v[-1] for v in data[EVENTS][-6:]],
                              ['touch_reset', 'touch_a1_first_wait_timeout', 'touch_a1_timeout_parked',
@@ -182,6 +270,8 @@ class Resume(unittest.TestCase):
 
     def test_replay_keeps_legacy_window_and_labels(self):
         saved = report(logs()) | {'cycle_sha256': 'abc'}
+        v2 = saved | {'format_version': 2}
+        self.assertEqual(api['replay'](v2, receipt()[3:5], 'abc') | {'cycle_sha256': 'abc'}, v2)
         legacy = saved | {'window_us_from_pm_exit': [-2900000, 5000000],
                           EVENTS: saved[EVENTS][:-1] + [[1200000, 1200000, 'touch_failed'],
                                                         [1800000, 1800000, 'touch_retry']]}
@@ -190,7 +280,7 @@ class Resume(unittest.TestCase):
         self.assertEqual(data['format_version'], 1)
         self.assertEqual(data[EVENTS], legacy[EVENTS])
         for invalid in (legacy | {'format_version': 2}, legacy | {'window_us_from_pm_exit': [-2900000, 5000001]},
-                        saved | {'format_version': 1}, saved | {'format_version': 3},
+                        saved | {'format_version': 1}, saved | {'format_version': 4},
                         saved | {'format_version': True}, saved | {EVENTS: saved[EVENTS] + [[6000000, 6000000, 'wlan_link']]}):
             with self.assertRaises(ValueError):
                 api['replay'](invalid, receipt()[3:5], 'abc')
