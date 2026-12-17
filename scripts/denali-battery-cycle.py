@@ -10,8 +10,11 @@ import os
 import re
 import runpy
 import selectors
+import socket
 import subprocess
+import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
@@ -23,6 +26,10 @@ MODES = ('apss', 'cxsd', 'aosd', 'ddr', 'adsp')
 TICKS_PER_S = 19_200_000  # Denali X1E, not a generic Qualcomm timebase
 ENTRY, EXIT = 'PM: suspend entry (deep)', 'PM: suspend exit'
 POWER_KEY = 'Power key pressed short.'
+POWER_KEY_ID = 'b72ea4a2881545a0b50e200e55b9b071'
+LOGIND = 'systemd-logind.service'
+JOURNAL_SOURCES = ['_TRANSPORT=kernel', '+', '_TRANSPORT=journal',
+                   '_SYSTEMD_UNIT=' + LOGIND, 'MESSAGE_ID=' + POWER_KEY_ID]
 JOURNAL_FIELDS = ('MESSAGE', '_BOOT_ID', '__MONOTONIC_TIMESTAMP', '__REALTIME_TIMESTAMP')
 TOPOLOGY_KEYS = ('usb', 'displays', 'enabled', 'typec', 'attachments', 'ucsi_sinks', 'port1_power_role')
 
@@ -271,9 +278,20 @@ def stability(earlier, before, *, dp2_only=False):
     if errors:
         return sorted(set(errors))
     dt, _, suspended = elapsed(earlier, before)
-    stable_keys = ('boot_id', 'current', 'kernel', 'counters', *TOPOLOGY_KEYS)
+    stable_keys = ('boot_id', 'current', 'kernel', 'counters', 'policy', *TOPOLOGY_KEYS)
     if not 55 <= dt <= 75 or abs(suspended) > 0.01 or any(earlier.get(k) != before.get(k) for k in stable_keys):
         errors.append('not_one_stable_awake_minute')
+    for mode in MODES:
+        # Identical counters during an awake minute are normal. Do not admit
+        # resets or stale edges as a fresh baseline. Open ADSP counters have
+        # live adjustments; do not treat those as closed residency.
+        old, new = (counter_fields(r, mode) for r in (earlier, before))
+        pair = counter_pair(mode, old, new)
+        if (new['Count'] < old['Count'] or new['Last Entered At'] < old['Last Entered At']
+                or new['Last Exited At'] < old['Last Exited At']
+                or (mode == 'apss' and new['Last Entered At'] > new['Last Exited At'])
+                or (not pair.get('open_interval_at_sample') and pair['status'] not in ('advanced', 'unchanged'))):
+            errors.append('unstable_counter:' + mode)
     for name in GAUGES:
         a, b = (row['power'][name] for row in (earlier, before))
         drop = int(a['energy_now']) - int(b['energy_now'])
@@ -387,8 +405,9 @@ def replay(rows):
     # press delay from the system-side suspend transition. Older receipts
     # (e.g. the Gen 52 JSONL) have no such row and remain accepted.
     press = None
-    if len(rows) > 1 and rows[1].get('MESSAGE') == POWER_KEY:
-        press = rows.pop(1)
+    if len(rows) > 1 and rows[1].get('kind') == 'power-key':
+        press = rows[1]
+        rows = [rows[0], *rows[2:]]
     kinds = ['before', None, None, 'first-resume', 'resume-plus-30s', 'resume-plus-60s']
     if len(rows) < 4 or [r.get('kind') for r in rows] != kinds[:len(rows)]:
         raise ValueError('expected exactly one sequence of samples and PM edges')
@@ -489,6 +508,8 @@ def replay(rows):
             raise ValueError('follow-up includes another sleep, wrong timing or changed boot')
         errors = battery_errors(r, require_ucsi=require_ucsi)
         for name in GAUGES:
+            if stable and not timely(r, r['power'].get(name)):
+                errors.append(name + ':mistimed')
             if r['power'].get(name, {}).get('energy_full') != after['power'].get(name, {}).get('energy_full'):
                 errors.append(name + ':full_reference_changed')
         if any(after.get(k) != r.get(k) for k in TOPOLOGY_KEYS):
@@ -503,6 +524,44 @@ def replay(rows):
     return report
 
 
+def journal_command(cursor):
+    # -k would silently filter out every logind press despite the regexp.
+    # Keep boot, transport and sender restrictions as well as the message
+    # match. The wake press can arrive *before* the kernel exit message.
+    return ['journalctl', '-b', '0', '--no-pager', '--after-cursor=' + cursor,
+            '--follow', '--lines=all', '--synchronize-on-exit=no', '-o', 'json',
+            '--output-fields=MESSAGE,_TRANSPORT,_SYSTEMD_UNIT,MESSAGE_ID',
+            r'--grep=^(?:PM: suspend (?:entry \([^)]+\)|exit)|Power key pressed short\.)$',
+            *JOURNAL_SOURCES]
+
+
+def wait_for_journal(notifier, follower):
+    # systemd 262 journalctl sends READY=1 only after processing initial
+    # entries. Reject an early edge, EOF or startup failure before prompting.
+    with selectors.DefaultSelector() as selector:
+        selector.register(notifier, selectors.EVENT_READ)
+        selector.register(follower.stdout, selectors.EVENT_READ)
+        ready = selector.select(3)
+        if (len(ready) != 1 or ready[0][0].fileobj is not notifier
+                or b'READY=1' not in notifier.recv(1024).splitlines()
+                or follower.poll() is not None or selector.select(0)):
+            raise ValueError('journal not ready or event before prompt; do not press the power key')
+
+
+@contextmanager
+def journal_follower(cursor):
+    with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as notifier:
+        address = str(Path(tmp) / 'notify')
+        notifier.bind(address)
+        with subprocess.Popen(journal_command(cursor), env={**os.environ, 'NOTIFY_SOCKET': address},
+                              stdout=subprocess.PIPE, bufsize=0) as follower:
+            try:
+                wait_for_journal(notifier, follower)
+                yield follower.stdout
+            finally:
+                follower.terminate()
+
+
 def events(stream, deadline):
     # CLOCK_MONOTONIC stops during suspend. No wakeup alarm and no sampling
     # loop. Avoid text buffering past a PM exit returned in the same read.
@@ -512,21 +571,28 @@ def events(stream, deadline):
         while (remaining := deadline - time.monotonic()) > 0 and selector.select(remaining):
             chunk = os.read(stream.fileno(), 65536)
             if not chunk:
-                break
+                raise ValueError('journal ended with no complete deep cycle')
             pending += chunk
             while b'\n' in pending:
                 line, pending = pending.split(b'\n', 1)
                 event = json.loads(line)
+                if event['MESSAGE'] == POWER_KEY:
+                    if (event.get('_TRANSPORT') != 'journal' or event.get('_SYSTEMD_UNIT') != LOGIND
+                            or event.get('MESSAGE_ID') != POWER_KEY_ID):
+                        raise ValueError('unexpected power key event source')
+                elif event.get('_TRANSPORT') != 'kernel':
+                    raise ValueError('unexpected PM event source')
                 yield {k: event[k] for k in JOURNAL_FIELDS}
     raise ValueError('no complete deep cycle within 90 awake seconds')
 
 
-def wait_for(messages, expected):
-    # Skip unrelated matches; the journal may interleave other PM or logind
-    # lines. A timeout or EOF in events() is the only failure mode here.
+def next_edge(messages, expected):
     for event in messages:
         if event['MESSAGE'] == expected:
             return event
+        if expected != EXIT or event['MESSAGE'] != POWER_KEY:
+            raise ValueError('unexpected or duplicate event in deep cycle')
+        # A wake press before EXIT must not be counted as the initiating press.
     raise ValueError('journal ended before the expected PM edge')
 
 
@@ -546,42 +612,37 @@ def observe(out, *, dp2_only=False):
     time.sleep(50)
     print('10 seconds until the final check. Stay by the power key; do not press yet.', flush=True)
     time.sleep(10)
-    journal = ['journalctl', '-k', '-b', '0', '--no-pager']
-    cursor = json.loads(subprocess.check_output(journal + ['-n', '1', '-o', 'json']))['__CURSOR']
+    journal = ['journalctl', '-b', '0', '--no-pager', '-n', '1', '-o', 'json',
+               '--output-fields=_BOOT_ID', *JOURNAL_SOURCES]
+    cursor = json.loads(subprocess.check_output(journal, timeout=5))['__CURSOR']
     before = snapshot('before', dp2_only=dp2_only)
     emit(before)
     if errors := stability(earlier, before, dp2_only=dp2_only):
         raise ValueError(', '.join(errors))
-    cmd = journal + ['--after-cursor=' + cursor, '--follow', '--lines=all', '-o', 'json',
-                     '--grep=^(?:PM: suspend (?:entry|exit)|Power key pressed short\\.$)']
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, bufsize=0) as follower:
-        try:
-            ready = clock()
-            age = ready['boot_s'] - before['boot_s']
-            if not (0 <= age <= 5 and abs(ready['mono_s'] - before['mono_s'] - age) <= 0.01):
-                raise ValueError('stale pre-suspend snapshot; do not press the power key')
-            print('Ready: briefly press the power key now (within 10 s). Observer never requests sleep.', flush=True)
-            messages = events(follower.stdout, time.monotonic() + 90)
-            # The logind press row may precede the kernel entry edge. Keep it
-            # as evidence; an owner-only receipt without it stays accepted.
-            # Take only the first event, then wait for the edges in order, so
-            # a missing wake-press row cannot hang or abort a valid cycle.
-            event = next(messages)
-            if event['MESSAGE'] == POWER_KEY:
-                emit({**event, 'kind': 'power-key'})
-                event = next(messages)
-            entry = event if event['MESSAGE'] == ENTRY else wait_for(messages, ENTRY)
-            emit(entry)
-            exit_ = wait_for(messages, EXIT)
-            emit(exit_)
-            for row in (entry, exit_):
-                if row['_BOOT_ID'] != before['boot_id'].replace('-', ''):
-                    raise ValueError('unexpected PM edge or boot')
-            emit(snapshot('first-resume', dp2_only=dp2_only))
-            if rows[-1]['counters'] == before['counters']:
-                raise ValueError('suspend counters did not advance')
-        finally:
-            follower.terminate()
+    with journal_follower(cursor) as stream:
+        ready = clock()
+        age = ready['boot_s'] - before['boot_s']
+        if not (0 <= age <= 5 and abs(ready['mono_s'] - before['mono_s'] - age) <= 0.01):
+            raise ValueError('stale pre-suspend snapshot; do not press the power key')
+        print('Ready: briefly press the power key now (within 10 s). Observer never requests sleep.', flush=True)
+        messages = events(stream, time.monotonic() + 90)
+        event = next(messages, None)
+        if event is None:
+            raise ValueError('journal ended before deep entry')
+        if event['MESSAGE'] == POWER_KEY:
+            emit({**event, 'kind': 'power-key'})
+            event = next_edge(messages, ENTRY)
+        if event['MESSAGE'] != ENTRY:
+            raise ValueError('unexpected first PM edge')
+        emit(event)
+        exit_ = next_edge(messages, EXIT)
+        emit(exit_)
+        for row in (event, exit_):
+            if row['_BOOT_ID'] != before['boot_id'].replace('-', ''):
+                raise ValueError('unexpected PM edge or boot')
+        emit(snapshot('first-resume', dp2_only=dp2_only))
+        if rows[-1]['counters'] == before['counters']:
+            raise ValueError('suspend counters did not advance')
     wake = rows[-1]['mono_s']
     for seconds in (30, 60):
         time.sleep(max(0, wake + seconds - time.monotonic()))

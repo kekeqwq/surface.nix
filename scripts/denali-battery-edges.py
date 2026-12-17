@@ -135,6 +135,9 @@ def compare_first(prior, late, rows, report, adsp):
 
 def analyze(rows, prior=None):
     report = battery['replay'](rows)
+    # Only after replay validates the optional press, project back onto
+    # the seven fixed measurement rows. Never discard an unexpected event.
+    rows = [row for row in rows if row.get('kind') != 'power-key']
     if len(rows) != 7 or report['os_sleep_s'] < 60:
         raise ValueError('need one complete paired cycle of at least one minute')
     profile = report.get('requested_topology', 'bare')

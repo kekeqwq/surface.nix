@@ -67,6 +67,16 @@ def consecutive():
 
 
 class Edges(unittest.TestCase):
+    def test_validated_operator_press_is_not_an_extra_meter_sample(self):
+        rows = extended()
+        expected = analyze(rows)
+        rows.insert(2, profile['press_receipt']()[2])
+        self.assertEqual(analyze(rows), expected)
+        self.assertEqual(len(rows), 8)
+        rows[2]['_BOOT_ID'] = 'other'
+        with self.assertRaisesRegex(ValueError, 'power key press'):
+            analyze(rows)
+
     def test_awake_requirement_is_not_a_correction(self):
         rows = extended()
         r = analyze(rows)['BAT1']

@@ -3,6 +3,7 @@ import io
 import json
 import os
 import runpy
+import socket
 import sys
 import time
 import unittest
@@ -69,7 +70,7 @@ def receipt():
 
 
 def press_receipt(press_s=101.0):
-    # Real Gen 54 shape: operator press, then the existing entry edge. Only the
+    # Gen 52 journal shape: operator press, then the existing entry edge. Only the
     # press position varies; every other row is the plain receipt, so the
     # firmware and meter timing constraints stay exactly as tested.
     rows = receipt()
@@ -103,6 +104,22 @@ class BatteryCycle(unittest.TestCase):
         report = replay(receipt())
         self.assertNotIn('before_to_press_s', report)
         self.assertAlmostEqual(report['before_to_entry_s'], 10.0)
+
+    def test_gen52_operator_and_transition_split_retains_awake_overhead(self):
+        rows = press_receipt(157.627)
+        rows[3]['__MONOTONIC_TIMESTAMP'] = '167215000'
+        rows[4]['__MONOTONIC_TIMESTAMP'] = '170115000'
+        for row in rows[5:]:
+            for obj in [row, *row['firmware'].values(), *(row['power'][name] for name in api['GAUGES'])]:
+                for field in ('mono_s', 'boot_s'):
+                    obj[field] += 57.215
+        result = replay(rows)
+        self.assertAlmostEqual(result['before_to_press_s'], 57.627)
+        self.assertAlmostEqual(result['press_to_entry_s'], 9.588)
+        self.assertAlmostEqual(result['before_to_entry_s'], 67.215)
+        self.assertIn('long_awake_boundary', result['flags'])
+        self.assertEqual(result['gauges'], replay(rows[:2] + rows[3:])['gauges'])
+        self.assertEqual(replay(rows), result)
 
     def test_power_key_row_must_be_inside_the_suspend_window(self):
         # The press must sit between the pre-suspend sample and PM entry.
@@ -462,6 +479,18 @@ class BatteryCycle(unittest.TestCase):
             b[key] = value
             self.assertIn('not_one_stable_awake_minute', stability(a, b))
 
+    def test_preflight_counter_reset_and_active_apss_are_not_a_clean_baseline(self):
+        for key, value in [('Count', 4), ('Last Entered At', 99), ('Last Exited At', 199),
+                           ('Accumulated Duration', 0), ('Last Entered At', 201)]:
+            a, b = receipt()[:2]
+            b['firmware']['apss']['fields'][key] = value
+            self.assertIn('unstable_counter:apss', stability(a, b))
+        a, b = receipt()[:2]
+        b['firmware']['adsp']['fields']['Last Entered At'] = 201
+        self.assertEqual(stability(a, b), [])  # open ADSP, not a counter reset
+        b['policy']['wake']['gpio-keys'] = 'enabled'
+        self.assertIn('not_one_stable_awake_minute', stability(a, b))
+
     def test_legacy_missing_counter_baseline_and_gauge_disagreement(self):
         rows = receipt()[1:-1]
         for row in (rows[0], rows[3], rows[4]):
@@ -552,6 +581,18 @@ class BatteryCycle(unittest.TestCase):
         self.assertIn('resume-plus-30s:ADP1:not_offline', report['flags'])
         self.assertEqual(report['gauges']['BAT1']['drop_uWh'], 200000)
 
+    def test_partial_or_slow_followup_preserves_primary_window(self):
+        rows = press_receipt()
+        expected = replay(rows)['gauges']
+        for truncated in (rows[:-2], rows[:-1]):
+            report = replay(truncated)
+            self.assertIn('incomplete_follow_up', report['flags'])
+            self.assertEqual(report['gauges'], expected)
+        rows[-1]['power']['BAT1']['read_s'] = 2.0
+        report = replay(rows)
+        self.assertIn('resume-plus-60s:BAT1:mistimed', report['flags'])
+        self.assertEqual(report['gauges'], expected)
+
     def test_only_one_matching_cycle(self):
         for index, field, val in [(2, 'MESSAGE', 'PM: suspend entry (s2idle)'), (3, '_BOOT_ID', 'other'),
                                   (3, '__MONOTONIC_TIMESTAMP', '115000000'), (1, 'boot_id', 'other'),
@@ -586,22 +627,82 @@ class BatteryCycle(unittest.TestCase):
         journal.assert_not_called()
         wait.assert_not_called()
 
-    def test_journal_same_chunk_and_eof(self):
+    def test_journal_same_chunk_sources_and_interleaved_wake_press(self):
+        press, entry, exit_ = press_receipt()[2:5]
+        logind = dict(press, _TRANSPORT='journal', _SYSTEMD_UNIT='systemd-logind.service',
+                      MESSAGE_ID='b72ea4a2881545a0b50e200e55b9b071')
+        wake = dict(logind, __MONOTONIC_TIMESTAMP='112800000')
+        rows = [logind, dict(entry, _TRANSPORT='kernel'), wake, dict(exit_, _TRANSPORT='kernel')]
         r, w = os.pipe()
         with os.fdopen(r, 'rb') as stream:
             with os.fdopen(w, 'wb') as out:
-                out.write(b''.join((json.dumps(row) + '\n').encode() for row in receipt()[2:4]))
+                out.write(b''.join((json.dumps(row) + '\n').encode() for row in rows))
             messages = api['events'](stream, time.monotonic() + 1)
-            self.assertEqual([next(messages), next(messages)], receipt()[2:4])
+            self.assertEqual({**next(messages), 'kind': 'power-key'}, press)
+            self.assertEqual(api['next_edge'](messages, api['ENTRY']), entry)
+            self.assertEqual(api['next_edge'](messages, api['EXIT']), exit_)
             with self.assertRaisesRegex(ValueError, 'no complete'):
                 next(messages)
+        for bad in ({**logind, '_TRANSPORT': 'kernel'}, {**logind, 'MESSAGE_ID': 'other'},
+                    {**logind, '_SYSTEMD_UNIT': 'other.service'}, {**entry, '_TRANSPORT': 'journal'}):
+            r, w = os.pipe()
+            with os.fdopen(r, 'rb') as stream:
+                with os.fdopen(w, 'wb') as out:
+                    out.write((json.dumps(bad) + '\n').encode())
+                with self.assertRaisesRegex(ValueError, 'source'):
+                    next(api['events'](stream, time.monotonic() + 1))
+
+    def test_never_skip_a_duplicate_or_wrong_pm_edge(self):
+        press, entry, exit_ = press_receipt()[2:5]
+        for expected, events in [(api['ENTRY'], [press, entry]), (api['ENTRY'], [exit_, entry]),
+                                 (api['EXIT'], [entry, exit_]), (api['EXIT'], [])]:
+            with self.assertRaises(ValueError):
+                api['next_edge'](iter(events), expected)
+
+    def test_journal_ready_handshake_rejects_early_event_eof_or_wrong_signal(self):
+        for case in ('ok', 'early', 'eof', 'not-ready', 'dead'):
+            r, w = os.pipe()
+            follower = Mock()
+            follower.poll.return_value = 1 if case == 'dead' else None
+            notify, sender = socket.socketpair(type=socket.SOCK_DGRAM)
+            with notify, sender, os.fdopen(r, 'rb') as stream, os.fdopen(w, 'wb', buffering=0) as writer:
+                follower.stdout = stream
+                if case == 'early':
+                    writer.write(b'early')
+                elif case == 'eof':
+                    writer.close()
+                sender.send(b'STATUS=not ready' if case == 'not-ready' else b'READY=1')
+                if case == 'ok':
+                    api['wait_for_journal'](notify, follower)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'journal not ready'):
+                        api['wait_for_journal'](notify, follower)
+
+    def test_failed_final_check_or_follower_never_prompts(self):
+        for failure in ('second_check', 'journal'):
+            pair = receipt()[:2]
+            if failure == 'second_check':
+                pair[1]['power']['ADP1']['online'] = '1'
+            prompts = io.StringIO()
+            handshake = Mock(side_effect=ValueError('journal not ready'))
+            with (patch.dict(api['observe'].__globals__, snapshot=Mock(side_effect=pair),
+                             wait_for_journal=handshake), patch('os.fsync'), patch('time.sleep'),
+                  patch('subprocess.check_output', return_value=b'{"__CURSOR":"mock"}'),
+                  patch('subprocess.Popen') as journal, redirect_stdout(prompts), self.assertRaises(ValueError)):
+                api['observe'](Mock())
+            self.assertNotIn('Ready:', prompts.getvalue())
+            if failure == 'second_check':
+                journal.assert_not_called()
+            else:
+                handshake.assert_called_once()
+                journal.return_value.__enter__.return_value.terminate.assert_called_once()
 
     def test_stale_or_interrupted_final_check_never_says_ready(self):
         for boot, mono in [(105.1, 105.1), (104, 100.1), (99, 99)]:
             output, prompts = io.StringIO(), io.StringIO()
             output.fileno = lambda: 33
             with (patch.dict(api['observe'].__globals__, snapshot=Mock(side_effect=receipt()[:2]),
-                             clock=Mock(return_value={'boot_s': boot, 'mono_s': mono})),
+                             wait_for_journal=Mock(), clock=Mock(return_value={'boot_s': boot, 'mono_s': mono})),
                   patch('os.fsync'), patch('time.sleep'), patch('subprocess.Popen') as journal,
                   redirect_stdout(prompts), patch('subprocess.check_output', return_value=b'{"__CURSOR":"mock"}'),
                   self.assertRaisesRegex(ValueError, 'stale pre-suspend')):
@@ -616,7 +717,7 @@ class BatteryCycle(unittest.TestCase):
             read = Mock(side_effect=[*rows[:2], *rows[4:]])
             follower = Mock()
             with (patch.dict(api['observe'].__globals__, snapshot=read, events=Mock(return_value=iter(rows[2:4])),
-                             clock=lambda: {'boot_s': 100.1, 'mono_s': 100.1}),
+                             wait_for_journal=Mock(), clock=lambda: {'boot_s': 100.1, 'mono_s': 100.1}),
                   patch('os.fsync') as sync, patch('time.sleep') as wait, patch('subprocess.Popen') as journal,
                   redirect_stdout(prompts),
                   patch('subprocess.check_output', return_value=b'{"__CURSOR":"mock"}') as cursor):
@@ -639,7 +740,7 @@ class BatteryCycle(unittest.TestCase):
         output.fileno = lambda: 33
         read = Mock(side_effect=[*rows[:2], *rows[5:]])
         with (patch.dict(api['observe'].__globals__, snapshot=read, events=Mock(return_value=iter(rows[2:5])),
-                         clock=lambda: {'boot_s': 100.1, 'mono_s': 100.1}),
+                         wait_for_journal=Mock(), clock=lambda: {'boot_s': 100.1, 'mono_s': 100.1}),
               patch('os.fsync'), patch('time.sleep'), patch('subprocess.Popen') as journal,
               redirect_stdout(io.StringIO()),
               patch('subprocess.check_output', return_value=b'{"__CURSOR":"mock"}')):
@@ -650,8 +751,13 @@ class BatteryCycle(unittest.TestCase):
         written = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertEqual(written, rows)
         self.assertEqual(written[2]['kind'], 'power-key')
-        # The observer only ever filters these three messages.
-        self.assertIn('Power key pressed short', journal.call_args.args[0][-1])
+        cmd = journal.call_args.args[0]
+        self.assertNotIn('-k', cmd)  # would silently suppress the logind message
+        self.assertIn('Power key pressed short', next(x for x in cmd if x.startswith('--grep=')))
+        self.assertEqual(cmd[cmd.index('_TRANSPORT=kernel'):], [
+            '_TRANSPORT=kernel', '+', '_TRANSPORT=journal', '_SYSTEMD_UNIT=systemd-logind.service',
+            'MESSAGE_ID=b72ea4a2881545a0b50e200e55b9b071'])
+        self.assertIn('NOTIFY_SOCKET', journal.call_args.kwargs['env'])
 
     def test_observe_accepts_a_cycle_without_the_press_row(self):
         rows = receipt()
@@ -659,7 +765,7 @@ class BatteryCycle(unittest.TestCase):
         output.fileno = lambda: 33
         read = Mock(side_effect=[*rows[:2], *rows[4:]])
         with (patch.dict(api['observe'].__globals__, snapshot=read, events=Mock(return_value=iter(rows[2:4])),
-                         clock=lambda: {'boot_s': 100.1, 'mono_s': 100.1}),
+                         wait_for_journal=Mock(), clock=lambda: {'boot_s': 100.1, 'mono_s': 100.1}),
               patch('os.fsync'), patch('time.sleep'), patch('subprocess.Popen') as journal,
               redirect_stdout(io.StringIO()),
               patch('subprocess.check_output', return_value=b'{"__CURSOR":"mock"}')):
