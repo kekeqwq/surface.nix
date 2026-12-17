@@ -788,3 +788,23 @@ config regs) are power-up timing adjustments. They are not yet checked for
 applicability to rc4; the retimer already works for USB3 + DP on this board,
 so they are lower priority and are recorded here rather than investigated
 further this session.
+
+## Temp-alarm indexing fix already present in rc4 (2026-12-17)
+
+Once Gen 55's `qcom-spmi-adc5-gen3` loads and `adc@9000` binds, the eight
+`temp-alarm@a00` nodes leave `devices_deferred` and probe `qcom_spmi_temp_alarm`.
+That path matters, so the queued fix was checked before the reboot:
+
+- **`51c262cf` (Fix temp_map indexing).** rc4 already dereferences the map
+  correctly: `(*chip->data->temp_map)[threshold]` appears twice (lines 348 and
+  538, in `qpnp_tm_update_critical_trip_temp()` and `qpnp_tm_sync_thresholds()`),
+  and the buggy direct indexing appears zero times. The patch fails to apply
+  because its context is already correct, so it is excluded rather than fuzzed
+  in.
+
+This is a genuine negative result worth recording: the `db845c` out-of-bounds
+in `qpnp_tm_sync_thresholds()` that the fix addresses is not present in our
+baseline, so the eight temp-alarms that Gen 55 will bring up are indexed
+correctly. The PMIC thermal zones that depend on them (see
+[the ADC section](denali-kernel-config.md#pmic-adc-and-the-eight-deferred-temp-alarms-2026-12-17))
+will read from the right rows.
