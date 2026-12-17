@@ -340,8 +340,8 @@ these fixes do not address.
 
 ## PMIC ADC and the eight deferred temp-alarms (2026-12-17)
 
-14 platform devices are unbound on Gen 52. Most are expected (`efivars.0`, `timer`,
-`dummy-sink`), but the PMIC block is not: `c42d000.spmi:pmic@0:adc@9000`
+15 of 178 platform devices lack a `driver` symlink on Gen 52. Nine belong to
+the same PMIC problem: `c42d000.spmi:pmic@0:adc@9000`
 has no driver and eight `temp-alarm@a00` nodes sit in
 `/sys/kernel/debug/devices_deferred`.
 
@@ -406,16 +406,16 @@ are **not** part of that deployment.
 Platform and SAM bus census on Gen 52, 2026-12-17. This is not an
 inventory of every bus (in particular, not rpmsg).
 
-**Platform devices (14):**
+**Unbound platform devices (15):**
 
 - `10c3000.rng` is unbound because `CONFIG_HW_RANDOM_QCOM` is not set. That is
   **not** a defect: the system already uses `smccc_trng`, and
   `rng_quality` reads **1024**, the same value `QCOM_TRNG_QUALITY` defines. The
   DTB node lists `qcom,x1e80100-trng` then `qcom,trng`, and `qcom-rng.c`
-  matches only the latter, so enabling the option would bind the block and add
-  it to `rng_available` without changing the default source (tie at 1024,
-  SMCCC registers first). Entropy is correct today, so this is left alone
-  rather than bundled into the same config change as the PMIC ADC.
+  matches only the latter, so a successful probe could add a second
+  source. With SMCCC already registered, an equal quality does not displace
+  it (`drivers/char/hw_random/core.c` uses `>`). These are driver estimates,
+  not an entropy test. Do not bundle a TRNG change with the ADC.
 - `c42d000.spmi:pmic@0:adc@9000` and its eight
   `c42d000.spmi:pmic@N:temp-alarm@a00` consumers: the Gen3 ADC change above.
 - `10001000.ctcu` is a CoreSight TMC Control Unit, **not** a cluster timer.
@@ -431,12 +431,19 @@ TMP/SAM instance, covered by the section below.
 `i2c-3-0008`, both `parade,ps8830` under `soc@0/geniqup@bc0000/i2c@b8c000`
 and `…b9c000/typec-mux@8`) bind `ps883x_retimer`. The only SPI device,
 `spi0.0` (`spi:mshw0485`), binds `mshw0485-touch`, the native finger path.
-The `i2c-N` entries themselves are controller adapters, not devices, and do
-not take a device driver. WLAN, NVMe, audio, GPU, touch, keyboard, the
+The seven `i2c-N` entries are adapters, not seven missing client drivers. WLAN, NVMe, audio, GPU, touch, keyboard, the
 battery/AC pair and all 51 thermal zones (none with an `unknown` type) are
-present; enumeration is not functional acceptance. Of the eleven SAM instances, ten are bound and only
-`01:03:01:00:01` is not.
+present; enumeration is not functional acceptance. Check the eleven SAM
+instances under `/sys/bus/surface_aggregator/devices`, not `/sys/bus/ssam`.
+Ten are bound and only `01:03:01:00:01` is not.
 
+Likewise, eight of 20 entries on the SPMI bus have no driver symlink, but
+are not the eight deferred **platform** alarms. Two are controllers under
+the bound PMIC arbiter. Six `*.auto` children have no OF node and reuse
+their parent's USID (`spmi_subdevice_alloc_and_add()` in `drivers/spmi/spmi.c`).
+The distribution matches the bound users of those helpers: two SDAMs and
+PON under `0-00`, one eUSB2 repeater each under `1-07`, `1-0a` and `1-0b`.
+Do not infer six missing PMIC drivers or six independent devices from these.
 
 ## Four queued qcom_battmgr fixes, checked on rc4 (2026-12-17)
 

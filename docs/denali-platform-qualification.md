@@ -32,6 +32,29 @@ BAT1 睡前读表开始至 PM entry **67.215 s**，两个 PM 边沿之间还含 
 - **什么样的清醒耗电才可能达标？** 暂假定 BAT1 差值准确。若实睡 S 秒均值不高于 P 瓦，清醒部分就至少要消耗 `max(0, ΔWh − P × S / 3600)`。取从睡前开始读到醒后读完的最大清醒秒数作分母，0.30 / 0.20 W 两档分别至少需要约 **0.112 / 0.178 Wh**，即清醒均值约 **5.78 / 9.16 W**。这两种情况都不能靠邻近样本排除，也不能据此认定达标。这个计算不涵盖固件缓存或校准误差。
 - 首样 BAT1 `power_now` 为 **0.149 W**，带 DP-2 和 U 盘那晚为 **1.891 W**。两次窗口长度、起点表差、拓扑都不同，不能把两数的差归给扩展坞。[BAT1](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c#L591-L633) 读取 BST `present_rate`，[Qualcomm](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L1322-L1347) 取状态回复 `rate`，两者各乘 1000，不是区间积分。裸机 Qualcomm 首样和两次随访一直是 −0.148 W、8.285 V，BAT1 后两次已到 8.199 / 9.096 W、8.086 / 8.115 V。Qualcomm 一格 0.4853 Wh 在本窗相当于约 0.715 W；持平不代表零耗电。
 
+### 按键到 deep：两次都能看到约 5 秒和 3.5–3.7 秒的准备阶段
+
+只读重放 Gen 52 两份回执对应的 journal。每列相对本次 PM entry，单位秒；只用 `__MONOTONIC_TIMESTAMP`，负数表示在进入前，缺短按就留空。不是纯硬件时间。
+
+| 记录 | 带 DP-2 和 U 盘夜测 | 裸机短测 |
+|---|---:|---:|
+| logind 入睡短按 | 未见 | −9.588273 |
+| PID 1 开始启动 systemd-suspend | −9.119891 | −9.322733 |
+| 用户管理器确认 holder 停止 | −8.886227 | −9.077744 |
+| WSA TX0–TX3 时钟关闭读回 | −3.876962 | −4.072956 |
+| GRAPH_CLOSE ACK | −3.835767 | −4.043952 |
+| CLOSE 和 UNMAP 后释放 render ring / GainStep 页 | −3.835180 | −4.043322 |
+| SoundWire 确认帧发生器已停（iface gate 前） | −0.280263 | −0.322965 |
+| helper 同批报告 PCM closed、WSA suspended | −0.031024 | −0.027927 |
+
+复核时先按原 boot、睡前快照到 PM exit 的范围精确比对两条内核 PM 记录。PID 1 的 `UNIT=systemd-suspend.service` 启动记录与 helper 的 `_SYSTEMD_INVOCATION_ID` 配对；用户管理器另查 `USER_UNIT=fullio-graph-holder.service` 的 `JOB_TYPE=stop JOB_RESULT=done`。内核限 `_TRANSPORT=kernel SYSLOG_FACILITY=0`，按 [TX 关闭](../pkgs/patches/fullio/wsa-speaker-protection.patch)、[图释放](../pkgs/patches/fullio/audioreach-fullio.patch)和[帧停读回](../pkgs/patches/fullio/soundwire-transport.patch)的固定成功消息取值。另用 printk 自身时间相减，释放至帧停为 **3.555 / 3.723 s**；不跨时钟相减。两轮 clock-stop 命令返回均为 0，裸机当时帧仍开，随后第二次读才确认停帧，不能用 ACK 代替读回。
+
+- holder 停止至 TX 关闭读回约 **5.009 / 5.005 s**。本机 WirePlumber 0.5.21 的 `scripts/node/suspend-node.lua` 对空闲节点默认等 5 s 再发 Suspend；清醒检查 card 0/device 0 播放节点无 `session.suspend-timeout-seconds` 覆盖。与首段相符，不是当时计时器实测。ASoC 两条 Playback 的 `pmdown_time=5000` 也不能直接相加，[内核会按 link 和组件判断是否忽略](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/sound/soc/soc-pcm.c#L391-L405)。
+- 图释放到帧停的 journal 间隔约 **3.555 / 3.720 s**。运行系统的 SoundWire 控制器、master 和两颗 amplifier 的 `autosuspend_delay_ms` 都为 3000，WSA macro 只有 100。rc4 [runtime PM 定时器](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/base/power/runtime.c#L623-L639)以各设备的 last_busy 为基准，可加 25% 宽限；不是四段串行 3 s，也没读到各自的 last_busy。
+- [部署的 helper](../scripts/denali-fullio-suspend.py)在首轮流检查、PCM 已关、WSA 首次观察到 suspended 后分别借 runuser 查流。裸机三次会话开始分别在 −9.150、−3.810、−0.101 s；后两次给出检查顺序，不是 PCM 和 WSA 状态改变的精确时间。Gen 52 / 55 用同一 drop-in 和脚本（SHA-256 `51482de9fe9ab5c8ae932f3d35292fc37a7990484cb33b29ae63b748a95a85d9`）。
+
+这是入睡前的一次性清醒开销，**不是**探测时 APM 超时、运行中端点 `EAGAIN` 或睡中持续耗电的解释。保留 PCM 关闭、自然空闲和二次校验，不为缩短时间强制停钟或改系统音频空闲策略。
+
 ### 配对驻留：本次不是没有进低功耗状态
 
 APSS 末次闭合 **2,371.819 s**，比 OS 少约 **9.2 ms**；累计却多约 **0.419 s**，Count +111，不是 Linux 醒了 111 次。下表按 `sleep_overlap_s` 和 OS 实睡算界，百分比向外取整；不是后文旧夜的 APSS 区间算法。状态之间可能重叠，不能相加。
@@ -131,6 +154,7 @@ python3 -IB tests/denali-apss-window.py
 - Qualcomm **14/14** 匹配（7 种不同的满充量/余量组合，最大残差 0.4 mWh），BAT1 **2/14** 匹配（两次恰好 80%）。这支持在这些样本中把 Qualcomm 当作粗粒度参照，不证明固件内部精度或哪个表更准。两驱动的显示百分比都是整数除法。Gen 52 的 47.608 Wh 距满充量的 98% 只差 −0.4 mWh，显示仍为 97%；不要改写显示或用最近整数百分比替代能量。
 - 12 月 10 日裸机首对 Qualcomm 41.856→41.375 Wh，满充量 48.110 Wh，约一个百分点；一格在 1,862.32 s 读表窗相当于 **0.930 W**。不能据此声称能分辨 0.30 与 0.20 W，更不能用这一格纠正 BAT1 的 0.220 Wh 下降。Gen 52 满充量 48.580 Wh 时，一格在 8 h 也相当于 0.0607 W。两表睡前的 8.744 Wh 差距远超一格，原因仍不明。
 - [SAM 驱动](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c#L209-L278)在本机的读缓存是 1,000 ms，恢复时主动重读 BIX/BST；[X1E 的 Qualcomm 路径](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L473-L536)对各属性请求状态，仍不保证固件这时更新读数。两个 sysfs 文件不是同时采样的精密电表。
+
 ### 充电阈值写入记录（2026-12-17）
 
 12 月 16 日下午同一内核、外电在线，两表都报告 48.400/48.400 Wh，阈值缓存为 `0/0`。X1E 读取属性时虽会请求电池状态，阈值字段却来自驱动缓存；探测初始化调用在本机缺少 `charge_limit_*` NVMEM 引用时不能给出固件设定。[rc4 的两个 setter](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L662-L758)即使传输失败也返回 0。[上游错误传播修复](denali-kernel-config.md#four-queued-qcom_battmgr-fixes-checked-on-rc4-2026-12-17)只通过了编译和对照，未部署，也不提供禁用或回读。
@@ -168,7 +192,7 @@ sudo -n python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-b
 
 返回零表示回放成功，不代表电池夜、按键或恢复验收通过。`92f32e5` 在 Surface 原生运行 `nix build --no-link -L .#checks.aarch64-linux.denali-battery-cycle` 成功，当时为 27 项采集、8 项 APSS 窗口和 15 项共用读回测试；随后机主完成上述裸机实测。新增 DP 条件和边界分析后，Mac 通过 [31 项采集](../tests/denali-battery-cycle.py)（含 4,096 种驻留和睡眠边界组合）、[11 项边界](../tests/denali-battery-edges.py)、APSS 和共用读回测试。加入 [Niri 日志检查](denali-oled-resume-candidate.md#locked-output-reconnection)后，`eba955b` 原生共通过 74 项。两轮 Gen 52 私有原始记录另在 Mac 回放，不进 Nix 检查。旧回执缺少的睡前计数、UCSI 输入、IRQ 名称、+60 s 不凭空补齐。
 
-12 月 17 日 `17bd775` 在 Surface 原生通过 `denali-battery-cycle`（15+42+8+12+9 项）、`denali-wifi-recovery`（15+8 项）和 `denali-gen55-check`（19 项），共 128 项。合成测试覆盖通知成功、提前事件、EOF、启动失败、重复按键及不完整随访。实机仅验证历史筛选与一次性 `sd_notify`，新跟随模式仍待机主实际操作；旧 Gen 52 私有启动器固定旧脚本哈希、代号和计数，不能复用。
+12 月 17 日 `17bd775` 在 Surface 原生通过 `denali-battery-cycle`（15+42+8+12+9 项）、`denali-wifi-recovery`（15+8 项）和 `denali-gen55-check`（19 项），共 128 项。合成测试覆盖通知成功、提前事件、EOF、启动失败、重复按键及不完整随访。实机仅验证历史筛选与一次性 `sd_notify`，随后 `3fae6e7` 又要求内核 PM 记录为 LOG_KERN，旧回执历史复算结果相同。Surface 原生 `denali-battery-journal` 用 [systemd 262.2 真实 journalctl 和隔离的合成文件](../tests/denali-battery-journal.py)通过两项：就绪后追加起始短按、entry、唤醒短按和 exit（含错误来源干扰）；就绪前已有短按即拒绝。没有跟随实机 journal 或触发挂起。新模式仍待机主实际操作；旧 Gen 52 私有启动器固定旧脚本哈希、代号和计数，不能复用。
 
 **为什么值得继续：** [另一台 X Elite OLED 的对照](https://github.com/geocausa/sp11-suspend-resume-public/blob/289d4a820760059494134a77af2be3308713d04e/docs/01-standby-power-cxsd-aosd-pld.md) 在受限 QCE 和 WSA 释放、未加 PLD 时记录 0.430 Wh / 8,721 s ≈ 0.178 W，不是整夜。另一份 [5G OLED 的多晚记录](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md) 有 0.25–0.32 W、DDR 约 93%，CXSD/AOSD 仍零，也出现过 WLAN L2 超时；其电量计、外设和唤醒策略不同，部分夜间有早醒。它们说明低功耗值得验证，也说明没有一个计数或警告能代替本机电量验收。无需发送 PLD 私有消息。
 
@@ -176,7 +200,7 @@ sudo -n python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-b
 
 | 路径 | 已核查 | 下一项实机验收 |
 |---|---|---|
-| 启动、NVMe、LUKS、ZFS | 本轮 `1bf8000.pcie` 恢复 Gen4 ×4，后续池健康。当前 OpenZFS 用户态/模块均 `2.4.99-1` | 正常冷启动、重启、FIDO2/独立恢复口令、可用旧代及独立救援读盘分别验；ESP 先核对引用和剩余空间，保留现有代数上限 3。不改池特性、`stateVersion` 或解锁链 |
+| 启动、NVMe、LUKS、ZFS | 本轮 `1bf8000.pcie` 恢复 Gen4 ×4，后续池健康。当前 OpenZFS 用户态/模块均 `2.4.99-1` | 正常冷启动、重启、FIDO2/独立恢复口令、可用旧代及独立救援读盘分别验；ESP 先核对引用和剩余空间，保留当前四代（52–55），部署前重新审核回退窗口。不改池特性、`stateVersion` 或解锁链 |
 | 显示、触控、键盘 | 既有 2880×1920、120 Hz 与 [Adreno 渲染验证](gpu-rendering-investigation.md)；当前 G6 Touch、09AE/09AF、POS tablet switch 已枚举 | 内屏首帧/红闪、60/120 Hz、双屏和 Sunshine 切换；真手指边缘/多点、HHKB、触控板、折叠/拆装。保留 [OLED 有界恢复](denali-oled-resume-candidate.md)，红闪和提早醒分开判断 |
 | 声音、麦克风 | 本次保护静音、校准和解除静音均有回执，不等于可听 | 醒后首播、静置再播、独立 MicArray、双工和长播失真分开。保持 v19c Q28、0 dB/GainStep 30、PA/保护门；不重放同一不确定 trigger。参见 [FullIO](fullio-audio-acceptance.md) |
 | 无线及存储恢复 | `1c08000.pcie` 是 WLAN；两条 PCIe 都重新训练。[WCN7850](denali-wifi-recovery.md) 有 API 2 精确匹配；32 位 coherent DMA、全高区 CMA 和 order 10 上限可解释大块失败，已回放 QMI 拆分路径 | 细分 SME 认证前 16.4 s、首次可用连接和重试，验证 hwmon 恢复；配对 BT 键鼠及音频另验。不动 NVMe，不把告警直接当 2 W 原因 |
@@ -198,19 +222,11 @@ sudo -n python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-b
 
 ### 3. 自动旋转和环境亮度：先解决 ADSP 文件服务
 
-实机有 POS 平板模式开关、`/dev/fastrpc-adsp`，本地 Linux QRTR 名称表已登记 `(service=400, instance=1, node=5)`，对应 SSC；**不是已读到加速度**。普通 IIO 无设备。MSI 的 `SurfaceUpdate/prosnscfgcrd/` 含 65 个 JSON、`json.lst` 和 `sns_reg_config`。不能靠只装 `iio-sensor-proxy` 或直接接管 DSP 的总线解决。
+实机有 POS 平板模式开关、`/dev/fastrpc-adsp`，此前在本地 Linux QRTR 名称表见过 `(service=400, instance=1, node=5)`，对应 SSC；**不是已读到加速度**，也不保证下次启动仍有该服务。MSI 的 `SurfaceUpdate/prosnscfgcrd/` 含 65 个 JSON、`json.lst` 和 `sns_reg_config`。不能靠只装 `iio-sensor-proxy` 或直接接管 DSP 的总线解决。
 
-**硬件/内核侧已核实无传感器节点（2026-12-17）**：
+**先分清本机入口（2026-12-17）。** Gen 52 无普通 IIO 设备。Gen 55 预期新增的 PMIC 温度和电压通道也不是加速度计或环境光传感器。四个 TID=2 的 SAM HID 实例都绑定 `surface_hid`，`045E:09AE/09AF/09B0/09D3` 的报告描述符均不含 Sensor usage page 0x20。`microsoft,denali` 的 `ssam_node_group_sp11` 未列其他机型用的 TID=1 传感器节点 `01:15:01:06:00`。不能据此假定本机 SAM 有该端点，更不能照抄注册表。
 
-- IIO 设备数 **0**（`/sys/bus/iio/devices/` 为空；无加速度计、无环境光）。
-- Denali DTSI（`x1-microsoft-denali.dtsi`）只引用 `&remoteproc_adsp` 和 `&remoteproc_cdsp` 两个 remoteproc；**没有 SLPI/SSC 节点**，也没有任何 `imu`/`accel`/`light`/`prox`/`sensor` 节点。
-- 上游 `next-20261216` 的同一 DTSI 也**只有 adsp/cdsp**（1108/1115 行，rc4 1406 行 vs next 1410 行，节点集无新增）；base `x1e80100.dtsi` 在任何树里都**没有 remoteproc_* 节点**（板级文件负责），也没有 SLPI 驱动在 `drivers/remoteproc/` 里。也就是说上游目前没有为 Denali/X1E80100 声明任何传感器硬件。
-- 四个 TID=2 SAM 实例（`01:15:02:01:00`/`02:00`/`03:00`/`05:00`）全部绑定 `surface_hid`，对应的四个 HID 设备（`045E:09AE` 键盘、`09AF` 触控板/鼠标、`09B0` 键盘、`09D3` SAM 聚合器）的 report descriptor 里**都没有 usage page 0x20（Sensor）**。唯一无输入节点的 `09D3` 用途页是 `0xFF00`/`0xFF0B` 厂商自定义，用 `hid-generic`。
-- SAM 注册表（`surface_aggregator_registry.c`）：`microsoft,denali` 用 `ssam_node_group_sp11`，这个组里**没有 `ssam_node_hid_sam_sensors`**（`sl6`/`sls1` 组才有）；该节点的 UID 是 `ssam:01:15:01:06:00`（**TID=1**），而实机 SAM 只暴露 TID=2 的四个实例。
-
-结论：自动旋转要的加速度计、环境亮度要的 AMC，**在当前上游 Surface 平台驱动 + 内核 DTS 里对 Denali 就没有注册传感器节点**。这不是少开某个 `CONFIG_`，换配置/补选项变不出来；要动就得改 SAM 注册表（往 `ssam_node_group_sp11` 加传感器节点）或板级 DTS 加 sensor 节点，属于上游行为变更，风险高于收益，且无公开的传感器寄存器/校准可复现。因此记为**观察项**，不作为待办；真正的传感器路径仍卡在上游未提供，而不是本地配置。
-
-**上游没有 Qualcomm 传感器 IIO 驱动（2026-12-17）**：`next-20261216` 的 `drivers/iio/`（含 `accel/`、`magnetometer/`、`light/`、`proximity/`、`pressure/`、`gyro/`、`temperature/`、`humidity/`、`chemical/`、`position/`）里**没有任何 QCOM/SSL/ADSP 传感器驱动符号**（逐目录查 Kconfig 均无 `config IIO_*QCOM*`）。内核唯一的 QCOM IIO 是 ADC（`qcom-spmi-adc5*`、`qcom-vadc*`、`qcom-pm8xxx-xoadc` 等），不是惯性/光/磁传感器。也就是说：即使把传感器节点加进 DTS，**也没有现成驱动可绑定**，除非走 ADSP 传感器框架（QRTR service 400 / libssc over fastrpc）的用户态方案——正是下段 MSI 路径。
+实际 OLED DTS 包含 `hamoa.dtsi` 和 `x1-microsoft-denali.dtsi`，不是 `x1e80100.dtsi`。rc4 的 [hamoa ADSP](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/arch/arm64/boot/dts/qcom/hamoa.dtsi#L4298-L4352) 使用 `adspslpi_mem`，下有非安全域 FastRPC。没有本机独立 SLPI 节点或直连惯性、光传感器声明；这**不排除** ADSP 的传感器域，也不代表内核不支持其他 SoC 的 SLPI。实机 `QCOM_PD_MAPPER`、`QCOM_FASTRPC`、`QRTR`、`QRTR_SMD` 均为模块；[x1e80100_domains](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/soc/qcom/qcom_pd_mapper.c#L609-L616)包含 `msm/adsp/sensor_pd`，[FastRPC](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/misc/fastrpc.c#L2291-L2293)有 `FASTRPC_IOCTL_INIT_ATTACH_SNS`。文件服务走 FastRPC，传感器客户端通过 QRTR/QMI service 400 请求数据；两者不是同一协议。未 attach 或发起传感器流。
 
 [5G OLED 方案](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sensors.md) 使用按机导出的注册表和校准，报告拒写曾导致 ADSP 崩溃循环；[LCD 方案](https://github.com/GeneralPawz/sp11-sensors/tree/46f434e7c1d0ace1d79f41d04e79abbfb6b48e19) 报告用驱动包和独立可写 persist 可工作，但 SoC 不同。先离线验证 MSI-only 初始化、换行、路径限制、原子改名、缺件和失败退出；不复制异机校准、冒用 SoC ID、停 ADSP 或盲启 daemon。无可复现的安全初始化就不进日用。
 
@@ -220,7 +236,9 @@ sudo -n python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-b
 
 官方包的机型描述中有 `SONY0681/MSHW0490`、`OVTID858/MSHW0491`，与[社区相机记录](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/camera.md)和 [DT 端点](https://github.com/FadyAckad/linux-sp11/blob/b7793e2fa5ffecffc18ace2fd02472be1ef81f73/arch/arm64/boot/dts/qcom/x1-microsoft-denali.dtsi) 相符；不等同于探测到了实物。rc4 有 X1E CAMSS 资源代码，实际 `V4L_PLATFORM_DRIVERS`、`VIDEO_CAMERA_SENSOR` 关闭，缺板级 CAMSS/CCI/传感器图和可用的前摄驱动。next 的 OV13858 新增供电、复位及 I²C 匹配，不能视为已带齐 Denali 时序和模式。
 
-上游缺口已逐个分支核实（2026-12-17）：`camss.c` 里 `qcom,x1e80100-camss` 有完整资源表（`csiphy_res`/`tpg_res`/`csid_res`/`vfe_res`、`csid_wrapper_res`、`icc_res`、电源域 `top`），但 **rc4、qcom `arm64-for-7.5`、qcom `for-next`、`next-20261216` 的 `x1e80100.dtsi` 全都没有 `camss@` 或 `cci@` 节点**。也就是说驱动侧已就绪，卡在**板级 DTS**，不是再开一个配置项。节点需要提供的东西在资源表里写得很具体：CSIPHY0–3 各自的 `csiphy0`/`csiphy0_timer` 时钟（300/400/480 MHz 与 266.67/400 MHz 两组速率）、`vdd-csiphy-0p8`/`vdd-csiphy-1p2` 供电、`csiphy0` 中断，以及 VFE/CSID/TPG 与 ICC 路径。这些地址、时钟拓扑和供电时序没有公开资料，写节点属于 bring-up，不能靠猜地址推进。
+按板级包含关系复查（2026-12-17）：rc4 与 rc7 的 OLED DTS、Denali DTSI、hamoa DTSI 各自相同；Qualcomm [arm64-for-7.5](https://git.kernel.org/pub/scm/linux/kernel/git/qcom/linux.git/tree/arch/arm64/boot/dts/qcom/hamoa.dtsi?id=457855803966543b2fa0d6407e87df50820ec572)、[for-next](https://git.kernel.org/pub/scm/linux/kernel/git/qcom/linux.git/tree/arch/arm64/boot/dts/qcom/hamoa.dtsi?id=fe13a9e3e62e03e2d6daa2754c77a6377b1b12da) 在该次查询的三份文件分别与 `next-20261216` 逐字节相同。两组均有 `camera_mem`、CAMCC 和相机热区，没看到 CAMSS、CCI 和上述镜头的设备图。本机运行树按 `compatible` 也只找到 `qcom,x1e80100-camcc` 这一相机时钟控制器。内核 `camss.c` 的 `x1e80100_resources` 只是资源描述，不证明驱动可直接运行。
+
+社区板级树已有可比对的声明：CSIPHY0/1/2 分别接 IR、后、前摄，后摄在 `cci0_i2c1`、前摄在 `cci1_i2c1`，并用 PM8010、MCLK、GPIO 和隐私灯。它们是移植线索，尚未验证非 5G OLED 的板级匹配和缺失的 SoC 节点，不能猜引脚、盲扫 I²C 或直接启用。
 
 按板型核对供电、时钟和隐私灯，先做单路后摄 D-PHY，再做前摄 IMX681 C-PHY；前摄工作必须有隐私灯联动。按 RAW 帧、曝光/颜色、libcamera 软件 ISP、PipeWire/浏览器、停流撤票与睡醒逐层验收。新增 CAMSS/时钟消费者后复核 `sync_state` 和功耗。IR 与人脸认证分开，不默认启用。HDR 还涉及 DRM、DisplayID、合成器和应用；CDSP 当前 offline，TPM 没有设备节点，均不因别的发行版已有支持而算完成。
 

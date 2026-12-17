@@ -33,7 +33,7 @@ PM exit 取电池回执中 `PM: suspend exit` 的 journal `__MONOTONIC_TIMESTAMP
 | supplicant 报已关联 | +16.657410 | — |
 | supplicant 密钥协商完成 / CONNECTED | +16.685988 / +16.686048 | — |
 
-**可见的主要等待在认证前。** journald 收到 SME 尝试认证至 CONNECTED 相距 **298.631 ms**；内核自身 authenticate 至 associated 日志间距 **43.298 ms**。内核的 associated 消息不是上表 mac80211 记录状态切换的那行代码。退出后未见重复的同类事件、失败或断线标签；也未见 NM 唤醒、扫描、完成、DHCP 开始/租约或激活。不能排除未记录的尝试或确认网络首次可用。
+**可见的主要等待在认证前。** journald 收到 SME 尝试认证至 CONNECTED 相距 **298.631 ms**；内核自身 authenticate 至 associated 日志间距 **43.298 ms**。内核的 associated 消息不是上表 mac80211 记录状态切换的那行代码。旧筛选在退出后未见重复的同类事件、失败或断线标签；也未见 NM 唤醒、扫描、完成、DHCP 开始/租约或激活。不能排除未记录的尝试或确认网络首次可用。
 
 QMI 告警和目标能力两条 printk 相距 **7.707 ms**，均早于 PM exit。这个间隔不是 DMA 操作本身的耗时，更没有覆盖之后的 16 秒；journal 同两条只隔 408 µs，不能用聚集收件时间解释硬件过程。
 
@@ -49,26 +49,35 @@ QMI 告警和目标能力两条 printk 相距 **7.707 ms**，均早于 PM exit�
 | supplicant CONNECTED（journal 收件） | +16.686048 | +16.679537 |
 | IPv4 对象创建（近似） | +18.902 | +18.874 |
 
-裸机同样有 14 个日志标签、9 个 printk 源时间。按 printk，L2 超时 −2.258877 s、PCIe link up −1.403818 s、QMI 延迟分配 −0.869744 s、目标能力 −0.862302 s；QMI 两条间隔 **7.442 ms**。authenticate +16.625372 s 至 associated +16.660615 s 相距 **35.243 ms**。按 journal，SME 到 CONNECTED 相距 **250.863 ms**。退出后同样未见重复、错误或断线标签，仍缺 NM 唤醒、扫描、完成、DHCP 和激活阶段。**这段认证前的等待不需要有坞才能出现**，但两次的相似时长不能证明是固定超时，也未测到首次可用网络。
+裸机同样有 14 个日志标签、9 个 printk 源时间。按 printk，L2 超时 −2.258877 s、PCIe link up −1.403818 s、QMI 延迟分配 −0.869744 s、目标能力 −0.862302 s；QMI 两条间隔 **7.442 ms**。authenticate +16.625372 s 至 associated +16.660615 s 相距 **35.243 ms**。按 journal，SME 到 CONNECTED 相距 **250.863 ms**。旧筛选在退出后同样未见重复、错误或断线标签，仍缺 NM 唤醒、扫描、完成、DHCP 和激活阶段。**这段认证前的等待不需要有坞才能出现**，但两次的相似时长不能证明是固定超时，也未测到首次可用网络。
 
 ### 认证前 16.4 秒落在哪里（2026-12-17，本机 journal，不新增挂起）
 
-在 Gen 52 当前 boot 上取该 boot 已有两次 `deep` 周期，只读 `journalctl`。两次形态一致，取最新一次：exit 51869.486 → SME 51885.914，共 **16.429 s**。窗口内每条消息都核过，不是抽样。
+按两份电池回执的 boot 和两个 PM 边沿精确匹配，只重放已有 journal。下表是相对各自 PM exit 的 **journal 收件秒数**，不是射频事件时间。每格用斜线保留同一接口下相邻的两条记录，不合成一次操作；未记录国家代码、接口名或对端。
 
-| 阶段（相对 PM exit） | 周期 A | 周期 B |
+| supplicant 事件 | 带 DP-2 和 U 盘 | 裸机 |
 |---|---:|---:|
-| `CTRL-EVENT-REGDOM-CHANGE init=DRIVER type=WORLD` | +0.239 | +0.290 |
-| 第一次 `type=COUNTRY alpha2=CN` | +7.477 | +7.527 |
-| 第二次 `type=COUNTRY alpha2=CN` | +16.384 | +16.425 |
-| `SME: Trying to authenticate` | +16.387 | +16.429 |
-| 两段间隔 | **7.24 + 8.91** | **7.24 + 8.90** |
+| DRIVER / WORLD | +0.239409 / 0.239624 | +0.289816 / 0.290029 |
+| STA 报 6 GHz 可用（在上面两条之间） | +0.239614 | +0.290009 |
+| DRIVER / COUNTRY，第一对 | +7.477325 / 7.477963 | +7.526920 / 7.527437 |
+| DRIVER / COUNTRY，第二对 | +16.384286 / 16.384896 | +16.424743 / 16.425182 |
+| SME 尝试认证 | +16.387417 | +16.428674 |
+| CONNECTED | +16.686048 | +16.679537 |
+| DRIVER / COUNTRY，第三对 | +16.691144 / 16.691321 | +16.684333 / 16.684558 |
 
-两段间隔在两次周期里相差不超过 **10 ms**，不是随机抖动，也不是单一固定超时。窗口里**没有**任何扫描、错误、重连或 DHCP 标签：内核在 +0.37 s（`FullIO clock-off audit` 之后）即静默，此后 16 s 只有 userspace 事件，所以不能把这段时间归给驱动或音频。逐条消息可见的三类内容是：（1）exit 后 0.3 s 内的 unit thaw、`sleep-actions`、waybar 重载和 FullIO 恢复；（2）+7.5 s 和 +16.4 s 两次 regdom；（3）`tailscaled` 在 +1.1 s 报告 `network down`、+5.0/+10.1/+15.4 s 三次握手失败。`tailscaled` 是**跟随**结果，不是原因。
+按每对第一条，WORLD → COUNTRY → COUNTRY 分别为 **7.238 + 8.907 s** 和 **7.237 + 8.898 s**。第二对首条到 SME 只有 3.131 / 3.931 ms。另有一对在 CONNECTED **之后**，不是认证前等待。两次 `LastScan` 分别落在 +16.366 / +16.409 s 附近，和等待结束相符，但它标记的是 NM 合并状态的变化，不能反推出扫描开始、持续时间、成功与否或次数。两轮相似不证明存在固定超时。
 
-机制上，`CTRL-EVENT-REGDOM-CHANGE` 是 **wpa_supplicant 自己打印**的用户态事件，不是内核行，所以它只能证明“收到了驱动侧的监管域变更通知”，不能证明是哪条路径发出的。两种可能都与“扫描在进行”相容：驱动在恢复后重新下发 current country（`ath12k_mac_op_reconfig_complete()` 里可见该调用），或扫描扫到了带 country IE 的信标而触发 `__reg_process_hint_country_ie()`。现有 journal **不能区分这两种**，也没有 supplicant 的扫描阶段日志。NetworkManager 的 `LastScan` 在两次回执里分别是 +16.366 / +16.409，**几乎与 SME 同一时刻**；`LastScan` 在退出扫描状态时更新，所以等待主体是**扫描完成**，而不是认证或密钥协商。这也解释了为什么拔掉扩展坞仍要等同样久：等待发生在无线侧，不在 USB/DP 侧。
+**为什么一对不是两次扫描。** 本机 [wpa_supplicant 2.12.2](https://w1.fi/releases/wpa_supplicant-2.12.2.tar.gz) 的 `src/drivers/driver_nl80211_event.c` 中，`process_global_event()` 对 wiphy 事件可遍历多个接口；`wpa_supplicant/events.c:5827` 中 `wpa_supplicant_update_channel_list()` 把通知记到最上层父接口。两轮中，WORLD 这对之间都分别有 P2P 设备和 STA 的 6 GHz 可用消息；每对同一进程、间隔 0.177–0.638 ms。与这种转发机制相符，但 journal 没有可据以合并的 netlink 序号。新增的阶段标签只取指定 STA；保留重复，绝不把 8 行数成 8 次重配。
 
-驱动侧的候选常量是 `ATH12K_RECONFIGURE_TIMEOUT_HZ (10 * HZ)` 和 `ATH12K_USERPD_READY_TIMEOUT (10 * HZ)`，但实测的 8.90 s **不等于** 10 s 超时，且两次完全一致，因此更可能是固件对扫描命令的实际处理时长，**不是超时后继续**。这一条尚未证实：缺少 supplicant 的 `SCAN`/`SCAN_RESULTS` 与 `wpa_state` 时序。NM 当前 `level=WARN`、`wifi.backend=wpa_supplicant`，所以 journal 里看不到扫描阶段。提高日志级别属于策略改动，**未做**；也不因这段等待去改扫描参数、频段或省电策略。
+**可以排除的直接解释。** 按 [v7.4-rc4](https://github.com/torvalds/linux/tree/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f) 源码：
 
+- [ath12k/reg.c](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/net/wireless/ath/ath12k/reg.c#L969-L974) 设置 `REGULATORY_WIPHY_SELF_MANAGED`。cfg80211 [注册时](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/net/wireless/reg.c#L4170-L4174)禁用普通 beacon hint 和 Country IE，且 `sme.c:914` 的 Country IE 提示来自连接结果，不是扫描每个信标。这里 [self-managed 发布](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/net/wireless/reg.c#L3248-L3256)统一标为 DRIVER；这不能排除固件内部的 802.11d。
+- `ath12k_mac_op_reconfig_complete()` 只在 `RESTART` **且**状态为 `RESTARTED` 时才会走重发国家码的分支，不是所有 resume 都执行。两窗口均无其前置的 `successfully recovered` 警告。把 16 s 直接归给这个调用没有依据。
+- mac80211 的只读 `hwflags` 实机有 `SINGLE_SCAN_ON_ALL_BANDS`（`mac.c:14960`，单 radio 且三频段都存在）。`net/mac80211/scan.c:402,482` 不会按频段拆这一次提交；ath12k 未设 `WIPHY_FLAG_SPLIT_SCAN_6GHZ`。这既不限制多次提交，也不排除固件内部拆分。`Channel list changed: 6 GHz was enabled` 只说明 supplicant 新见到可用信道，发生在 WORLD 附近。两轮均未见 `wpas_trigger_6ghz_scan()` 的 INFO 行 `Triggering 6GHz-only scan`；不能把第二段直接称作 6 GHz 扫描。
+
+**仍需区分。** 创建接口、固件 11d 通知和 STA 授权后都存在更新规则的路径（`mac.c:10904,7410`、`wmi.c:6928`、`core.c:1592`）。监管域通知也不等于信道表已写回固件：`ath12k_reg_update_chan_list(ar, true)` 排入 `regd_channel_update_work` 后即返回；worker 依状态可等 11d 和硬件扫描完成，和 `update_11d_work`、`regd_update_work` 共用单线程队列。等待上限各 20 s，非 7.24 或 8.90 s。无真实入队、完成和固件事件戳，不决定因果方向，不改监管域、扫描、工作队列或日志策略。
+
+`665d67e` 的[阶段提取器](../scripts/denali-wifi-journal.py)新增四种固定标签：DRIVER 的 WORLD / COUNTRY、STA 看到 6 GHz 可用、请求 6 GHz 专扫。旧的 14 标签结果来自旧筛选，不能解释为没有监管域消息。以历史日志的 PM 和 supplicant 子集单独重放 `project()`，每轮新增 9 条（2+6+1+0）；不重查旧站点、不覆盖原回执。Surface 原生 `denali-wifi-recovery` 通过 15+9 项，含重复通知、错误来源、非目标接口和敏感字段排除。
 
 ### 手工查询与离线回放
 
