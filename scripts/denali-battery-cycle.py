@@ -821,6 +821,20 @@ def next_edge(messages, expected):
     raise ValueError('journal ended before the expected PM edge')
 
 
+def review_baseline(row, *, dp2_only=False):
+    # The attended DP-2 observation starts with the lid open. Bind the
+    # requested profile and actual route (including orientation) to its code.
+    # Keep legacy bare reviews, which can be made before undocking, unchanged.
+    keys = REVIEW_KEYS
+    if dp2_only:
+        if (row.get('requested_topology') != 'dp2-only' or not topology(row, dp2_only=True)
+                or not any(re.fullmatch(r'card\d+-eDP-1', k) and row['enabled'][k] == 'enabled'
+                           for k in row['displays'])):
+            raise ValueError('need eDP-1 and upper-port DP-2 active, source role and only USB roots')
+        keys += ('requested_topology', *TOPOLOGY_KEYS)
+    return {k: row[k] for k in keys}
+
+
 def observe(out, *, dp2_only=False, review=None):
     rows = []
 
@@ -833,7 +847,7 @@ def observe(out, *, dp2_only=False, review=None):
     if review is not None:
         # Bind optional run-specific provenance to the actual first sample.
         # Never substitute an earlier operator review for either preflight.
-        if review['baseline'] != {k: earlier[k] for k in REVIEW_KEYS}:
+        if review['baseline'] != review_baseline(earlier, dp2_only=dp2_only):
             raise ValueError('reviewed baseline changed before settling')
         earlier['review'] = review
     emit(earlier)

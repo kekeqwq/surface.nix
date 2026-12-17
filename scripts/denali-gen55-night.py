@@ -1,4 +1,6 @@
-"""Review a Gen 55 boot or observe one attended, manually initiated bare night.
+"""Review a Gen 55 boot or observe one attended, manually initiated night.
+
+Bare by default. --dp2-only is a separate observation, never a bare comparison.
 
 Default: read-only review, including charge-limit *cache*, not firmware policy.
 No service installation, suspend request, scheduled wake, radio query or writes
@@ -46,7 +48,7 @@ def source_hashes():
     return {name: hashlib.sha256((HERE / name).read_bytes()).hexdigest() for name in SOURCES}
 
 
-def review():
+def review(*, dp2_only=False):
     facts = gen55['snapshot']()
     errors, notes = gen55['check'](facts)
     if errors or facts['release'] != RELEASE:
@@ -54,7 +56,7 @@ def review():
     profile = gen55['GEN55']
     if os.readlink(profile.with_name('system')) != profile.name:
         raise ValueError('selected system profile is not Gen 55')
-    row = battery['snapshot']('check')
+    row = battery['snapshot']('check', dp2_only=dp2_only)
     if (row['current'] != row['booted'] or row['current'] != str(profile.resolve(strict=True))
             or Path(row['current']).name != facts['gen55'] or row['kernel'] != RELEASE or not row['boot_id']
             or not all((row['counters'][k] or '').isdigit() for k in ('success', 'fail'))):
@@ -67,7 +69,7 @@ def review():
         raise ValueError('USB power policy or lid wake unavailable; check both controllers, xHCI, root hubs and gpio-keys')
     if not battery['known_dp_control'](row['policy']):
         raise ValueError('external DP runtime policy unavailable; check both msm-dp-display controllers')
-    data = {'generation': 55, 'baseline': {k: row[k] for k in IDENTITY},
+    data = {'generation': 55, 'baseline': battery['review_baseline'](row, dp2_only=dp2_only),
             'scripts_sha256': source_hashes(),
             'charge_threshold_cache_pct': charge_cache(), 'charge_history': HISTORY}
     return data, row, notes
@@ -77,6 +79,11 @@ def describe(data, row, notes):
     gauges = {name: {k: row['power'][name][k] for k in ('status', 'capacity', 'energy_now', 'energy_full')}
               for name in battery['GAUGES']}
     # Review is allowed on AC. These are NOT the two required unplugged samples.
+    if data['baseline'].get('requested_topology') == 'dp2-only':
+        checks = {'requested_topology': 'dp2-only', 'port1_orientation': row['typec']['port1'],
+                  'dp2_only_preflight_errors_now': battery['preflight'](row, dp2_only=True)}
+    else:
+        checks = {'bare_preflight_errors_now': battery['preflight'](row)}
     return {'review_code': review_code(data), 'generation': data['generation'], 'kernel': row['kernel'],
             'counters': row['counters'], 'notes': notes, 'charge_history': data['charge_history'],
             'bat1_cache_ms': int(row['policy']['bat1_cache_ms']), 'pcie_wake': row['policy']['pcie_wake'],
@@ -85,38 +92,63 @@ def describe(data, row, notes):
             'dp_runtime_status': {addr: battery['dp_sample'](row, addr).get('status') for addr in battery['DP_HOSTS']},
             'charge_threshold_cache_pct': data['charge_threshold_cache_pct'], 'gauges': gauges,
             'online': {k: row['power'][k]['online'] for k in battery['INPUTS']},
-            'bare_preflight_errors_now': battery['preflight'](row)}
+            **checks}
 
 
-def observe(posture, directory=Path('/var/log')):
+def observe(posture, directory=Path('/var/log'), *, dp2_only=False):
     if not sys.stdin.isatty() or not sys.stdout.isatty() or os.environ.get('SSH_CONNECTION'):
         raise ValueError('attended terminal required')
-    print('Save work. Disconnect both ports and magnetic power. Keep the keyboard position fixed.')
+    if dp2_only:
+        if posture != 'open':
+            raise ValueError('DP-2 observation starts with the keyboard open')
+        print('DP-2 only, NOT bare. Save work. Keep upper display only. No USB devices or external power.')
+        print('Start with lid open. Record the lid actions separately from both power-key presses.')
+    else:
+        print('Save work. Disconnect both ports and magnetic power. Keep the keyboard position fixed.')
     code = input('Enter the previously reviewed Gen 55 code to start checks, or Ctrl-C to cancel: ').strip()
     if not re.fullmatch('[0-9a-f]{12}', code):
         raise ValueError('no reviewed baseline')
-    data, row, _ = review()
+    data, row, _ = review(dp2_only=dp2_only)
     if code != review_code(data):
-        raise ValueError('boot, counters, policy, charge cache or scripts changed; review again')
-    if errors := battery['preflight'](row):
+        raise ValueError('profile, route, boot, counters, policy, charge cache or scripts changed; review again')
+    if errors := battery['preflight'](row, dp2_only=dp2_only):
         raise ValueError(', '.join(errors))
-    fd, path = tempfile.mkstemp(prefix='denali-bare-gen55.', suffix='.jsonl', dir=directory)
+    prefix = 'denali-dp2-gen55.' if dp2_only else 'denali-bare-gen55.'
+    fd, path = tempfile.mkstemp(prefix=prefix, suffix='.jsonl', dir=directory)
     with os.fdopen(fd, 'w') as out:
         print(f'Private receipt: {path}', flush=True)
-        battery['observe'](out, review={**data, 'review_code': code, 'keyboard_reported': posture})
-    return replay(Path(path))
+        battery['observe'](out, dp2_only=dp2_only, review={**data, 'review_code': code, 'keyboard_reported': posture})
+    return replay(Path(path), dp2_only=dp2_only)
 
 
-def replay(path):
-    return replay_rows([json.loads(line) for line in path.read_bytes().splitlines()])
+def replay(path, *, dp2_only=False):
+    return replay_rows([json.loads(line) for line in path.read_bytes().splitlines()], dp2_only=dp2_only)
 
 
-def replay_rows(rows):
+def dp2_samples(rows):
+    # Preserve every generic change flag. A lid edge may affect eDP enablement,
+    # but this projection cannot establish a lid edge or continuous attachment.
+    start = rows[0]
+    panel, = (k for k in start['displays'] if re.fullmatch(r'card\d+-eDP-1', k))
+    link = panel.removesuffix('eDP-1') + 'DP-2'
+    result = {}
+    for row in (*rows[:2], *rows[-3:]):
+        enabled = row.get('enabled', {})
+        same = (battery['topology'](row, dp2_only=True)
+                and all(row.get(k) == start[k] for k in battery['TOPOLOGY_KEYS'] if k != 'enabled')
+                and enabled == {**start['enabled'], panel: enabled.get(panel)})
+        result[row['kind']] = {'edp_enabled': enabled.get(panel), 'dp2_enabled': enabled.get(link),
+                               'same_route_except_edp_enabled': same}
+    return result
+
+
+def replay_rows(rows, *, dp2_only=False):
     report = battery['replay'](rows)
+    profile = 'dp2-only' if dp2_only else 'bare'
     if (rows[0].get('kind') != 'settling' or rows[-1].get('kind') != 'resume-plus-60s'
-            or 'requested_topology' in report):
-        raise ValueError('need a complete bare night receipt')
-    if not rows[0].get('review') or battery['stability'](*rows[:2]):
+            or report.get('requested_topology', 'bare') != profile):
+        raise ValueError(f'need a complete {profile} night receipt')
+    if not rows[0].get('review') or battery['stability'](*rows[:2], dp2_only=dp2_only):
         raise ValueError('missing night review or invalid preflight')
     data = rows[0]['review'].copy()
     posture = data.pop('keyboard_reported')
@@ -124,11 +156,23 @@ def replay_rows(rows):
     cache = data['charge_threshold_cache_pct']
     if (posture not in POSTURES or data['generation'] != 55 or data['charge_history'] != HISTORY
             or rows[0]['kernel'] != RELEASE or code != review_code(data)
-            or data['baseline'] != {k: rows[0][k] for k in IDENTITY}
+            or data['baseline'] != battery['review_baseline'](rows[0], dp2_only=dp2_only)
             or not isinstance(cache, list) or len(cache) != 2 or not all(type(v) is int and 0 <= v <= 100 for v in cache)
             or set(data['scripts_sha256']) != set(SOURCES)
             or not all(re.fullmatch('[0-9a-f]{64}', v) for v in data['scripts_sha256'].values())):
         raise ValueError('inconsistent night review')
+    if dp2_only:
+        if (posture != 'open' or data['scripts_sha256'] != source_hashes()
+                or rows[0]['policy'].get('bat1_cache_ms') != BAT1_CACHE_MS
+                or not battery['known_pcie_wake'](rows[0]['policy']) or not battery['known_usb_pm'](rows[0])
+                or not battery['known_dp_control'](rows[0]['policy'])):
+            raise ValueError('need reviewed DP-2 policy, open keyboard and exact recording scripts')
+        report['dp2_samples'] = dp2_samples(rows)
+        if 'press_to_entry_s' not in report:
+            report['flags'].append('missing_initiating_press')
+        elif any(m['mono_s'] + m['read_s'] > int(rows[2]['__MONOTONIC_TIMESTAMP']) / 1e6
+                 for m in (rows[1]['power'][name] for name in battery['GAUGES'])):
+            report['flags'].append('press_before_meter_reads_completed')
     return {**report, 'keyboard_reported': posture, 'charge_history': HISTORY,
             'charge_threshold_cache_pct': cache, 'review_code': code}
 
@@ -216,6 +260,8 @@ def compare(earlier, later):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dp2-only', action='store_true',
+                        help='upper DP-2 observation only: review, --observe open or --replay; never --compare')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--observe', choices=POSTURES, metavar='KEYBOARD',
                       help='owner only: open, folded or detached; never initiates sleep')
@@ -223,17 +269,19 @@ def main(argv=None):
     mode.add_argument('--compare', type=Path, nargs=2, metavar=('EARLIER', 'LATER'),
                       help='offline, two separate bare receipts; report actual-duration budgets, not a verdict')
     args = parser.parse_args(argv)
+    if args.compare and args.dp2_only:
+        parser.error('--compare accepts bare nights only')
     try:
         if args.compare:
             result = compare(*args.compare)
         elif args.replay:
-            result = replay(args.replay)
+            result = replay(args.replay, dp2_only=args.dp2_only)
         elif os.geteuid() != 0:
             raise ValueError('need root to read debugfs')
         elif args.observe:
-            result = observe(args.observe)
+            result = observe(args.observe, dp2_only=args.dp2_only)
         else:
-            result = describe(*review())
+            result = describe(*review(dp2_only=args.dp2_only))
         print(json.dumps(result, indent=2, allow_nan=False))
     except (KeyboardInterrupt, EOFError):
         parser.exit(2, 'Cancelled. Do not press the power key.\n')

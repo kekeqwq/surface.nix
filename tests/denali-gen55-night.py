@@ -47,7 +47,10 @@ class Night(unittest.TestCase):
         fixtures['add_dp_pm'](self.row)
         self.row['policy']['bat1_cache_ms'] = '1000'
         self.row['policy']['pcie_wake'] = fixtures['PCIE_WAKE'].copy()
-        self.enterContext(patch.dict(battery, snapshot=lambda kind: self.row))
+        self.dp2 = deepcopy(self.row)
+        route = fixtures['dp2_receipt']()[0]
+        self.dp2.update({k: route[k] for k in ('requested_topology', *battery['TOPOLOGY_KEYS'])})
+        self.enterContext(patch.dict(battery, snapshot=lambda kind, *, dp2_only: self.dp2 if dp2_only else self.row))
         # runpy returns a copy; patch the collector's globals too. No accidental
         # fallthrough to sysfs, to the host journal or to a real wait.
         self.collect = battery['observe'].__globals__
@@ -222,8 +225,72 @@ class Night(unittest.TestCase):
             api['observe']('detached', self.tmp)
         self.assertNotIn('Ready:', self.console.getvalue())
 
-    def simulated_night(self):
-        rows = fixtures['receipt']()
+    def test_dp2_review_separate_code_route_and_no_arm(self):
+        bare = code(review()[0])
+        external = code(review(dp2_only=True)[0])
+        self.assertNotEqual(bare, external)
+        self.dp2['power']['ADP1']['online'] = '1'
+        api['main'](['--dp2-only'])
+        view = json.loads(self.console.getvalue())
+        self.assertEqual(view['review_code'], external)
+        self.assertEqual(view['requested_topology'], 'dp2-only')
+        self.assertEqual(view['port1_orientation'], 'normal')
+        self.assertIn('ADP1:not_offline', view['dp2_only_preflight_errors_now'])
+        self.assertNotIn('bare_preflight_errors_now', view)
+        self.assertNotIn('boot_id', view)
+        self.answer.assert_not_called()
+        self.answer.side_effect = [bare, external, external]
+        for dp2, reason in ((True, 'review again'), (False, 'review again'), (True, 'ADP1:not_offline')):
+            with self.assertRaisesRegex(ValueError, reason):
+                api['observe']('open', self.tmp, dp2_only=dp2)
+        with patch.dict(self.dp2['typec'], port1='reverse'):
+            self.assertNotEqual(code(review(dp2_only=True)[0]), external)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+        self.assertNotIn('Ready:', self.console.getvalue())
+
+    def test_dp2_review_requires_the_open_dual_route(self):
+        for changes in ({'attachments': ['port0-partner', 'port1-partner']},
+                        {'port1_power_role': 'source [sink]'}, {'requested_topology': 'bare'},
+                        {'usb': {**self.dp2['usb'], '3-1': ['0781', '557d']}},
+                        {'usb': {**self.dp2['usb'], '1-1': ['1050', '0001']}},
+                        {'enabled': {**self.dp2['enabled'], 'card1-eDP-1': 'disabled', 'card2-eDP-1': 'enabled'}},
+                        {'enabled': {**self.dp2['enabled'], 'card1-DP-2': 'disabled'}}):
+            with patch.dict(self.dp2, changes), self.assertRaisesRegex(ValueError, 'upper-port'):
+                review(dp2_only=True)
+        for posture in ['folded', 'detached']:
+            with self.assertRaisesRegex(ValueError, 'keyboard open'):
+                api['observe'](posture, self.tmp, dp2_only=True)
+        with patch.dict(os.environ, SSH_CONNECTION='remote'), self.assertRaisesRegex(ValueError, 'terminal'):
+            api['observe']('open', self.tmp, dp2_only=True)
+        self.answer.assert_not_called()
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_dp2_online_sink_or_meter_gap_blocks_start(self):
+        for field, changes, reason in [
+            ('ucsi_sinks', {'ucsi-source-psy-controller.1': '1'}, 'ucsi_sink'),
+            ('power', {'qcom-battmgr-usb': {'online': '1'}}, 'not_offline'),
+            ('power', {'BAT1': {**self.dp2['power']['BAT1'], 'capacity': '100'}}, 'outside_screen_range'),
+            ('power', {'BAT1': {**self.dp2['power']['BAT1'], 'energy_now': '36000000'}}, 'meter_gap')]:
+            with patch.dict(self.dp2[field], changes), self.assertRaisesRegex(ValueError, reason):
+                self.answer.side_effect = [code(review(dp2_only=True)[0])]
+                api['observe']('open', self.tmp, dp2_only=True)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+        self.assertNotIn('Ready:', self.console.getvalue())
+
+    def test_dp2_review_to_settling_and_minute_route_drift(self):
+        changed, before = fixtures['dp2_receipt'](orientation='reverse')[:2]
+        for row in (changed, before):
+            row['policy'] = deepcopy(self.dp2['policy'])
+        self.answer.side_effect = [code(review(dp2_only=True)[0])] * 2
+        for samples, reason in (([changed], 'before settling'),
+                                ([deepcopy(self.dp2), before], 'not_one_stable_awake_minute')):
+            with (patch.dict(self.collect, snapshot=Mock(side_effect=samples), journal_cursor=lambda: 'private'),
+                  patch('time.sleep'), self.assertRaisesRegex(ValueError, reason)):
+                api['observe']('open', self.tmp, dp2_only=True)
+        self.assertNotIn('Ready:', self.console.getvalue())
+
+    def simulated_night(self, *, dp2_only=False):
+        rows = fixtures['dp2_receipt' if dp2_only else 'receipt']()
         fixtures['extend_sleep'](rows, 27000)
         for row in [*rows[:2], *rows[4:]]:
             fixtures['add_usb_pm'](row)
@@ -235,17 +302,90 @@ class Night(unittest.TestCase):
                 row['power'][gauge].update(energy_now=str(36400000 - idx * 100000), capacity='75')
         press = fixtures['press_receipt']()[2]
         read = Mock(side_effect=deepcopy([*rows[:2], *rows[4:]]))
-        self.answer.side_effect = [code(review()[0])]
+        self.answer.side_effect = [code(review(dp2_only=dp2_only)[0])]
         with (patch.dict(self.collect, snapshot=read, journal_cursor=lambda: 'private',
                          journal_follower=lambda _: nullcontext(None), clock=lambda: {'boot_s': 100.1, 'mono_s': 100.1},
                          events=lambda *_: iter([press, *rows[2:4]])), patch('time.sleep')):
-            result = api['observe']('open', self.tmp)
+            result = api['observe']('open', self.tmp, dp2_only=dp2_only)
+        self.assertEqual([c.kwargs['dp2_only'] for c in read.call_args_list], [dp2_only] * 5)
         path, = self.tmp.glob('*.jsonl')
         return result, path
+
+    def test_dp2_private_offline_replay_is_never_bare(self):
+        report, path = self.simulated_night(dp2_only=True)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertTrue(path.name.startswith('denali-dp2-gen55.'))
+        self.assertEqual(report['requested_topology'], 'dp2-only')
+        self.assertEqual(report['flags'], [])
+        self.assertEqual(report['press_to_entry_s'], 9)
+        self.assertEqual(len(report['dp2_samples']), 5)
+        self.assertEqual(report['review_code'], code(review(dp2_only=True)[0]))
+        self.assertNotIn('budget_for_actual_sleep', report)
+        with (patch.dict(battery, snapshot=Mock(side_effect=AssertionError)),
+              patch('os.geteuid', return_value=123), redirect_stdout(io.StringIO()) as buf):
+            api['main'](['--dp2-only', '--replay', str(path)])
+        self.assertEqual(json.loads(buf.getvalue()), report)
+        with self.assertRaisesRegex(ValueError, 'bare night'):
+            replay(path)
+        with self.assertRaisesRegex(ValueError, 'bare night'):
+            api['compare'](path, path)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as rc:
+            api['main'](['--dp2-only', '--compare', str(path), str(path)])
+        self.assertEqual(rc.exception.code, 2)
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        for altered in (rows[:-1], fixtures['dp2_receipt'](), fixtures['receipt']()):
+            with self.assertRaises(ValueError):
+                api['replay_rows'](altered, dp2_only=True)
+        with patch.object(Path, 'read_bytes', return_value=b'unrelated source'), self.assertRaisesRegex(
+                ValueError, 'exact recording scripts'):
+            api['replay_rows'](rows, dp2_only=True)
+
+    def test_dp2_review_must_match_the_actual_profile_and_initial_route(self):
+        _, path = self.simulated_night(dp2_only=True)
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        for r in rows[:2]:
+            r['typec']['port1'] = 'reverse'
+        with self.assertRaisesRegex(ValueError, 'inconsistent night'):
+            api['replay_rows'](rows, dp2_only=True)
+        # Even a self-consistent bare code cannot stand in for DP-2 provenance.
+        self.save_second(path, rows)
+        with self.assertRaisesRegex(ValueError, 'inconsistent night'):
+            replay(path, dp2_only=True)
+        for row in rows[:2]:
+            row['enabled']['card1-eDP-1'] = 'disabled'
+        with self.assertRaisesRegex(ValueError, 'upper-port'):
+            api['replay_rows'](rows, dp2_only=True)
+
+    def test_dp2_panel_change_reported_without_erasing_generic_flags(self):
+        _, path = self.simulated_night(dp2_only=True)
+        rows = [json.loads(line) for line in path.read_bytes().splitlines()]
+        rows[-3]['enabled']['card1-eDP-1'] = 'disabled'
+        report = api['replay_rows'](rows, dp2_only=True)
+        self.assertIn('enabled:changed', report['flags'])
+        self.assertIn('resume-plus-30s:topology_changed', report['flags'])
+        self.assertEqual(report['dp2_samples']['first-resume'],
+                         {'edp_enabled': 'disabled', 'dp2_enabled': 'enabled', 'same_route_except_edp_enabled': True})
+        for change in [lambda r: r['enabled'].update({'card1-DP-2': 'disabled'}),
+                       lambda r: r['enabled'].update({'card1-eDP-1': None}),
+                       lambda r: r['typec'].update(port1='reverse'),
+                       lambda r: r['usb'].update({'3-1': ['0781', '557d']}),
+                       lambda r: r['ucsi_sinks'].update({'ucsi-source-psy-controller.1': '1'}),
+                       lambda r: r.update(port1_power_role='source [sink]')]:
+            for idx in (-3, -2, -1):
+                altered = deepcopy(rows)
+                change(altered[idx])
+                sample = api['replay_rows'](altered, dp2_only=True)['dp2_samples'][altered[idx]['kind']]
+                self.assertFalse(sample['same_route_except_edp_enabled'])
+        rows[2]['__MONOTONIC_TIMESTAMP'] = '100001000'
+        self.assertIn('press_before_meter_reads_completed', api['replay_rows'](rows, dp2_only=True)['flags'])
+        rows.pop(2)
+        self.assertIn('missing_initiating_press', api['replay_rows'](rows, dp2_only=True)['flags'])
 
     def test_eight_hour_receipt_is_private_and_replays_offline(self):
         result, path = self.simulated_night()
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        with self.assertRaisesRegex(ValueError, 'dp2-only night'):
+            replay(path, dp2_only=True)
         self.assertEqual(result['os_sleep_s'], 28800)
         self.assertEqual(result['awake_s'], 13)
         self.assertEqual(result['keyboard_reported'], 'open')
