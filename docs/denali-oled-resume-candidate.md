@@ -39,6 +39,10 @@ controller initialization and first valid HEAT. In two older internal-only
 cases the final A1 failure preceded the logged lid opening. Neither the
 DRM follower nor that journal ordering proves physical lid position. Keep
 the current retry limit and cold recovery; this replay does not change input.
+The [separate worker and lid checks](denali-touch-retry.md) distinguish
+a possible duplicate dispatch from exhausting the budget while closed.
+Both old internal-only cycles used the retained-mode configuration, not
+today's OFF setting. Neither check is installed.
 
 ## Locked output reconnection
 
@@ -242,8 +246,8 @@ It only advances the `Locking` state machine when `lock_render_state` is
 died, because, quoting the commit, "we might get stuck in Locking(_) for a
 while when the TTY is inactive".
 
-Verified against our pin: `grep` for the old comment string returns 1 and for
-the fix's new comment returns 0, so the pinned tree has the unfixed shape.
+The pinned `src/niri.rs:4652–4654` still has the conditional and call to
+`self.unlock()` shown above.
 
 What is **verified**: the VT-switch trigger is stated in the source comment
 itself, and `PauseSession` in our tree calls `device.drm.pause()` without ever
@@ -258,18 +262,16 @@ case depends on smithay's logind session backend, which is not in the local
 store to read. Treat the suspend path as a hypothesis and the VT-switch path
 as established.
 
-Either way, it is worth checking whether any observed session logged
-`unlocking session` at a moment nobody asked to unlock. If one did, that
-session's red frame and this defect are separate observations that coincided,
-and the lock was actually off for a while — a worse outcome than a red frame,
-and something our receipts should be able to show. The skip itself prints
-nothing (the source says so deliberately), so `unlocking session` is the
-observable to grep for. That check needs the next resume receipt and has not
-been done.
+The existing [journal projection](#locked-output-reconnection) already
+includes `unlocking session`. It marks entry into `unlock()`, not its
+caller. A normal unlock can produce the same line, and the inactive-DRM
+skip itself is silent. Timing or an unrelated service's PAM result cannot
+establish an unintended unlock. There is no such incident confirmed here.
 
-It does not change any current conclusion: the red flash still comes from the
-locked fallback (`CLEAR_COLOR_LOCKED`), and this defect would show session
-content instead.
+Keep the hypotheses separate: the locked fallback (`CLEAR_COLOR_LOCKED`)
+can render dark red; an unintended unlock could show session content instead.
+Neither the fallback nor that defect has been established as the source of
+the observed flash.
 
 ## What changes
 

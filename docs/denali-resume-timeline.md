@@ -95,7 +95,7 @@ sudo -n python3 -IB scripts/denali-resume-journal.py --cycle "$receipt" >"$saved
 - 另两轮各有三次 A1 等待失败和两次 OLED 已启用的再派发，末次失败 +6.185 / +6.013，早于开盖记录 +8.181 / +33.007，窗口内无初始化。第一轮受相邻周期裁剪只看到 +17.133 s。`first_wait_timeout` 指本次交换的 response 0，不是第几次恢复；`no_retry` 只表示无重试后缀，不能孤立认定耗尽。
 - 两轮 `set-feature05` 超时后同样有初始化和首个有效 HEAT，不能归为 A1。Gen 52 两次初始化的 **printk** 时间分别 −102.507 / +84.705 ms。初始化后还要等 HEAT，HEAT 也不证明真手指、锁屏状态或首帧。没有记录不等于失败。
 
-保留[冷恢复和现有三次预算](denali-oled-resume-candidate.md)。若评估额外开盖信号，只能区分 `gpio-keys` 的 `SW_LID` 与 SAM 的 `SW_TABLET_MODE` 后离线比较；不能新增唤醒、打开输入硬件或在事件锁下等待。
+保留[冷恢复和现有三次预算](denali-oled-resume-candidate.md)。上述两次耗尽发生在 Gen 30 的 `sleep` 配置，不能当成现行 OFF 路径两次复现。已分别[离线对照重复派发和最后一次重试的开盖条件](denali-touch-retry.md)：只认 `gpio-keys` 的 `SW_LID`，不用 SAM 的 `SW_TABLET_MODE`。均未部署，未改唤醒源。
 
 ## 从锁定源码复核
 

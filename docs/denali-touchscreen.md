@@ -1,7 +1,8 @@
 # Denali touchscreen startup
 
 This page covers the **stock SPI-HID** path. Gen 52 uses native G6 finger
-input instead. The [separate pen experiment](denali-pen.md) does not start
+input instead; see the [native resume checks](denali-touch-retry.md).
+The [separate pen experiment](denali-pen.md) does not start
 the stock daemon or use this path's shared alias.
 
 The SPI touchscreen/stylus (`001C:045E:0C83`) uses the pinned NixOS `iptsd` package. It is separate from the SSAM magnetic keyboard and its `09AF` touchpad. On the HHKB top-row regression boot, the touchpad initially got `/dev/hidraw3`; the touchscreen later got that number, and the touchpad reappeared as `hidraw4`. The numbered `iptsd@dev-hidraw3.service` attached to the correct touchscreen but systemd stopped it in the same startup window. The preceding boot also stopped that service once before starting it again. Starting the numbered service after device enumeration restored both virtual input devices and the owner confirmed touch worked.
