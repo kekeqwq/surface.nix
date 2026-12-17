@@ -2,6 +2,8 @@
 
 仅限这台非 5G X1E80100 OLED，Gen 52，`7.4.0-rc4-Surface`。**不改 Wi-Fi、蓝牙、固件、地址、射频或睡眠策略。** 以下分别记录[带 DP-2 和 U 盘的电池夜与仅内屏的短测](denali-platform-qualification.md)，同一 boot、同一策略，不为无线单独挂起。PCIe `1c08000.pcie → 0004:01:00.0` 为 WLAN，`1bf8000.pcie` 是 NVMe。
 
+[11 次内核恢复及三次旧回调](denali-resume-timeline.md)中，WLAN 主控链路、MHI 与 QMI 先于 PM exit 出现；其后的约 16.4 s 认证前等候另算。回放内核时间线不查网卡，不能用它推算空口扫描。
+
 ## 12 月 15–16 日电池夜：保留的时间戳
 
 PM exit 取电池回执中 `PM: suspend exit` 的 journal `__MONOTONIC_TIMESTAMP`，不是按键时刻，更不是内屏首帧。原回执首个恢复样本距它约 78 ms。约 11 小时后，在**同一 boot、系统、内核，成功/失败仍为 1/0** 时只读查询当前内置网卡。当前有一个已关联且已授权的站点、一条有效的 global-scope IPv4 地址。
@@ -147,6 +149,8 @@ sudo python3 -IB scripts/denali-wifi-journal.py /var/log/denali-bare-01.jsonl --
 ### WLAN 根端口 L2
 
 `dw_pcie_suspend_noirq()` 是**挂起**路径，即使 journal 在唤醒时才集中收到内核输出。`LTSSM 0x11` 是取样时的 L0，非已到 L2_IDLE。`drivers/pci/pci.h` 的期限 10 ms，超时打印后清除错误，继续 `dw_pcie_stop_link()`、可选 deinit，置 `pci->suspended = true`。`qcom_pcie_suspend_noirq()` 在该分支尝试关 PCIe-MEM ICC，不是保持链路时的最低带宽分支。醒来有 Gen3 ×2 重训。这里没有测到整夜时钟、辅助电源或 ICC 状态，不能把告警解释成整夜 L0，也不应为消除告警而关 D3cold。
+
+这条超时说明通过了软件 D3cold 准入，不说明一定关了 WLAN：唤醒许可与 D3cold PME 能力还决定是否跳过 pwrctrl。见[两级门控与对照测试](denali-resume-timeline.md#wlan-超时能反推出什么)。目前只增加清醒快照的四个只读权限，不修改任何唤醒源。
 
 ### `qmi dma allocation failed (7274496 B type 1)`
 

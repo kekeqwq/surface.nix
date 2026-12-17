@@ -32,6 +32,14 @@ For a future authorized observation, distinguish a connected DP sink from
 an active one, note whether the internal panel was lit, and record the
 owner's first visible frame separately from DRM state and input readiness.
 
+The [11-cycle kernel replay](denali-resume-timeline.md#触控窗口) now
+retains exact touch messages for up to 90 s. It separates A1 reply timeouts,
+waiting for OLED enable, actual retry dispatch, feature 05 timeouts,
+controller initialization and first valid HEAT. In two older internal-only
+cases the final A1 failure preceded the logged lid opening. Neither the
+DRM follower nor that journal ordering proves physical lid position. Keep
+the current retry limit and cold recovery; this replay does not change input.
+
 ## Locked output reconnection
 
 **What was observed.** On December 16, 2026, the [read-only projection](../scripts/denali-display-journal.py)
