@@ -172,17 +172,47 @@ python3 -IB tests/denali-apss-window.py
 3. **裸机筛查已完成一次。** 短窗能区分瓦级差异，不能验收 0.30 与 0.20 W。若要拆分日用负载，另获确认后只做有人值守的上口 DP 链短测，保留同一系统、键盘姿态和唤醒策略，不接 U 盘或其他 USB 设备；不能把接入整条链的差异归给单颗 retimer。分别记内屏和 DP 是否启用、机主是否能看到内屏点亮瞬间；没有目击就写未观察，不因 DRM 已启用而记无红闪。不要为红闪单独加测，也不重跑已知高耗电组合的无人夜。
 4. **长测。** 有短测改善和正常恢复后再由机主选夜，直接做约 8 h，不安排 2–3 h 中间档。分别报告裸机与日用拓扑；首档 ≤2.4 Wh/8 h（0.30 W），进阶 ≤1.6 Wh/8 h（0.20 W）。同一组合至少两次独立长测再谈重复性，单夜或仅一个指标达标不结项。
 
-现成的 [快照](../scripts/denali-power-snapshot.sh) 与 [差分](../scripts/denali-suspend-readout.py) 能处理同 boot 的固件计数和 USB 身份。旧 [ACWake 跟随器](../scripts/denali-acwake-night.py) 限定 `-Surface-ACWake` 后缀，不能原样用于 Gen 52。[配对采集器](../scripts/denali-battery-cycle.py) 单独支持当前日用 `-Surface`，不放宽旧保护。默认只读取清醒快照，不监听。下列第二条**只在机主当晚确认、工作已保存且无外设时，由机主在 Surface 的本机终端执行**，不通过远程会话预置。Surface 已配置免密 sudo，不需要插 Key 做预检。若实际启动代与当前系统不符（当前 Gen 52 启动、已切到 55），先等机主在场完成正常重启验收，不跳过检查。任何重新插入设备或接电均需重新预检。
+### Gen 55 裸机夜：先核对，再由机主启动
 
-```sh
-sudo -n python3 -I -B scripts/denali-battery-cycle.py
-sudo -n python3 -I -B scripts/denali-battery-cycle.py --observe /var/log/denali-bare-01.jsonl
-sudo -n python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare-01.jsonl
+[专用入口](../scripts/denali-gen55-night.py)调用原有[配对采集器](../scripts/denali-battery-cycle.py)，不沿用 Gen 52 私有启动器、计数或脚本。**只在机主正常重启并验收 Gen 55 之后**使用。开始前确认解锁、桌面、存储、音频、无线和触控正常，已备妥回退。脚本不能替代这些验收。
+
+在 Surface 的 **Bash** 中从消费端锁定的只读源码取脚本，先做一次只读核对。无需 Key，无需提前开服务。源尚未缓存时先按仓库锁获取，不能回退到别处的旧脚本。
+
+```bash
+cd ~/Repos/flakes &&
+src=$(nix eval --offline --raw --impure --expr '(builtins.getFlake (toString ./.)).inputs.surface.outPath') &&
+[[ $src == /nix/store/* && -r $src/scripts/denali-gen55-night.py ]] &&
+sudo -n python3 -IB "$src/scripts/denali-gen55-check.py" &&
+sudo -n python3 -IB "$src/scripts/denali-gen55-night.py"
 ```
+
+核对输出的 PM 成败基数、两表、外电和阈值**缓存**。接电可核对，但此时的 `bare_preflight_errors_now` 应有未离电提示，不许开始测量。只有运行、当前和选中代一致，Gen 55 的 ADC 与温区检查通过，且阈值可读，才有 `review_code`。这是本机核对用的短摘要，**不是密码、授权或策略恢复证明**。摘要包含 boot ID、系统路径、内核、成败计数、策略、两项缓存、[写入历史](#充电阈值写入记录2026-12-17)和四个脚本的 SHA-256，不含会正常变化的电量与时钟。重启、另一次挂起、脚本或策略变化后必须重查。
+
+**下一条只供机主当晚在 Surface 本机交互终端手动执行**。不要通过 SSH、定时器或粘贴整段流程提前启动。保存工作，按上述要求拔线，保持键盘姿态。示例 `open` 是打开使用；键盘反折用 `folded`，已取下用 `detached`，这是人工声明，不是传感器推断。
+
+```bash
+sudo -n systemd-run --pty --wait --collect --unit=denali-bare-owner --service-type=exec \
+  --property=UMask=0077 --setenv=PATH=/run/current-system/sw/bin \
+  /run/current-system/sw/bin/python3 -IB "$src/scripts/denali-gen55-night.py" --observe open
+```
+
+在前台提示中输入本次 `review_code`。只读重查通过后才创建新的 0600 文件 `/var/log/denali-bare-gen55.*.jsonl`，并用真正的静置起点复核基数。这个单次临时单元不安装驻留服务，避免图形用户会话冻结时采集器一起冻结；固定名字也避免按此命令重复启动。TTY 和可见的 SSH 环境标记仅是防误用检查，不能代替机主在场。**不按键直到出现 Ready**；未出现就停止，保留失败回执。不要关闭终端，醒后等 +60 s 随访结束。不会自动查无线或改充电策略。
+
+回执第一行 `settling.review` 保留核对依据和键盘声明，不增加测量行。将 `receipt` 设为本轮实际打印的新路径，结束后离线复算：
+
+```bash
+sudo -n python3 -IB "$src/scripts/denali-gen55-night.py" --replay "$receipt"
+sudo -n python3 -IB "$src/scripts/denali-battery-edges.py" "$receipt"
+sudo -n python3 -IB "$src/scripts/denali-apss-window.py" "$receipt"
+```
+
+专用回放要求完整裸机随访，重算摘要并与实际静置起点核对。它不证明机主声明、固件行为或记录未被人为重写。旧档和另行安排的 DP 对照仍用通用 `denali-battery-cycle.py --replay`，不伪造 Gen 55 上下文。旧 [ACWake 跟随器](../scripts/denali-acwake-night.py)只适配 `-Surface-ACWake`，不用于这里。
+
+### 配对采集的共同条件
 
 必须用新的私有回执名（不覆盖，权限 0600）。两次相隔 60 s 的预检都须通过：实际 GMU、时钟同步、WSA 等待、ACWake、PMIC 键和触控状态符合预期，四路外电和两路 UCSI 输入视图都离线，四个根 hub、两口无伙伴、仅内屏连接，且五项固件计数可读。UCSI `online` 只反映连接且处于 sink 角色，不说明端口是否对外供电。把表差超过较小满充量的 2%、任一表一分钟回升或掉超过 0.5 Wh、满充量变化、BAT1 完全不动（不要求 Qualcomm 一分钟跳格）视为不适合比较的起点；这是排除明显跳变的工程阈值，不是电量计精度。第 50 秒提示准备，不要提前按键。静置前后策略变化、计数回退或 APSS 末次区间仍开放时不放行。采集器等待 systemd 262 的 journalctl 完成初读并发出 `READY=1`；3 s 超时、提前收到边沿、进程退出、最终快照到就绪超过 5 s 或中间睡过均拒绝。看到 `Ready` 后争取 **10 s 内**短按一次电源键；错过就让观察器自行结束。90 秒清醒时间内未见完整一轮就退出，不触发睡眠、不设闹钟、不重试。等机主按键唤醒，允许时再离电 60 秒。每条记录落盘；补电要优先于测量。
 
-**可选 DP 链短测**（未运行）：仅在明确选择该项时，给快照和 `--observe` 加 `--dp2-only`，使用另一个新回执名；`--replay` 只认回执中的选择，不允许命令行改写。除以下差别，沿用裸机条件：仅上口 `port1-partner`，方向 normal / reverse、角色 `[source] sink`，DP-2 connected 且 enabled，DP-1 断开且禁用。内屏须连接，启用与否独立记录。两个配置都只许四个 USB 根 hub；若坞另枚举 USB hub 或其他设备，不按这个配置放行。由机主核对原坞与 dummy，不读 EDID 或序号，不把逻辑角色当作 VBUS 实测。睡前两次状态必须一致，醒后首样和两次随访逐项标出变化；即使后来恢复也不能抹去中间的断链。
+**可选 DP 链短测**（未运行）：仅在明确选择该项时，给通用 `denali-battery-cycle.py` 的快照和 `--observe` 加 `--dp2-only`，使用另一个新回执名；`--replay` 只认回执中的选择，不允许命令行改写。除以下差别，沿用裸机条件：仅上口 `port1-partner`，方向 normal / reverse、角色 `[source] sink`，DP-2 connected 且 enabled，DP-1 断开且禁用。内屏须连接，启用与否独立记录。两个配置都只许四个 USB 根 hub；若坞另枚举 USB hub 或其他设备，不按这个配置放行。由机主核对原坞与 dummy，不读 EDID 或序号，不把逻辑角色当作 VBUS 实测。睡前两次状态必须一致，醒后首样和两次随访逐项标出变化；即使后来恢复也不能抹去中间的断链。
 
 回放的 `interval_mean_W` 使用各自读表窗口，`sample_fraction` 只表示**两次固件读取之间**的计数增量占比，含清醒边沿。开放区间、计数回退、时间边沿陈旧或不可信均不能据此报告睡中百分比。`percent_grid_fit` 只在两端均匹配且满充量未变时显示，`at_most_one_grid_step` 提醒不要细分一格内的差异；不改变原始耗电值或混表。`apss_alignment` 分开列出 APSS 末次闭合区间、累计增量与 OS 实睡之差，末次相差超过 1 s 或累计比实睡少超过 1 s 会标出供复核，不用固件时间覆盖 OS。12 月 10 日裸机只睡醒一次，APSS Count 却 +4，末次 1,849.111 s、累计增量 1,849.162 s，分别比 OS 少约 12 ms、多约 39 ms，不能把固件计数当作 Linux 唤醒次数。
 
@@ -193,6 +223,8 @@ sudo -n python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-b
 返回零表示回放成功，不代表电池夜、按键或恢复验收通过。`92f32e5` 在 Surface 原生运行 `nix build --no-link -L .#checks.aarch64-linux.denali-battery-cycle` 成功，当时为 27 项采集、8 项 APSS 窗口和 15 项共用读回测试；随后机主完成上述裸机实测。新增 DP 条件和边界分析后，Mac 通过 [31 项采集](../tests/denali-battery-cycle.py)（含 4,096 种驻留和睡眠边界组合）、[11 项边界](../tests/denali-battery-edges.py)、APSS 和共用读回测试。加入 [Niri 日志检查](denali-oled-resume-candidate.md#locked-output-reconnection)后，`eba955b` 原生共通过 74 项。两轮 Gen 52 私有原始记录另在 Mac 回放，不进 Nix 检查。旧回执缺少的睡前计数、UCSI 输入、IRQ 名称、+60 s 不凭空补齐。
 
 12 月 17 日 `17bd775` 在 Surface 原生通过 `denali-battery-cycle`（15+42+8+12+9 项）、`denali-wifi-recovery`（15+8 项）和 `denali-gen55-check`（19 项），共 128 项。合成测试覆盖通知成功、提前事件、EOF、启动失败、重复按键及不完整随访。实机仅验证历史筛选与一次性 `sd_notify`，随后 `3fae6e7` 又要求内核 PM 记录为 LOG_KERN，旧回执历史复算结果相同。Surface 原生 `denali-battery-journal` 用 [systemd 262.2 真实 journalctl 和隔离的合成文件](../tests/denali-battery-journal.py)通过两项：就绪后追加起始短按、entry、唤醒短按和 exit（含错误来源干扰）；就绪前已有短按即拒绝。没有跟随实机 journal 或触发挂起。新模式仍待机主实际操作；旧 Gen 52 私有启动器固定旧脚本哈希、代号和计数，不能复用。
+
+`7681fdf` 的四项原生 AArch64 Nix 检查共 **142 项**：`denali-gen55-check` 19+11、`denali-battery-cycle` 15+42+8+12+9、`denali-battery-journal` 2、`denali-wifi-recovery` 15+9。[新入口的合成测试](../tests/denali-gen55-night.py)覆盖八小时样本、核对后计数变化、非交互输入、缓存缺失、脚本变化、新文件权限和不访问设备的离线回放。Gen 52 运行、55 已切换时默认核对如期拒绝，未启动采集。**没有**在 Gen 55 实测此入口或跑过新电池夜。
 
 **为什么值得继续：** [另一台 X Elite OLED 的对照](https://github.com/geocausa/sp11-suspend-resume-public/blob/289d4a820760059494134a77af2be3308713d04e/docs/01-standby-power-cxsd-aosd-pld.md) 在受限 QCE 和 WSA 释放、未加 PLD 时记录 0.430 Wh / 8,721 s ≈ 0.178 W，不是整夜。另一份 [5G OLED 的多晚记录](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md) 有 0.25–0.32 W、DDR 约 93%，CXSD/AOSD 仍零，也出现过 WLAN L2 超时；其电量计、外设和唤醒策略不同，部分夜间有早醒。它们说明低功耗值得验证，也说明没有一个计数或警告能代替本机电量验收。无需发送 PLD 私有消息。
 
