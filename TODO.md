@@ -6,18 +6,18 @@
 
 以下是待办，不是自动执行计划。**不提前布防，不自行睡眠、唤醒或重启**。清醒时的诊断、构建和回放自行推进，免密 sudo 不用开认证页。
 
-- [ ] **验收 Gen 55 启动（当前系统已切到 55，运行中仍是 52）。** 12 月 17 日 [Gen 55 已构建并 switch 成功](docs/denali-kernel-config.md#gen-55-deployment-the-adc-gen3-module-and-a-retention-fix-2026-12-17)，`SWITCH EXIT=0`，**未重启**。切换前先修掉一个真实隐患：原来 `configurationLimit=3` 三代全满，而 **Gen 52 正是在跑的那一代**，直接部署会把运行中系统的 UKI 删掉；`flakes` `ac4eafd` 提到 4 代（在跑的 + 三代回退），ESP 实算四代约占 361/888 MiB。已确认 `configurationLimit` 在构建期写进 `systemd-boot-builder.py`，所以新代自己的 builder 在本次 switch 就按四代裁剪，一步到位。切换后：4 个启动项（55 默认、54、53、52 selected），**Gen 52 的 UKI 完好**，ESP 579→458M，0 failed units，`mem_sleep` 仍 `s2idle [deep]`，suspend 2/0，触控 `mshw0485-touch`、eDP、WLAN、四个 ZFS 数据集、ALSA card 0 全在。**Gen 55 只带一项部署行为变化**：`CONFIG_QCOM_SPMI_ADC5_GEN3=m`（新闭包有 `qcom-spmi-adc5-gen3.ko.zst`，54/52 都没有）。重启后要核对三件 ADC 结果：`adc@9000` 有 driver、八个 `temp-alarm@a00` 离开 `devices_deferred`、出现 PMIC 热区/hwmon；**目前仍是 UNBOUND / 8 deferred / 51 个热区无 PMIC**，因为跑的还是 Gen 52 的内核，切换只改“下次启动什么”。同时核对 Gen 55 实际启动与当前系统一致、ZFS、触控、显示、网络、FullIO 及电源策略；不要仅看同名 release。当前插入的 U 盘所查 EFI 是 x86-64，不可作此确认。
-- [ ] **⚠ 保留槽位已满：重启前不得再部署。** 现在是 4 项 / 上限 4，而在跑的仍是 Gen 52。再部署一代（Gen 56）会保留 53/54/55/56 并**删掉 Gen 52 的 UKI**，也就是又一次删掉正在运行系统的启动载荷。因此性能模式修复、三个 qcom_battmgr 修复、Iris 实验等**全部等到机主重启到 Gen 54/55 之后**再部署。重启后 Gen 52 成为可回退项，槽位重新有余量；届时先核对四项都在，再考虑下一轮。另一条路是把上限提到 5（ESP 实算：4 个 UKI 共 220.1 MiB，5 个约 275 MiB，加 134 MiB 无引用残留后占 409/888 MiB，剩 479 MiB 仍够），这样“在跑的 + 四代回退”都留得住；但它要多部署一代才生效，而在跑的还是 Gen 52 时那次部署本身就要先确认安全，所以**重启更简单**。
+- [ ] **机主在场时正常重启到默认 Gen 55，先验收再做电池夜。** 12 月 17 日 [Gen 55 已 switch 成功](docs/denali-kernel-config.md#gen-55-deployment-the-adc-gen3-module-and-a-retention-fix-2026-12-17)，运行中仍是 52。确认 boot ID 改变、启动和当前系统均为 55，现场核对磁盘解锁、ZFS、触控、显示、无线、FullIO 与电源策略。不仅看同名 release。执行 `sudo -n python3 -IB scripts/denali-gen55-check.py`：核对启动代模块、ADC 绑定及 IIO 标签、八个 alarm 的实际绑定和温区读数。另按[限充记录](#charge-limit-probe-2026-12-17)只读跟进。
+- [ ] **保留槽位已满，重启前不再部署。** `flakes` `ac4eafd` 已把上限由 3 提到 4；启动项 55（默认）、54、53、52（运行中）齐全，ESP 剩 458/888 MiB。再部署一代将淘汰 52。重启不增加槽位；验收 55 后也须重新核对已知可用代、独立救援入口与空间，再决定如何保留回退。所查 U 盘的 EFI 为 x86-64，不能当 ARM64 救援。
 - [ ] **优先：约 8 h 裸机电池夜。** 启动回归正常后，机主选时间、保存工作、移除外电和两口附件，固定键盘姿态；按[预检和读表步骤](docs/denali-platform-qualification.md)复核电量、双表、拓扑、实际启动与当前系统、PM 基数。不沿用短测的代号或计数。就绪后尽快按实体电源键，次日按键唤醒，保持离电到 +60 s。记录连续性、耗电和各外设恢复，另选一晚独立复验。
 - [ ] **之后按证据选单变量对照。** 如需拆分日用负载，先只恢复原上口坞和 DP-2 dummy，不接 U 盘、Key 或外电，有人值守短测；另轮才单独测存储。记录开盖时内屏首帧，不专门为闪红重复挂起。
 - [ ] **有合格候选才约重启。** 先做原生构建、补丁和模块检查、ESP 空间与旧代/救援入口核对。按需要逐项验证 USB-C 对照与空闲时钟、GPU、笔或 Iris，单轮不混入多个变量。每次由机主配合正常重启、解锁及真机交互；保留已知可用代。构建通过不等于已部署或已通过睡醒回归。
-- [ ] **已备好的内核配置改动，等下一次部署窗口。** `CONFIG_QCOM_SPMI_ADC5_GEN3=m` 已写入代码并通过 kconfig（新哈希 `2e448679…`）和对象编译，但**未部署**，因为新代会顶掉限三下最旧的已启动项。DTB 把 PMIC ADC 声明为 `qcom,spmi-adc5-gen3`，之前只编了 gen2 驱动，所以 ADC 从未绑定，八个 `temp-alarm@a00` 因等不到 `thermal` IIO 通道而**永久 deferred**，所以没有 PMIC 温度区。温度**不是**无人看守：SoC 有 **51** 个热区，SAM 已经绑定 `surface_thermal`（12 路 EC 温度，但其中 `temp1`/`temp12` 稳定读 **−273.1 °C** 的 0 K 哨兵值，无 trip 点）和 `surface_fan`。真正的缺口是**电气读数**：那 17 个通道是电压/电流，没有别的来源。部署并重启后要核对的就三件：`adc@9000` 有 driver、八个 temp-alarm 离开 `devices_deferred`、出现 PMIC 热区/hwmon。见[原因与依赖](docs/denali-kernel-config.md#pmic-adc-and-the-eight-deferred-temp-alarms-2026-12-17)。
-- [ ] **性能模式/电池卫士接口被 ACPI 门控卡住（已验证待部署）。** SAM 设备 `01:03:01:00:01`（`ssam:01:03:01:00:01`）注册但 **UNBOUND**：`surface_platform_profile` 已编译（`CONFIG_SURFACE_PLATFORM_PROFILE=m`）却无法 probe，因为共享的 `platform_profile` 核心仍留在 `drivers/acpi/`，其 `platform_profile_init()` 在 `acpi_disabled`（我们是 DT 启动）时直接返回 `-EOPNOTSUPP`。驱动本身 **0 处 ACPI 调用**，纯粹被 ACPI 耦合卡住。上游 next-20261216 已修（`6990411` 把核心抽到 `drivers/platform/profile/`，加 `7cda56ad` 完成清理），**不在** torvalds v7.4-rc7/master。种子里的 `CONFIG_PLATFORM_PROFILE=m` 在 rc4 上是**死符号**（rc4 只有 `ACPI_PLATFORM_PROFILE`），补丁后变活。已做三个检查（对象编译+对照+diff、kconfig），全部通过，均**未部署**，也不进日用内核。部署窗口同 ADC 项，重启后核对 `01:03:01:00:01` 有 driver、出现 `/sys/firmware/acpi/platform_profile` 与 `/sys/class/platform-profile/platform-profile-0/`、性能档可选。这是**用户可见的策略旋钮**，本身不改功耗。见[原因与检查](docs/denali-kernel-config.md#platform-profile-is-blocked-by-the-acpi-core-not-by-the-device-2026-12-17)。
-- [ ] **四个 qcom_battmgr 上游修复已编译验证（未部署）。** 日用内核里 `drivers/power/supply/qcom_battmgr.c` 是 **stock rc4**（`denali-battmgr-no-subscription` 只喂独立对照模块，不在内核补丁栈）。三个 stable-tagged 修复零 fuzz 应用到 rc4：`4f9bf356` 卸载时 pmic_glink client 的 use-after-free（改用 release action + `client_gone`/`-ENODEV`，去掉 `devm_work_autocancel`）、`82d5c85e` 让 `qcom_battmgr_enable_worker()` 持 `battmgr->lock`、`1deea85d` 把 `status.temperature` 与 `qcom_battmgr_sc8280xp_convert_temp()` 改 `int` 并把 SM8350 载荷强转 `s32`（否则 −5.00 °C 的 `0xfffffe0c` 会变成 **429496680** 而非 −50）。第四个 `ffce9bb7`（`return charge threshold write errors`）也已零 fuzz 应用到 rc4、与其余三个组合后编译通过（fixed 27656 B / `sha256-0osdbVVd…`，control 27096 B）。它对 Windows 对等性重要：Surface 充电上限正是通过这两个 setter 暴露。12 月 17 日现场探针证明属性可写（写 end=80 读回 75/80），但**驱动没有关闭路径**——`qcom_battmgr_set_charge_control()` 恒发 `enable=1`，sysfs 阈值无法表达“禁用”；原始 0/0 是驱动未初始化缓存（Denali DTS 未接 `charge_limit_*` NVMEM cells），不是固件读回值。探针把固件留在 95/100（充到满、5% 迟滞），与正常充电等价，仍需重启后核验。**当前不影响本机**：实读电池 **299**（29.9 °C），负温度 bug 只在冰点以下才显现；`surface_thermal` 的 −273.1 °C 是 SAM `temp-alarm` 的另一条代码路径，不是这个。第五个 `cfbb37e6` 在 rc4 上 hunk 2–5 冲突（换到另四个之上仍冲突），需更晚的重构，不 fuzz 进去。见[修复与检查](docs/denali-kernel-config.md#four-queued-qcom_battmgr-fixes-checked-on-rc4-2026-12-17)。
-- [ ] **两个 SSAM 传输 teardown 修复已编译验证（未部署）。** `ssh_ptl_shutdown()` 在挂起/重启时运行，所以这两个修复就在睡眠路径上。`5a73b420` 修复 use-after-free：两个排空循环对循环变量调用 `ssh_packet_put()`，可能在迭代器前进前释放包；`44bf8111` 修复错误的完成列表：挂起包经 `pending_node` 移入 `complete_q`，但其 `queue_node` 可能仍被队列用于重传。两者零 fuzz 应用到 rc4，且没有任何日用补丁触碰 `ssh_packet_layer.c`。对象编译+对照+diff 三个检查通过（fixed 43688 B / `sha256-AfrkiuR2…`，control 43624 B）。第三个 `56dd7ee4`（`-EPROBE_DEFER`）**未包含**：它只在设备描述 `ssam_wakeup-int` GPIO 时触发，Denali DT 没有该属性。见[修复与检查](docs/denali-kernel-config.md#two-queued-ssam-teardown-fixes-checked-on-rc4-2026-12-17)。
-- [ ] **一个 surface_battery 挂起竞态修复已编译验证（未部署）。** 电池表是日用功能，而这条恰好在所用的挂起路径上。当 AC 适配器插入或拔出时，`spwr_external_power_changed()` 在 `system_wq` 上调度一次 5 秒后的电池状态更新，而 `system_wq` **不为挂起冻结**。若系统在 5 秒内开始挂起（拔充电器后立即合盖），工作会在 Surface Aggregator 控制器已挂起后运行，请求在 `ssam_request_do_sync_with_buffer()` 触发 `WARN_ON()`。`7b422125` 把工作移到 `system_freezable_wq`，它在设备挂起前冻结、恢复后解冻；`surface_battery_resume()` 已重查完整状态。零 fuzz 应用到 rc4，对象编译+对照+diff 三个检查通过（fixed 19304 B / `sha256-2AQ+K2bD…`，control 19304 B）。**潜伏而非实发**：journal 中 `ssam_request_do_sync_with_buffer` 计数为 0（本 boot 与所有 boot），从未真正触发该 WARN；触发是拔电边沿加快速合盖的 5 秒窄窗，测试中未产生。见[修复与检查](docs/denali-kernel-config.md#one-queued-surface_battery-fix-checked-on-rc4-2026-12-17)。
+- [x] **Gen 55 已带 `CONFIG_QCOM_SPMI_ADC5_GEN3=m`，运行验收仍在上方。** 两代 UKI 的 DTB 相同。17 条通道是 16 温度、1 电压；八条有 ADC 依赖的 PMIC 温区才是目标。第九条 `pm8010-thermal` 指向禁用的 `pmic@c`，不应等它出现。当前 51 个热区，其他来源不变时预计 59；数量不替代读数。见[原因与依赖](docs/denali-kernel-config.md#pmic-adc-and-the-eight-deferred-temp-alarms-2026-12-17)。
+- [ ] **性能模式/电池卫士接口被 ACPI 门控卡住（已验证待部署）。** SAM 设备 `01:03:01:00:01`（`ssam:01:03:01:00:01`）注册但 **UNBOUND**：`surface_platform_profile` 已编译（`CONFIG_SURFACE_PLATFORM_PROFILE=m`）却无法 probe，因为共享的 `platform_profile` 核心仍留在 `drivers/acpi/`，其 `platform_profile_init()` 在 `acpi_disabled`（我们是 DT 启动）时直接返回 `-EOPNOTSUPP`。驱动本身 **0 处 ACPI 调用**，纯粹被 ACPI 耦合卡住。上游 next-20261216 已修（`6990411` 把核心抽到 `drivers/platform/profile/`，加 `7cda56ad` 完成清理），**不在** torvalds v7.4-rc7/master。种子里的 `CONFIG_PLATFORM_PROFILE=m` 在 rc4 上是**死符号**（rc4 只有 `ACPI_PLATFORM_PROFILE`），补丁后变活。已做三个检查（对象编译+对照+diff、kconfig），全部通过，均**未部署**，也不进日用内核。不在 Gen 55；如后续部署，重启后核对 `01:03:01:00:01` 有 driver、出现 `/sys/firmware/acpi/platform_profile` 与 `/sys/class/platform-profile/platform-profile-0/`、性能档可选。这是**用户可见的策略旋钮**，本身不改功耗。见[原因与检查](docs/denali-kernel-config.md#platform-profile-is-blocked-by-the-acpi-core-not-by-the-device-2026-12-17)。
+- [ ] **四个 qcom_battmgr 上游修复已编译验证（未部署）。** 日用内核仍为 stock rc4。`4f9bf356` 修复卸载时的 client 生命周期，`82d5c85e` 给 enable worker 加锁，`1deea85d` 修复负温转换，`ffce9bb7` 让阈值写入失败返回错误。后者不增加关闭或固件读回功能；**不再写阈值**。`cfbb37e6` 有冲突，未纳入。见[修复与检查](docs/denali-kernel-config.md#four-queued-qcom_battmgr-fixes-checked-on-rc4-2026-12-17)。
+- [ ] **两个 SSAM 传输卸载修复已编译验证（未部署）。** `5a73b420` 修复排空循环释放后继续迭代，`44bf8111` 修正待完成列表。`ssh_ptl_shutdown()` 在移除和部分 probe 异常清理中调用，不在普通挂起或重启回调中。Denali 的 SAM 唤醒使用 TLMM 91 的 fwnode IRQ，不需要额外的 GPIO 延迟探测补丁。见[调用链与检查](docs/denali-kernel-config.md#two-queued-ssam-teardown-fixes-checked-on-rc4-2026-12-17)。
+- [ ] **surface_battery 挂起竞态修复已编译验证（未部署）。** AC 变化后延迟 5 s 的更新若与控制器挂起重叠，可能触发 WARN。`7b422125` 改用 `system_freezable_wq`。现存日志未见该故障；本机合盖不触发挂起，裸机测量先离电稳定一分钟，不把它当成该竞态复现或节电证据。见[修复与检查](docs/denali-kernel-config.md#one-queued-surface_battery-fix-checked-on-rc4-2026-12-17)。
 - [ ] **一个 pmic_glink_altmode 卸载 UAF 修复已编译验证（未部署）。** `dc95951a` 加一个 `pmic_glink_altmode_disable_work()` 动作，在 client、typec handles 与 altmode context 消失前禁用并等待 per-port 和 enable work。rc4 没有任何 unbind 时的工作禁用，所以仍在运行的工作可触碰已释放的 altmode 状态。零 fuzz 应用到 rc4，对象编译+对照+diff 三个检查通过（fixed 23216 B / `sha256-eWIhExXi…`，control 22688 B）。这是本机两个 PS883x retimer 所用的 Type-C altmode 路径；它是**卸载竞态**而非挂起竞态，只在驱动在途工作未完成时卸载才命中，不在挂起路径上。见[修复与检查](docs/denali-kernel-config.md#pmic_glink-altmode--of-node-fixes-2026-12-17)。
-- [ ] **两个 adc5-gen3 修复已编译验证（未部署）。** 这是 **Gen 55 引入的模块**（`CONFIG_QCOM_SPMI_ADC5_GEN3=m`），所以它的正确性决定重启后验收：`adc@9000` 必须绑定、八个 `temp-alarm@a00` 离开 `devices_deferred`、PMIC 热区出现。`a843e0f7`（aux wrapper 和 tm_props 用 devm 分配在父设备上，在父 detach 时释放而非 release 回调，生命周期错误）与 `3d5fc662`（空 reg 属性被当成 `num_sdams == 0` 接受）零 fuzz 应用到 rc4。对象编译+对照+diff 三个检查通过（fixed 28656 B / `sha256-YImGfq9…`，control 28552 B）。另两个 `25d15b41`、`b39f9b4b` **已在 rc4**（反向检测确认），`097eb5d0` 只是 sparse 注解，都被排除。见[修复与检查](docs/denali-kernel-config.md#two-queued-adc5-gen3-fixes-checked-on-rc4-2026-12-17)。
+- [ ] **两个 adc5-gen3 防御性修复已编译验证（未部署）。** `a843e0f7` 修复辅助设备生命周期，`3d5fc662` 拒绝空 reg。本机 Gen 55 DTB 有两个 reg 单元、没有 `qcom,adc-tm`，两种触发条件均不具备，不作为八个温区上线的前提。见[修复与检查](docs/denali-kernel-config.md#two-queued-adc5-gen3-fixes-checked-on-rc4-2026-12-17)。
 
 ## TODO-#1：长期修复 `deep` 提前醒与高耗电
 
@@ -57,29 +57,23 @@ Surface 已正式使用 `deep`，不回退到 `s2idle`，不启用磁盘休眠�
 以下保留早期摸底结果；长睡可靠性与电池功耗以 #1 的实测门槛为准：
 
 - `deep` 多次稳定睡醒，电池摸底约 36 分钟、区间平均约 0.38 W。APSS 和 DDR 有驻留记录，CXSD/AOSD 未增加；≥2 小时的匹配功耗测试未做。历史 `s2idle` 虽能睡醒，但未测得持续 DDR 驻留，不作为日用选项。
-- `BAT1` 和 Qualcomm 电量百分比仍有差异；长期精度及充电上限未验证，未改充电策略。
+- `BAT1` 和 Qualcomm 电量百分比仍有差异；长期精度及充电上限未验证。早期摸底未写阈值，12 月 17 日另有下述写入。
 - 早期基线曾验证 85°C 被动温控配置；此后安装的分级温控和实测见[温控记录](docs/denali-power-touch-no-reboot.md)。醒后短时 FullIO/MicArray 双工已实测；已配对蓝牙设备重连、HHKB 等完整外设矩阵未留齐证据。活动音频或无法关闭的播放 PCM 仍可使单次挂起被安全拒绝。
 
 详细数据见 [电源与唤醒记录](docs/denali-power-touch-no-reboot.md)和 [固件诊断记录](docs/denali-standby-firmware-case.md)。
 
-## ⚠ Charge-limit probe left firmware in a new state (2026-12-17)
+## Charge-limit probe (2026-12-17)
 
-While probing the Surface charge-limit parity feature I wrote
-`charge_control_end_threshold` and discovered the driver has **no disable
-path**: `qcom_battmgr_set_charge_control()` always sends `enable=1`, and the
-sysfs threshold attributes cannot express "off". The original readback `0/0`
-was the driver's zero-initialized "no limit configured" cache, not a read
-firmware value (the Denali DTS wires no `charge_limit_*` nvmem cells, so
-`thresholds_init()` never runs). I restored the closest practical equivalent,
-**95/100** (charge to full, 5 % resume hysteresis), which is functionally the
-normal charging behaviour.
+我在没有先确认回退方法的情况下写了 `qcom-battmgr-bat` 的充电阈值。
+原始缓存 `0/0`；写 end=80 后为 `75/80`，尝试把 end 写回 0 被钳制为
+`50/55`，再写 end=100 得 `50/100`，最后写 start=95 并再次请求 end=100。
+**最后请求和缓存为 `95/100`，不是原样恢复。** 当时接电、两表均报满电
+46.680 Wh；没有验证实际启停点、与原策略等价性或跨重启持久性。
 
-This is a **firmware state change that outlives the process**. It must be
-verified after the next reboot:
-- If the firmware persists it, the battery will still use 95/100 and the
-  driver cache will read 0/0 at boot (the cache is not a firmware read).
-- If it does not persist, the firmware returns to its power-on default.
-
-Either outcome is benign (charge to full either way), but the state is not
-what it was before the probe. Do not assume `0/0` is recoverable — there is
-no API for it.
+- [ ] 重启后只读记录 boot、阈值缓存、外电、BAT1 和 Qualcomm 的状态与电量；
+  随后在自然使用和充电过程中另记启停行为。单次满电、缓存为零或数值未变
+  都不能证明固件策略。不为验证强制放电或再次写入；电池夜注明这次历史。
+- rc4 两个 setter 都发送 `enable=1`，sysfs 没有禁用操作。探测时会调用
+  `qcom_battmgr_charge_control_thresholds_init()`，但本机没有引用
+  `charge_limit_*` NVMEM cells，初始零值不能视作固件回读。没有安装自动限充策略。
+  见[驱动与实测边界](docs/denali-platform-qualification.md#充电阈值写入记录2026-12-17)。

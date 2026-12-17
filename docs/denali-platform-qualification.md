@@ -1,6 +1,6 @@
 # Denali OLED 整机适配与验收路线（2026-12-16）
 
-范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。机主在同一 Gen 52 boot 完成了带外设的电池夜和一次裸机短测。两轮之间未更换内核或唤醒策略。之后已[正式切换 Gen 54](denali-kernel-config.md#gen-54-deployment-2026-12-16)，未重启；未在实机启用 Iris、笔、参考时钟或新增 GMU 实验。
+范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。机主在同一 Gen 52 boot 完成了带外设的电池夜和一次裸机短测。两轮之间未更换内核或唤醒策略。之后已依次切换到 [Gen 54](denali-kernel-config.md#gen-54-deployment-2026-12-16) 和 [Gen 55](denali-kernel-config.md#gen-55-deployment-the-adc-gen3-module-and-a-retention-fix-2026-12-17)，未重启；未在实机启用 Iris、笔、参考时钟或新增 GMU 实验。
 
 ## 顺序与完成条件
 
@@ -25,7 +25,9 @@ BAT1 睡前读表开始至 PM entry **67.215 s**，两个 PM 边沿之间还含 
 
 复核原 boot 的 journal MONOTONIC：这 67.215 s 中，约 **57.627 s** 在 logind 记录短按之前；短按到 PM entry 另有 **9.588 s**，其中 PID 1 开始启动挂起服务至 PM entry 为 **9.323 s**（带坞夜为 9.120 s）。不能把 67 s 都算作系统挂起延迟。FullIO 关闭和 WSA 已空闲两行在入口前 28 ms 同时送到日志，不能据此划分各自耗时，更不能取消保护或自然空闲等待。
 
-这一拆分现在由采集器自动记录：`journalctl` 的 `--grep` 同时匹配内核 PM 边沿和 logind 的 `Power key pressed short.`（`MESSAGE_ID=b72ea4a2881545a0b50e200e55b9b071`），报告里新增 `before_to_press_s` 和 `press_to_entry_s`，并把超过 60 s 的按键延迟、5–15 s 以外的系统转换分别标成 `power_key_operator_delay_over_60s` 和 `press_to_entry_unexpected`。没有该行的旧回执（例如本节的 Gen 52 JSONL）照常回放，仍只报 `before_to_entry_s`。`press_to_entry_s` 的量级由本机 Gen 54 journal 实测 9.588 s 校准。
+**12 月 17 日修正日志来源。** 先前跟随命令带 `journalctl -k`，即使正则包含短按也会漏掉 logind。新命令按同一 boot 选择内核记录，或 `systemd-logind.service` 的原生 journal 记录且 `MESSAGE_ID=b72ea4a2881545a0b50e200e55b9b071`，再验证来源和消息。用 Gen 52 上一轮 PM exit 的游标做**一次性历史读取**，旧筛选只得两条，新筛选依次得到短按、deep entry、唤醒短按、exit。第二次短按不是入睡请求。两条内核边沿和原始回执精确匹配，内存回放得到 `before_to_press_s=57.626807`、`press_to_entry_s=9.588273`；两表窗口、标记和边界分析不变。没有改写旧回执，没有重新布防或睡眠。
+
+新回执按实际记录拆分；缺入睡短按时只报 `before_to_entry_s`。超过 60 s 的按键等待、5–15 s 以外的系统转换分别标记 `power_key_operator_delay_over_60s` 和 `press_to_entry_unexpected`。这些是筛查提示，并不从读表区间扣减时间或电量。
 
 - **什么样的清醒耗电才可能达标？** 暂假定 BAT1 差值准确。若实睡 S 秒均值不高于 P 瓦，清醒部分就至少要消耗 `max(0, ΔWh − P × S / 3600)`。取从睡前开始读到醒后读完的最大清醒秒数作分母，0.30 / 0.20 W 两档分别至少需要约 **0.112 / 0.178 Wh**，即清醒均值约 **5.78 / 9.16 W**。这两种情况都不能靠邻近样本排除，也不能据此认定达标。这个计算不涵盖固件缓存或校准误差。
 - 首样 BAT1 `power_now` 为 **0.149 W**，带 DP-2 和 U 盘那晚为 **1.891 W**。两次窗口长度、起点表差、拓扑都不同，不能把两数的差归给扩展坞。[BAT1](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c#L591-L633) 读取 BST `present_rate`，[Qualcomm](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L1322-L1347) 取状态回复 `rate`，两者各乘 1000，不是区间积分。裸机 Qualcomm 首样和两次随访一直是 −0.148 W、8.285 V，BAT1 后两次已到 8.199 / 9.096 W、8.086 / 8.115 V。Qualcomm 一格 0.4853 Wh 在本窗相当于约 0.715 W；持平不代表零耗电。
@@ -129,17 +131,13 @@ python3 -IB tests/denali-apss-window.py
 - Qualcomm **14/14** 匹配（7 种不同的满充量/余量组合，最大残差 0.4 mWh），BAT1 **2/14** 匹配（两次恰好 80%）。这支持在这些样本中把 Qualcomm 当作粗粒度参照，不证明固件内部精度或哪个表更准。两驱动的显示百分比都是整数除法。Gen 52 的 47.608 Wh 距满充量的 98% 只差 −0.4 mWh，显示仍为 97%；不要改写显示或用最近整数百分比替代能量。
 - 12 月 10 日裸机首对 Qualcomm 41.856→41.375 Wh，满充量 48.110 Wh，约一个百分点；一格在 1,862.32 s 读表窗相当于 **0.930 W**。不能据此声称能分辨 0.30 与 0.20 W，更不能用这一格纠正 BAT1 的 0.220 Wh 下降。Gen 52 满充量 48.580 Wh 时，一格在 8 h 也相当于 0.0607 W。两表睡前的 8.744 Wh 差距远超一格，原因仍不明。
 - [SAM 驱动](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c#L209-L278)在本机的读缓存是 1,000 ms，恢复时主动重读 BIX/BST；[X1E 的 Qualcomm 路径](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L473-L536)对各属性请求状态，仍不保证固件这时更新读数。两个 sysfs 文件不是同时采样的精密电表。
-- 12 月 16 日下午同一内核、外电在线，两表都报告 48.400/48.400 Wh。Qualcomm 阈值读回 0/0，当前 `pmic-glink` DT 没有 NVMEM cell 声明；[rc4 阈值](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L677-L758)来自驱动缓存，两个设置函数在 rc4 中即使请求失败也会返回 0；上游已修复
-（`ffce9bb7`，`return charge threshold write errors`），并已验证在 rc4 上
-干净应用、与其余三个 qcom_battmgr 修复组合后可编译（见
-[`denali-kernel-config.md`](denali-kernel-config.md#four-queued-qcom_battmgr-fixes-checked-on-rc4-2026-12-17)）。
-12 月 17 日现场探针证明两个属性可写且读回一致：写 `end=80` 得 `start=75/end=80`。
-但该属性**没有关闭路径**——`qcom_battmgr_set_charge_control()` 恒发 `enable=1`，
-sysfs 阈值无法表达“已禁用”。原始 `0/0` 是驱动未初始化的“未配置限制”缓存，
-不是固件读回值（Denali DTS 未接 `charge_limit_*` NVMEM cells）。探针把固件留在了
-95/100（充到满、5% 迟滞），与正常充电行为等价，且已记录在 `TODO.md`；
-这仍是固件状态变化，需在下次重启后核验是否持久。
-不要用 `charge_control_*` 作为日常充电策略，除非实现真正的禁用路径。[Arch 社区的 75–80%](https://github.com/turbineBMW/surface-pro-11-linux/blob/15e590c3c3298dd75a0b79256efa815c15dc0897/rootfs/usr/local/share/doc/sp11-charge-limit/README.md)是主动设置的策略，其[配套补丁](https://github.com/turbineBMW/surface-pro-11-linux/blob/15e590c3c3298dd75a0b79256efa815c15dc0897/kernel/sp11-charge-limit-reliability.patch)修复了错误传播、加锁并在服务恢复时重设，不能解释本机是否限充。本次没有写阈值或更改充电策略。
+### 充电阈值写入记录（2026-12-17）
+
+12 月 16 日下午同一内核、外电在线，两表都报告 48.400/48.400 Wh，阈值缓存为 `0/0`。X1E 读取属性时虽会请求电池状态，阈值字段却来自驱动缓存；探测初始化调用在本机缺少 `charge_limit_*` NVMEM 引用时不能给出固件设定。[rc4 的两个 setter](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L662-L758)即使传输失败也返回 0。[上游错误传播修复](denali-kernel-config.md#four-queued-qcom_battmgr-fixes-checked-on-rc4-2026-12-17)只通过了编译和对照，未部署，也不提供禁用或回读。
+
+12 月 17 日我在没有验证可逆性的情况下写了阈值。缓存依次为 `0/0 → 75/80 → 50/55 → 50/100 → 95/100`。写 end=0 被钳制为 55，**不能关闭**；两个 setter 发出的请求均为 `enable=1`。最终请求为充至 100%、迟滞 5 个百分点，**不等于已恢复原策略**。接电且显示满电不能证明实际启停点。重启后只读跟进缓存和日常充电行为；即使缓存重置为零，也不能单独判断固件是否持久化。后续电池测量注明[这一历史](../TODO.md#charge-limit-probe-2026-12-17)，不再写入或安装策略。
+
+[Arch 社区的 75–80%](https://github.com/turbineBMW/surface-pro-11-linux/blob/15e590c3c3298dd75a0b79256efa815c15dc0897/rootfs/usr/local/share/doc/sp11-charge-limit/README.md)是主动设置的策略，其[配套补丁](https://github.com/turbineBMW/surface-pro-11-linux/blob/15e590c3c3298dd75a0b79256efa815c15dc0897/kernel/sp11-charge-limit-reliability.patch)修复错误传播、加锁并在服务恢复时重设，不能解释本机是否限充。
 
 ## 下一次怎样取得能做决策的样本
 
@@ -150,7 +148,7 @@ sysfs 阈值无法表达“已禁用”。原始 `0/0` 是驱动未初始化的�
 3. **裸机筛查已完成一次。** 短窗能区分瓦级差异，不能验收 0.30 与 0.20 W。若要拆分日用负载，另获确认后只做有人值守的上口 DP 链短测，保留同一系统、键盘姿态和唤醒策略，不接 U 盘或其他 USB 设备；不能把接入整条链的差异归给单颗 retimer。分别记内屏和 DP 是否启用、机主是否能看到内屏点亮瞬间；没有目击就写未观察，不因 DRM 已启用而记无红闪。不要为红闪单独加测，也不重跑已知高耗电组合的无人夜。
 4. **长测。** 有短测改善和正常恢复后再由机主选夜，直接做约 8 h，不安排 2–3 h 中间档。分别报告裸机与日用拓扑；首档 ≤2.4 Wh/8 h（0.30 W），进阶 ≤1.6 Wh/8 h（0.20 W）。同一组合至少两次独立长测再谈重复性，单夜或仅一个指标达标不结项。
 
-现成的 [快照](../scripts/denali-power-snapshot.sh) 与 [差分](../scripts/denali-suspend-readout.py) 能处理同 boot 的固件计数和 USB 身份。旧 [ACWake 跟随器](../scripts/denali-acwake-night.py) 限定 `-Surface-ACWake` 后缀，不能原样用于 Gen 52。[配对采集器](../scripts/denali-battery-cycle.py) 单独支持当前日用 `-Surface`，不放宽旧保护。默认只读取清醒快照，不监听。下列第二条**只在机主当晚确认、工作已保存且无外设时，由机主在 Surface 的本机终端执行**，不通过远程会话预置。Surface 已配置免密 sudo，不需要插 Key 做预检。若实际启动代与当前系统不符（包括 Gen 52 启动、已切到 54），先等机主在场完成正常重启验收，不跳过检查。任何重新插入设备或接电均需重新预检。
+现成的 [快照](../scripts/denali-power-snapshot.sh) 与 [差分](../scripts/denali-suspend-readout.py) 能处理同 boot 的固件计数和 USB 身份。旧 [ACWake 跟随器](../scripts/denali-acwake-night.py) 限定 `-Surface-ACWake` 后缀，不能原样用于 Gen 52。[配对采集器](../scripts/denali-battery-cycle.py) 单独支持当前日用 `-Surface`，不放宽旧保护。默认只读取清醒快照，不监听。下列第二条**只在机主当晚确认、工作已保存且无外设时，由机主在 Surface 的本机终端执行**，不通过远程会话预置。Surface 已配置免密 sudo，不需要插 Key 做预检。若实际启动代与当前系统不符（当前 Gen 52 启动、已切到 55），先等机主在场完成正常重启验收，不跳过检查。任何重新插入设备或接电均需重新预检。
 
 ```sh
 sudo -n python3 -I -B scripts/denali-battery-cycle.py
@@ -158,7 +156,7 @@ sudo -n python3 -I -B scripts/denali-battery-cycle.py --observe /var/log/denali-
 sudo -n python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-bare-01.jsonl
 ```
 
-必须用新的私有回执名（不覆盖，权限 0600）。两次相隔 60 s 的预检都须通过：实际 GMU、时钟同步、WSA 等待、ACWake、PMIC 键和触控状态符合预期，四路外电和两路 UCSI 输入视图都离线，四个根 hub、两口无伙伴、仅内屏连接，且五项固件计数可读。UCSI `online` 只反映连接且处于 sink 角色，不说明端口是否对外供电。把表差超过较小满充量的 2%、任一表一分钟回升或掉超过 0.5 Wh、满充量变化、BAT1 完全不动（不要求 Qualcomm 一分钟跳格）视为不适合比较的起点；这是排除明显跳变的工程阈值，不是电量计精度。第 50 秒提示准备，不要提前按键。最终快照到就绪超过 5 s 或中间睡过则拒绝。看到 `Ready` 后争取 **10 s 内**短按一次电源键；错过就让观察器自行结束。90 秒清醒时间内未见完整一轮就退出，不触发睡眠、不设闹钟、不重试。等机主按键唤醒，允许时再离电 60 秒。每条记录落盘；补电要优先于测量。
+必须用新的私有回执名（不覆盖，权限 0600）。两次相隔 60 s 的预检都须通过：实际 GMU、时钟同步、WSA 等待、ACWake、PMIC 键和触控状态符合预期，四路外电和两路 UCSI 输入视图都离线，四个根 hub、两口无伙伴、仅内屏连接，且五项固件计数可读。UCSI `online` 只反映连接且处于 sink 角色，不说明端口是否对外供电。把表差超过较小满充量的 2%、任一表一分钟回升或掉超过 0.5 Wh、满充量变化、BAT1 完全不动（不要求 Qualcomm 一分钟跳格）视为不适合比较的起点；这是排除明显跳变的工程阈值，不是电量计精度。第 50 秒提示准备，不要提前按键。静置前后策略变化、计数回退或 APSS 末次区间仍开放时不放行。采集器等待 systemd 262 的 journalctl 完成初读并发出 `READY=1`；3 s 超时、提前收到边沿、进程退出、最终快照到就绪超过 5 s 或中间睡过均拒绝。看到 `Ready` 后争取 **10 s 内**短按一次电源键；错过就让观察器自行结束。90 秒清醒时间内未见完整一轮就退出，不触发睡眠、不设闹钟、不重试。等机主按键唤醒，允许时再离电 60 秒。每条记录落盘；补电要优先于测量。
 
 **可选 DP 链短测**（未运行）：仅在明确选择该项时，给快照和 `--observe` 加 `--dp2-only`，使用另一个新回执名；`--replay` 只认回执中的选择，不允许命令行改写。除以下差别，沿用裸机条件：仅上口 `port1-partner`，方向 normal / reverse、角色 `[source] sink`，DP-2 connected 且 enabled，DP-1 断开且禁用。内屏须连接，启用与否独立记录。两个配置都只许四个 USB 根 hub；若坞另枚举 USB hub 或其他设备，不按这个配置放行。由机主核对原坞与 dummy，不读 EDID 或序号，不把逻辑角色当作 VBUS 实测。睡前两次状态必须一致，醒后首样和两次随访逐项标出变化；即使后来恢复也不能抹去中间的断链。
 
@@ -169,6 +167,8 @@ sudo -n python3 -I -B scripts/denali-battery-cycle.py --replay /var/log/denali-b
 `mean_completed_ms` 为整个采样窗内 D 除以新增次数，不是 Linux 唤醒周期；例如 372.982 s 与 229.884 s 两组中，CXSD 分别平均 12.12 / 29.89 ms，AOSD 79.83 / 86.64 ms。`last_vs_apss` 只比较末次闭合区间；不以末次不重叠否定更早的驻留。以上旧档没有新采集器的读时戳，不补算边界。
 
 返回零表示回放成功，不代表电池夜、按键或恢复验收通过。`92f32e5` 在 Surface 原生运行 `nix build --no-link -L .#checks.aarch64-linux.denali-battery-cycle` 成功，当时为 27 项采集、8 项 APSS 窗口和 15 项共用读回测试；随后机主完成上述裸机实测。新增 DP 条件和边界分析后，Mac 通过 [31 项采集](../tests/denali-battery-cycle.py)（含 4,096 种驻留和睡眠边界组合）、[11 项边界](../tests/denali-battery-edges.py)、APSS 和共用读回测试。加入 [Niri 日志检查](denali-oled-resume-candidate.md#locked-output-reconnection)后，`eba955b` 原生共通过 74 项。两轮 Gen 52 私有原始记录另在 Mac 回放，不进 Nix 检查。旧回执缺少的睡前计数、UCSI 输入、IRQ 名称、+60 s 不凭空补齐。
+
+12 月 17 日 `17bd775` 在 Surface 原生通过 `denali-battery-cycle`（15+42+8+12+9 项）、`denali-wifi-recovery`（15+8 项）和 `denali-gen55-check`（19 项），共 128 项。合成测试覆盖通知成功、提前事件、EOF、启动失败、重复按键及不完整随访。实机仅验证历史筛选与一次性 `sd_notify`，新跟随模式仍待机主实际操作；旧 Gen 52 私有启动器固定旧脚本哈希、代号和计数，不能复用。
 
 **为什么值得继续：** [另一台 X Elite OLED 的对照](https://github.com/geocausa/sp11-suspend-resume-public/blob/289d4a820760059494134a77af2be3308713d04e/docs/01-standby-power-cxsd-aosd-pld.md) 在受限 QCE 和 WSA 释放、未加 PLD 时记录 0.430 Wh / 8,721 s ≈ 0.178 W，不是整夜。另一份 [5G OLED 的多晚记录](https://github.com/FadyAckad/fedora-linux-surface-pro-11/blob/aee45aad93ec31a79716f9f37ed2b69466a78c9b/docs/sleep.md) 有 0.25–0.32 W、DDR 约 93%，CXSD/AOSD 仍零，也出现过 WLAN L2 超时；其电量计、外设和唤醒策略不同，部分夜间有早醒。它们说明低功耗值得验证，也说明没有一个计数或警告能代替本机电量验收。无需发送 PLD 私有消息。
 

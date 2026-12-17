@@ -72,38 +72,52 @@ entries: 55 (default), 54, 53, 52 (selected)
 - ESP went from 579 MiB to 458 MiB free — 121 MiB, close to the 56 MiB
   predicted for one UKI plus systemd-boot's staging copy.
 - 0 failed units, `mem_sleep` still `s2idle [deep]`, suspend 2/0, touch
-  `mshw0485-touch`, eDP connected, WLAN connected, all four ZFS datasets
-  mounted, ALSA card 0 with MultiMedia1 playback and MultiMedia3 capture.
+  `mshw0485-touch`, eDP connected, WLAN connected, ZFS root/home/nix
+  mounted (the parent dataset has mountpoint `none`), ALSA card 0 with MultiMedia1 playback and MultiMedia3 capture.
 
 ### The ADC fix is verified present but not yet running
 
-The new closure contains `qcom-spmi-adc5-gen3.ko.zst`; Gen 54 and Gen 52 do
-**not**. Because the running kernel is still Gen 52's, the three runtime
-checks cannot pass yet and were not reported as passing:
+The running system is still Gen 52. Only Gen 55 of the four profiles has
+`qcom-spmi-adc5-gen3.ko.zst`. Check the exact running release **under
+`/run/booted-system/kernel-modules/lib/modules`**, not `/lib/modules`
+(absent here), the switched closure or just `uname -r`.
 
-| Check | State now |
+| Required after the owner reboots | Gen 52, checked Dec 17 |
 | --- | --- |
-| `c42d000.spmi:pmic@0:adc@9000` bound to `qcom-spmi-adc5-gen3` | UNBOUND |
-| eight `temp-alarm@a00` out of `devices_deferred` | 8 still deferred |
-| nine PMIC thermal zones present | 0 of 9 |
+| Booted and current systems both resolve to `system-55-link` | booted 52, current 55 |
+| `adc@9000` binds `qcom-spmi-adc5-gen3` and exports eight matching IIO die labels | unbound |
+| All eight `temp-alarm@a00` consumers bind `spmi-temp-alarm` and leave `devices_deferred` | 8 deferred, 0 bound |
+| Eight named PMIC zones each register once and return a temperature | 0/8 |
 
-The third check was previously written as "PMIC thermal zone / hwmon
-appears", which was too vague to test. Measured precisely on 2026-12-17:
-the DTB declares **59** thermal zones, **51** register today, and the nine
-that do not are `pm8010-thermal`, `pm8550-thermal`, `pm8550ve-2/-8/-9-thermal`
-and `pmc8380-3/-4/-5/-6-thermal`. (`50` of the registered zones plus
-`qcom-battmgr-bat`, which has no DT node, make up the 51; once the ADC binds
-the count should reach **60**.)
+Read-only inspection of the **installed** Gen 52 and 55 entries found each
+UKI's `.system` sidecar matched its profile. Both ARM64 PE `.dtb` sections
+were byte-identical to their respective `dtbs/qcom/x1e80100-microsoft-denali-oled.dtb`,
+SHA-256 `587d1a856358e562c262141da016bcf0cf2d0bb1c01c1eee363b83065e08c379`.
+Trace the phandles, not just node names:
 
-The hwmon names are *not* the evidence: `thermal_hwmon.c` copies the zone
-type into the hwmon name, so a zone-name match is the real test, and matching
-`pmic` in an hwmon name would also hit `ucsi_source_psy_pmic_glink`.
+- `pm8550-thermal`, `pm8550ve-{2,8,9}-thermal` and `pmc8380-{3,4,5,6}-thermal`
+  reference the eight enabled alarms. Each alarm's named `thermal` channel
+  points to the same Gen3 ADC with specifier `(SID << 8) | 3`.
+- `pm8010-thermal` points to `pmic@c/temp-alarm@2400` (both phandles
+  `0x1c8` in these images). Its parent is **disabled**; it has no
+  `io-channels`. It is not the ninth ADC consumer.
+- Of 59 DT zones, 50 are registered plus non-DT `qcom-battmgr-bat` = 51.
+  If the other providers stay unchanged, expect **59** registered after
+  adding eight, not 60. Count and hwmon names are context, not acceptance.
 
-These are **post-reboot** checks. A switch changes what will boot, not what
-is running. `scripts/denali-gen55-check.py` gathers all three read-only and
-separates them from context that must not be read as a pass; it is tested
-with 13 cases and supports `--check <saved-json>` so the logic is verifiable
-without the hardware.
+From the hardware repository:
+
+```sh
+nix build --no-link --max-jobs 1 --cores 2 .#checks.aarch64-linux.denali-gen55-check
+sudo -n python3 -IB scripts/denali-gen55-check.py
+```
+
+The [checker](../scripts/denali-gen55-check.py) also supports `--json` and
+`--check FILE`. It reads only the relevant PMIC thermal inputs, not raw
+ADC registers. A valid reading is not proof of calibration or trip handling.
+At `17bd775`, [19 synthetic cases](../tests/denali-gen55-check.py) passed
+on AArch64; the live negative control correctly returned 1. A switch is not
+a boot test. Do not generate a fifth deployment while Gen 52 is running.
 
 ## Gen 54 deployment (2026-12-16)
 
@@ -326,21 +340,22 @@ these fixes do not address.
 
 ## PMIC ADC and the eight deferred temp-alarms (2026-12-17)
 
-15 platform devices are unbound. Most are expected (`efivars.0`, `timer`,
+14 platform devices are unbound on Gen 52. Most are expected (`efivars.0`, `timer`,
 `dummy-sink`), but the PMIC block is not: `c42d000.spmi:pmic@0:adc@9000`
 has no driver and eight `temp-alarm@a00` nodes sit in
 `/sys/kernel/debug/devices_deferred`.
 
-Both trace to one cause. The DTB declares the ADC as
-`qcom,spmi-adc5-gen3` with 17 channel children under
-`soc@0/arbiter@c400000/spmi@c42d000/pmic@0/adc@9000`, but only
-`CONFIG_QCOM_SPMI_ADC5` (the **gen2** driver, which matches a different
-compatible) was built. So the ADC never bound. In turn
-`qpnp_tm_probe()` calls `devm_iio_channel_get(&pdev->dev, "thermal")`, so
-every temp-alarm waits for that channel forever.
+Gen 52 only had the older `CONFIG_QCOM_SPMI_ADC5` driver, which does
+not match `qcom,spmi-adc5-gen3` at
+`soc@0/arbiter@c400000/spmi@c42d000/pmic@0/adc@9000`. The live device has
+eight platform consumer links. In `qcom-spmi-temp-alarm.c`, `qpnp_tm_probe()`
+propagates `-EPROBE_DEFER` from `devm_iio_channel_get(..., "thermal")`,
+but other lookup errors can leave `chip->adc` NULL. The latter permits a
+coarse non-ADC fallback in `qpnp_tm_get_temp()`. Leaving the deferred list
+is not by itself evidence of successful binding or ADC conversion.
 
 **What that does and does not cost, measured rather than assumed.** The
-system is **not** blind to temperature. 51 `thermal_zone*` entries cover the SoC,
+system is **not** blind to temperature. Gen 52 registers 51 thermal zones,
 and the Surface Aggregator stack already binds `surface_temp` to a 12-channel
 hwmon plus `surface_fan`:
 
@@ -349,17 +364,17 @@ hwmon plus `surface_fan`:
 /sys/class/hwmon/hwmon57  surface_fan       fan1_input
 ```
 
-So the gap is not thermal safety; it is the **electrical** side. The PMIC
-ADC's 17 channels are voltages and currents, and those have no other source.
-One caveat found while measuring: on `surface_thermal`, `temp1_input` and
-`temp12_input` read **-273100 mC** steadily across repeated samples — the
-0 K sentinel for "unavailable" — while the rest read 24.3–29.1 °C. They carry
-no trip points, so they are noise rather than a hazard, but they are also
-not a real reading and must not be treated as one.
+On this DTB, the 17 channels map via `adc5_gen3_chans_pmic` to **16
+temperature channels and one voltage channel**, not 17 voltage/current
+monitors. Nine are die temperatures (including PMK8550), five AMUX
+thermistors and two GPIO thermistor inputs. `pm8550_vph_pwr` is a voltage,
+not a current reading or a per-port USB-C VBUS sensor. Channel descriptions
+do not prove that every external thermistor is fitted or calibrated.
 
-Windows does read PMIC temperature on top of the EC, so enabling the ADC
-closes a genuine difference; it is simply a smaller difference than "no
-thermal monitoring" would suggest.
+SAM `temp1_input` and `temp12_input` read **−273100 m°C** repeatedly,
+consistent with an unavailable value, whereas the rest read 24.3–29.1 °C.
+Do not substitute those EC measurements for PMIC temperatures or infer
+thermal safety from the number of registered zones.
 
 The fix is one option, with all its dependencies already satisfied
 (`SPMI=y`, `THERMAL=y`, `REGMAP_SPMI=y`, `AUXILIARY_BUS=y`,
@@ -370,11 +385,10 @@ CONFIG_QCOM_SPMI_ADC5_GEN3=m
 ```
 
 Enabling it makes two more options visible, which are answered explicitly
-rather than left to a default. Both are `n` on evidence: the SPMI node
-declares only `qcom,spmi-adc5-gen3` and `qcom,spmi-temp-alarm`, so
-`CONFIG_QCOM_SPMI_MBG_TM` (`qcom,spmi-mbg-tm`) and
-`CONFIG_QCOM_SPMI_ADC_TM5_GEN3` (`qcom,spmi-adc-tm5-gen3`) would load and
-bind nothing.
+rather than left to a default. `CONFIG_QCOM_SPMI_MBG_TM=n` because there is
+no matching `qcom,pm8775-mbg-tm`. `CONFIG_QCOM_SPMI_ADC_TM5_GEN3=n` because
+the auxiliary driver requires channels marked `qcom,adc-tm`, not merely the
+presence of the Gen3 IIO provider. None of the 17 carries that property.
 
 The resolved `.config` moves from `65f5e1fc…` to
 `2e448679a533e5f20486baccb37a91aa6ec41b67c4a2e5b9742a247350d2e8b5`, and
@@ -383,16 +397,14 @@ The resolved `.config` moves from `65f5e1fc…` to
 (28,552 B, `Machine: AArch64`) so a future drop of the option fails with the
 driver's name instead of an opaque hash mismatch.
 
-**Not deployed.** This changes the kernel config, and a new generation would
-evict the last booted entry at limit three before Gen 54 is accepted. The
-behaviour change — PMIC zones appearing, the ADC binding — is also untested
-on hardware; `adc@9000` binding and the eight temp-alarms leaving
-`devices_deferred` are the checks to run after the next deployment.
+**Switched, not boot-tested.** See the [Gen 55 checks](#the-adc-fix-is-verified-present-but-not-yet-running).
+The two later [defensive fixes](#two-queued-adc5-gen3-fixes-checked-on-rc4-2026-12-17)
+are **not** part of that deployment.
 
 ### The other unbound devices, and why they stay that way
 
-A full census of every unbound device on the booted system, taken
-2026-12-17. Nothing outside this list is unbound.
+Platform and SAM bus census on Gen 52, 2026-12-17. This is not an
+inventory of every bus (in particular, not rpmsg).
 
 **Platform devices (14):**
 
@@ -405,22 +417,24 @@ A full census of every unbound device on the booted system, taken
   SMCCC registers first). Entropy is correct today, so this is left alone
   rather than bundled into the same config change as the PMIC ADC.
 - `c42d000.spmi:pmic@0:adc@9000` and its eight
-  `c42d000.spmi:pmic@N:temp-alarm@a00` children: the gen3 ADC fix above.
-- `10001000.ctcu`, `efivars.0`, `rtc-efi.0`, `timer` and `dummy-sink` are
-  normal on an EFI-booted AArch64 system; `10001000.ctcu` is the cluster
-  timer unit that needs no driver.
+  `c42d000.spmi:pmic@N:temp-alarm@a00` consumers: the Gen3 ADC change above.
+- `10001000.ctcu` is a CoreSight TMC Control Unit, **not** a cluster timer.
+  The DT fallback compatible `qcom,sa8775p-ctcu` matches
+  `drivers/hwtracing/coresight/coresight-ctcu-core.c`; the daily configuration
+  disables CoreSight. No tracing driver is needed for the ADC check.
+- The remaining four are `efivars.0`, `rtc-efi.0`, `timer` and `dummy-sink`.
 
 **Surface aggregator (1):** `ssam:01:03:01:00:01`, the platform-profile
 TMP/SAM instance, covered by the section below.
 
-**Everything else is bound.** The two PS883x retimers (`i2c-1-0008`,
+**Other sampled bindings.** The two PS883x retimers (`i2c-1-0008`,
 `i2c-3-0008`, both `parade,ps8830` under `soc@0/geniqup@bc0000/i2c@b8c000`
 and `…b9c000/typec-mux@8`) bind `ps883x_retimer`. The only SPI device,
 `spi0.0` (`spi:mshw0485`), binds `mshw0485-touch`, the native finger path.
 The `i2c-N` entries themselves are controller adapters, not devices, and do
 not take a device driver. WLAN, NVMe, audio, GPU, touch, keyboard, the
 battery/AC pair and all 51 thermal zones (none with an `unknown` type) are
-present and working. Of the eleven SAM instances, ten are bound and only
+present; enumeration is not functional acceptance. Of the eleven SAM instances, ten are bound and only
 `01:03:01:00:01` is not.
 
 
@@ -473,11 +487,18 @@ What each one changes, and why it matters here:
   `qcom_battmgr_set_charge_control()`, store the result in `ret`, and then
   `return 0` regardless. A failed transport or a firmware timeout therefore
   looked like a successful sysfs write while the cached thresholds kept their
-  old values. This is the one that matters most for Windows parity: the
-  Surface charge limit is exposed through exactly these two setters, and the
-  live system shows them (`charge_control_start_threshold` and
-  `charge_control_end_threshold` on `qcom-battmgr-bat`, both `0`, i.e.
-  firmware default). `Cc: stable`.
+  old values. The patch propagates `ret`; it adds neither a disable
+  operation nor firmware readback. `Cc: stable`.
+
+On X1E80100 the getter requests battery status but returns the **cached**
+`info.charge_ctrl_start/end`. Probe calls
+`qcom_battmgr_charge_control_thresholds_init()`; without Denali's missing
+`charge_limit_*` NVMEM references it cannot populate the cache from those
+cells. The December 17 probe changed the cache from `0/0` to **`95/100`**,
+not a verified rollback. The response case for `BATTMGR_CHG_CTRL_LIMIT_EN`
+sets `error = 0` without checking actual charging behaviour. Neither cached
+pair establishes firmware policy or persistence. See the
+[probe record](../TODO.md#charge-limit-probe-2026-12-17); no further writes.
 
 Verification is **check-only**; nothing is spliced into the daily, recovery
 or Live kernels.
@@ -507,11 +528,9 @@ or Live kernels.
 
 What this does **not** show. No kernel carrying these fixes has been booted;
 there is no runtime evidence that they change suspend, resume or the gauge.
-Our live battery reads **299** (29.9 °C), so the negative-temperature bug is
-**not currently biting** — it is a latent winter/AC-edge defect, and the
-zero-K sentinel values seen in `surface_thermal` are a different code path
-(the SAM `temp-alarm`, not `qcom_battmgr`). The UAF is a teardown-ordering
-defect that would need an unbind or PDR reset to trigger.
+A read of **299** (29.9 °C) does not exercise signed sub-zero conversion.
+The suspect `surface_thermal` values come from SAM, not `qcom_battmgr`. No
+driver teardown was induced.
 
 ## Platform profile is blocked by the ACPI core, not by the device (2026-12-17)
 
@@ -595,8 +614,8 @@ kernels):
   unanswered. The resolved `.config` is pinned to
   `b08af3d0c08634daca12b0fe35f86351ef891c77644ac6dd178296768d313354`.
 
-This restores Windows parity for the performance/battery-saver profile
-selector: once the split is promoted, the unbound `01:03:01:00:01` should
+This is a candidate for exposing the profile selector, not demonstrated
+Windows parity. With the split, the unbound `01:03:01:00:01` should
 bind `surface_platform_profile` and expose
 `/sys/firmware/acpi/platform_profile` plus
 `/sys/class/platform-profile/platform-profile-0/`. It does **not** by itself
@@ -660,10 +679,15 @@ physical boot validation is a separate step.
 
 ## Two queued SSAM teardown fixes, checked on rc4 (2026-12-17)
 
-The Surface aggregator transport shutdown path, `ssh_ptl_shutdown()`, runs on
-suspend and reboot, so a bug there is on the sleep path, not an exotic one.
-linux-next carries two correctness fixes that apply to rc4 with fuzz=0 and
-compile on AArch64:
+In rc4, controller removal and late probe unwind in `aggregator/core.c`
+(lines 807 and 765) call `ssam_controller_shutdown()` →
+`ssh_rtl_shutdown()` → `ssh_ptl_shutdown()`. Ordinary suspend instead calls
+`ssam_controller_suspend()`, which changes the state to
+`SSAM_CONTROLLER_SUSPENDED`. The reboot/shutdown callback
+`ssam_serial_hub_shutdown()` disables notifications and sends display-off
+and D0-exit notifications; it does not shut down the packet layer. These
+fixes concern **teardown**, not evidence of a normal sleep or reboot defect.
+Both apply to rc4 with fuzz=0 and compile on AArch64:
 
 - **`5a73b420` (use-after-free).** Both drain loops call `ssh_packet_put()`
   on the loop variable, dropping the reference the queue or pending set held,
@@ -678,10 +702,11 @@ compile on AArch64:
   shows the wrong target.
 
 A third queued fix in this file set, `56dd7ee4` (propagate `-EPROBE_DEFER`
-from `ssam_irq_setup()`), is **not** included: it only matters when the
-device describes an `ssam_wakeup-int` GPIO, which the Denali DT does not
-(`grep ssam_wakeup-int x1e80100-microsoft-denali*.dts*` is empty), so the
-path is not hit on this board.
+from `ssam_irq_setup()`), is **not** included. It handles deferred lookup of
+an explicitly described wake GPIO. The live `microsoft,surface-sam` node has
+no such GPIO but does have `interrupts-extended` (TLMM 91, rising edge),
+matching `x1-microsoft-denali.dtsi` and live `ssam_wakeup` IRQ registration.
+Both versions fall back to `fwnode_irq_get()` for this absent GPIO.
 
 No daily patch touches `ssh_packet_layer.c`, so the check is against stock
 rc4. Verification is **check-only**:
@@ -702,20 +727,12 @@ rc4. Verification is **check-only**:
 
 ## One queued surface_battery fix, checked on rc4 (2026-12-17)
 
-The battery gauge is daily use, and this fix is on the exact suspend path we
-use. When the AC adapter is plugged in or removed, `spwr_external_power_changed()`
-schedules a battery state update after five seconds on `system_wq`, which is
-**not** frozen for system suspend. If the system starts to suspend within those
-five seconds — charger unplugged and the lid closed straight away — the work
-runs after the Surface Aggregator controller has been suspended, and the request
-trips `WARN_ON()` in `ssam_request_do_sync_with_buffer()`:
-
-```
-WARNING: drivers/platform/surface/aggregator/controller.c:1703 at
-ssam_request_do_sync_with_buffer+0x15a/0x180 [surface_aggregator]
-Workqueue: events spwr_battery_update_bst_workfn [surface_battery]
-surface_battery 01:02:02:01:00: failed to update battery state: -19
-```
+The charger driver names `BAT1` as a consumer. In rc4,
+`spwr_external_power_changed()` schedules a battery update after five seconds
+on a non-freezable queue. If it runs after the controller suspends,
+`ssam_request_sync_submit()` checks for `SSAM_CONTROLLER_STARTED` and can
+warn and return `-ENODEV` (`controller.c:1703`). The upstream report names
+`ssam_request_do_sync_with_buffer`; it is **not a Denali trace**.
 
 - **`7b422125` (defer the AC-triggered update across suspend).** Queue the
   work on `system_freezable_wq` instead. Freezable workqueues are frozen
@@ -739,12 +756,12 @@ Applied with fuzz=0 and compiles on AArch64. Verification is **check-only**:
   The equal object size is expected: the change is one function call and a
   comment, so the objects differ in content but not in length.
 
-**Latent, not live.** `grep -c 'ssam_request_do_sync_with_buffer'` over the
-journal returns 0 for this boot and for all boots, so we have never actually
-hit the WARN on this board. The trigger is a narrow five-second window around
-a charger edge plus a fast lid close, which we have not produced in testing.
-It is still a Windows-parity improvement because the battery gauge is part of
-daily use, and the race is real in the code.
+**Not reproduced here.** No matches for the two request function names,
+the BST work function or the reported `-19` error in retained kernel logs.
+That does not prove the race never occurred. Lid closure is **not** a
+suspend trigger on this host. The bare protocol already includes an
+unplugged, stable minute before the power-key request; it is not a test of
+the five-second AC-edge race or evidence that the fix would save energy.
 
 ## Aggregator registry fixes already present in rc4 (2026-12-17)
 
@@ -758,9 +775,8 @@ already in the rc4 baseline**, so there is nothing to apply:
   context it targets is already fixed.
 - **`bc923d59` (wrong warning when the controller is destroyed in probe).**
   The patch widens `WARN_ON(ctrl->state != SSAM_CONTROLLER_STOPPED)` to also
-  accept `SSAM_CONTROLLER_INITIALIZED`. It fails to apply, and the probe
-  warning it would silence has never appeared in any journal on this board, so
-  there is no observed regression to close.
+  accept `SSAM_CONTROLLER_INITIALIZED`. Both conditions are already
+  present at rc4 `controller.c:1395–1396`.
 
 Both were excluded from the candidate set rather than fuzzed in, matching the
 rule that a hunk conflict is not grounds for acceptance.
@@ -782,50 +798,19 @@ checked and **both are already in the rc4 baseline**:
   `fallthrough`, so both regressions from `6bebd9b7` are already closed. The
   patch fails to apply because its context is already correct.
 
-The remaining queued ps883x fixes (`640d4a56` clear connection status after
-power-up, `1f9d65e0` VDDIO stabilizing delay, `d9eadbba` delay after writing
-config regs) are power-up timing adjustments. They are not yet checked for
-applicability to rc4; the retimer already works for USB3 + DP on this board,
-so they are lower priority and are recorded here rather than investigated
-further this session.
+rc4 already waits 30 ms after configuration (`fsleep(30000)`). The
+`1f9d65e0` VDDIO delay and `640d4a56` status clearing are present in the
+separate [PS883x comparison](denali-ps883x.md), not in the daily kernel.
+Neither compilation nor two bound retimers prove SuperSpeed in both
+orientations.
 
 ## Temp-alarm indexing fix already present in rc4 (2026-12-17)
 
-Once Gen 55's `qcom-spmi-adc5-gen3` loads and `adc@9000` binds, the eight
-`temp-alarm@a00` nodes leave `devices_deferred` and probe `qcom_spmi_temp_alarm`.
-That path matters, so the queued fix was checked before the reboot:
-
-- **`51c262cf` (Fix temp_map indexing).** rc4 already dereferences the map
-  correctly: `(*chip->data->temp_map)[threshold]` appears twice (lines 348 and
-  538, in `qpnp_tm_update_critical_trip_temp()` and `qpnp_tm_sync_thresholds()`),
-  and the buggy direct indexing appears zero times. The patch fails to apply
-  because its context is already correct, so it is excluded rather than fuzzed
-  in.
-
-This is a genuine negative result worth recording: the `db845c` out-of-bounds
-in `qpnp_tm_sync_thresholds()` that the fix addresses is not present in our
-baseline, so the eight temp-alarms that Gen 55 will bring up are indexed
-correctly. The PMIC thermal zones that depend on them (see
-[the ADC section](denali-kernel-config.md#pmic-adc-and-the-eight-deferred-temp-alarms-2026-12-17))
-will read from the right rows.
-
-## Temp-alarm indexing fix already present in rc4 (2026-12-17)
-
-The Gen 55 `qcom-spmi-adc5-gen3` module will bring up the eight
-`temp-alarm@a00` nodes, so the temp-alarm driver's correctness matters on the
-path we are about to enable. The queued fix was checked and is **already in
-the rc4 baseline**:
-
-- **`51c262cf` (Fix temp_map indexing).** The patch fixes a
-  global-out-of-bounds in `qpnp_tm_sync_thresholds()` seen on `db845c`,
-  caused by indexing `chip->data->temp_map[threshold]` (advancing the whole
-  map) instead of dereferencing first. rc4 already has the correct form
-  `(*chip->data->temp_map)[threshold]` at **both** call sites (lines 348 and
-  538, in `qpnp_tm_update_critical_trip_temp()` and
-  `qpnp_tm_sync_thresholds()`), and zero occurrences of the buggy direct
-  indexing. The patch fails to apply because its context is already correct.
-  `qcom_spmi_temp_alarm` is loaded (16,384 B) and the module will use the
-  correct rows when the ADC gen3 binds.
+`51c262cf` fixes indexing a pointer to a map instead of the elements of that
+map on db845c. In rc4 `qcom-spmi-temp-alarm.c` already uses
+`(*chip->data->temp_map)[threshold]` at both sites (lines 348, 538) and
+does not use `chip->data->temp_map[threshold]`. No extra patch. This
+source check does not establish that the eight alarms have probed.
 
 ## pmic_glink_altmode suspend fix already present in rc4 (2026-12-17)
 
@@ -842,8 +827,8 @@ is **already in the rc4 baseline**:
   and 505) and zero `schedule_work(&alt_port->work)`, so the patch fails to
   apply because its context is already correct. Both PS883x retimers are
   bound (`i2c-1-0008`, `i2c-3-0008`). `Transfer while suspended` and
-  `pmic_glink_altmode_worker` both count 0 over all journals, so the race was
-  never triggered here, but it is closed by the baseline.
+  `pmic_glink_altmode_worker` were not found in the retained logs.
+  Absence of those strings alone would not prove the race absent.
 
 ## pmic_glink altmode / OF-node fixes (2026-12-17)
 
@@ -879,8 +864,8 @@ Three queued `soc/qcom` fixes were checked:
 
 ## SAM HID fixes already present in rc4 (2026-12-17)
 
-The SAM keyboard, touchpad and touchscreen bind through `surface_hid`, so the
-SAM HID path is daily input. Two queued fixes were checked and **both are
+The SAM keyboard and touchpad use `surface_hid`. The native G6 touchscreen
+instead uses `mshw0485-touch` on SPI. Two queued fixes were checked and **both are
 already in the rc4 baseline**:
 
 - **`2b2bcc76` (Fix get-report request).** The get-report call must mark the
@@ -895,17 +880,17 @@ already in the rc4 baseline**:
   fix is present. The patch fails to apply because its context is already
   correct.
 
-This matters because our SAM HID devices are target ID 2, and the get-report
-path is what the touchscreen and keyboard use for feature reports. Both are
-already correct in the baseline.
+Our observed SAM HID devices have target ID 2. Neither fix is evidence
+about native SPI touchscreen reports.
 
 ## Two queued adc5-gen3 fixes, checked on rc4 (2026-12-17)
 
-This is the module Gen 55 introduces (`CONFIG_QCOM_SPMI_ADC5_GEN3=m`), so its
-correctness decides the post-reboot acceptance: `adc@9000` must bind, the eight
-`temp-alarm@a00` children must leave `devices_deferred`, and the PMIC thermal
-zones must appear. Two queued linux-next fixes apply cleanly and compile on
-AArch64:
+Gen 55 introduces the module, not these two patches. Its DTB has two
+`reg` cells (`0x9000`, `0x9100`) and zero `qcom,adc-tm` channels. Thus
+`adc5_gen3_probe()` should neither encounter an empty `reg` nor enter
+`if (adc->n_tm_channels > 0)` to create the auxiliary TM device. These
+defensive fixes are not prerequisites for the eight thermal IIO consumers.
+Both apply cleanly and compile on AArch64:
 
 - **`a843e0f7` (free the TM auxiliary-device wrapper in the release callback).**
   The `tm5_aux_dev_wrapper` and its `tm_props` array were allocated with
