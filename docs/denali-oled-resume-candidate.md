@@ -44,6 +44,47 @@ a possible duplicate dispatch from exhausting the budget while closed.
 Both old internal-only cycles used the retained-mode configuration, not
 today's OFF setting. Neither check is installed.
 
+## Awake lid controls on Gen 55
+
+**December 17, 2026: system sleep is not necessary to reproduce the red
+flash.** With AC, DP-2 and the [dark software-cursor trial](#cursor-crossing-while-awake)
+retained, the owner reported repeatable red on opening after locking, no
+other problem. The first opening was unlocked; the next two followed
+`Win+L`. This is an owner observation for each condition, not a count of
+frames. No power key, sleep observer, new tracing, display probe or mode
+request was needed. All three effective logind lid actions were `ignore`.
+
+The two read-only snapshots bracketed 314.957 s awake. Success/fail stayed
+`0/0`, the BOOTTIME minus MONOTONIC difference changed by only −1 µs
+(separate reads), and there were no kernel suspend edges. For the completed
+window, filter existing records from this boot with `collect()` and
+`classify()` in [the journal reader](../scripts/denali-display-journal.py),
+not `--cycle` with invented PM timestamps. Require one Niri identity,
+ordered journal times and corresponding logind close/open pairs. Times in
+the table are journal MONOTONIC, relative to **each Niri lid-open**; a dash
+means no such event in that interval.
+
+| Condition | Niri closed duration (s) | Lock request (s) | eDP connecting (ms) | eDP placed (ms) | Unlock (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Desktop | 2.825 | — | +0.270 | +1.581 | — |
+| Lock 1 | 17.514 | −19.332 | +0.000 | +10.218 | +3.888 |
+| Lock 2 | 53.151 | −55.213 | +0.000 | +4.381 | +2.852 |
+
+Each close logged eDP disconnecting and DP-2 placement. Each open logged
+eDP connecting and placement of both outputs. The paired logind durations
+were 2.826, 17.516 and 53.150 s. Both endpoints had the same 120/60 Hz
+modes, two XR24 primary planes and no Niri restart. G6 Touch stayed ready,
+HEAT and output frames both advanced by 289, with no new panel reset,
+transport/protocol error or failed recovery. No input or screen contents
+were recorded. Neither the placements nor a missing independent cursor
+plane in those snapshots identify the first frame presented.
+
+The initial desktop interval was shorter. Compare a similar-duration
+unlocked interval and a locked, internal-only interval before attributing
+the difference to lock state alone. Check whether eDP is removed in each
+case: a lid event without output reconstruction is a different path. Keep
+these controls separate from overnight energy measurements.
+
 ## Locked output reconnection
 
 **What was observed.** On December 16, 2026, the [read-only projection](../scripts/denali-display-journal.py)
@@ -118,8 +159,8 @@ warning. It tests the scene list, not text, pixels or presentation.
 - *Deadline expiry*: a lock requested but never confirmed by a locker must
   still fire niri's one-second deadline, move through `Locking`, and reach
   `Locked` on the following render pass, with every output rendering only
-  the dark-red background. This is the fallback a slow or late locker leaves
-  on screen, i.e. the scene the red flash is attributed to.
+  the dark-red background. This is a possible scene when the locker is late,
+  not evidence that the deadline fired or that a panel displayed it.
 
 Two further cases were tried and dropped as protocol-hostile rather than
 product bugs: destroying a lock surface before it commits, and destroying the
@@ -185,9 +226,10 @@ It is called from two places that matter here. The per-CRTC cleanup path
 is `on_output_config_changed()` (around line 2373): when the session is
 inactive it only sets `update_output_config_on_resume`, and
 `on_session_event()` re-runs `on_output_config_changed()` once the session
-becomes active again (around line 722). That is the path that runs on wake,
-which is why the flash needs an external display present: without one,
-`should_disable_laptop_panels()` is false anyway and eDP survives.
+becomes active again (around line 722). A wake need not involve such a
+session transition. Without an external connector in the scanner,
+`should_disable_laptop_panels()` returns false. That rules out this specific
+lid-removal path, not every possible cause of a visible flash.
 
 This is the only lever found so far that removes the reconstruction cycle
 **structurally** rather than trying to hide its first frame. It is not

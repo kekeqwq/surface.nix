@@ -2,7 +2,7 @@
 
 范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。机主在同一 Gen 52 boot 完成了带外设的电池夜和一次裸机短测。两轮之间未更换内核或唤醒策略。之后已依次切换到 [Gen 54](denali-kernel-config.md#gen-54-deployment-2026-12-16) 和 [Gen 55](denali-kernel-config.md#gen-55-deployment-the-adc-gen3-module-and-a-retention-fix-2026-12-17)，12 月 17 日机主在场时正常重启到 55，[八个 PMIC 温区均已可读](denali-kernel-config.md#gen-55-boot-verification)；未在实机启用 Iris、笔、参考时钟或新增 GMU 实验。
 
-**12 月 17 日 Gen 55 清醒验收：** 机主确认触屏、键盘、触控板及扬声器正常。双屏指针返回内屏仍会闪，改成[软件光标](denali-oled-resume-candidate.md#cursor-crossing-while-awake)后机主复试未再闪烁。此时仍接电，挂起成功/失败 `0/0`；未测这一代的睡醒恢复、红闪或离电待机。
+**12 月 17 日 Gen 55 清醒验收：** 机主确认触屏、键盘、触控板及扬声器正常。双屏指针返回内屏仍会闪，改成[软件光标](denali-oled-resume-candidate.md#cursor-crossing-while-awake)后机主复试未再闪烁。随后[清醒合盖对照](denali-oled-resume-candidate.md#awake-lid-controls-on-gen-55)中，机主确认双屏锁屏再开盖可稳定复现红闪。此时仍接电，挂起成功/失败 `0/0`；无需睡眠即可触发，未测这一代的睡醒恢复或离电待机。
 
 ## 顺序与完成条件
 
