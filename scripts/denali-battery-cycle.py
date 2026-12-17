@@ -31,6 +31,7 @@ LOGIND = 'systemd-logind.service'
 JOURNAL_SOURCES = ['_TRANSPORT=kernel', 'SYSLOG_FACILITY=0', '+', '_TRANSPORT=journal',
                    '_SYSTEMD_UNIT=' + LOGIND, 'MESSAGE_ID=' + POWER_KEY_ID]
 JOURNAL_FIELDS = ('MESSAGE', '_BOOT_ID', '__MONOTONIC_TIMESTAMP', '__REALTIME_TIMESTAMP')
+REVIEW_KEYS = ('boot_id', 'booted', 'current', 'kernel', 'counters', 'policy')
 TOPOLOGY_KEYS = ('usb', 'displays', 'enabled', 'typec', 'attachments', 'ucsi_sinks', 'port1_power_role')
 
 
@@ -278,7 +279,7 @@ def stability(earlier, before, *, dp2_only=False):
     if errors:
         return sorted(set(errors))
     dt, _, suspended = elapsed(earlier, before)
-    stable_keys = ('boot_id', 'current', 'kernel', 'counters', 'policy', *TOPOLOGY_KEYS)
+    stable_keys = REVIEW_KEYS + TOPOLOGY_KEYS
     if not 55 <= dt <= 75 or abs(suspended) > 0.01 or any(earlier.get(k) != before.get(k) for k in stable_keys):
         errors.append('not_one_stable_awake_minute')
     for mode in MODES:
@@ -603,7 +604,7 @@ def next_edge(messages, expected):
     raise ValueError('journal ended before the expected PM edge')
 
 
-def observe(out, *, dp2_only=False):
+def observe(out, *, dp2_only=False, review=None):
     rows = []
 
     def emit(row):
@@ -612,6 +613,12 @@ def observe(out, *, dp2_only=False):
         os.fsync(out.fileno())
 
     earlier = snapshot('settling', dp2_only=dp2_only)
+    if review is not None:
+        # Bind optional run-specific provenance to the actual first sample.
+        # Never substitute an earlier operator review for either preflight.
+        if review['baseline'] != {k: earlier[k] for k in REVIEW_KEYS}:
+            raise ValueError('reviewed baseline changed before settling')
+        earlier['review'] = review
     emit(earlier)
     if errors := preflight(earlier, dp2_only=dp2_only):
         raise ValueError(', '.join(errors))

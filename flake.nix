@@ -1176,8 +1176,14 @@
             ''
               mkdir scripts tests
               cp ${./scripts/denali-gen55-check.py} scripts/denali-gen55-check.py
+              cp ${./scripts/denali-gen55-night.py} scripts/denali-gen55-night.py
+              cp ${./scripts/denali-suspend-readout.py} scripts/denali-suspend-readout.py
+              cp ${./scripts/denali-battery-cycle.py} scripts/denali-battery-cycle.py
               cp ${./tests/denali-gen55-check.py} tests/denali-gen55-check.py
+              cp ${./tests/denali-gen55-night.py} tests/denali-gen55-night.py
+              cp ${./tests/denali-battery-cycle.py} tests/denali-battery-cycle.py
               python3 -IB tests/denali-gen55-check.py
+              python3 -IB tests/denali-gen55-night.py
               touch "$out"
             '';
         # Real journalctl readiness and delivery, against a synthetic .journal only.
