@@ -1128,6 +1128,10 @@
               done
               echo "three objects differ, two byte-identical" > "$out"
             '';
+        denali-dp-plug = pkgs.callPackage ./pkgs/denali-dp-plug-check.nix {
+          kernel = mainlineDailyKernel;
+          panelDtbs = mkPanelDtbs nativeQceIceThermalDtbs;
+        };
         denali-eusb2 = pkgs.callPackage ./pkgs/denali-eusb2-check.nix {
           kernel = mainlineDailyKernel;
           panelDtbs = mkPanelDtbs nativeQceIceThermalDtbs;

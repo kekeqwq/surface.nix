@@ -1,0 +1,126 @@
+"""Offline rc4 DRM bridge, DP detection, hotplug and PM accounting replay."""
+
+import hashlib
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+DISPLAY = 'drivers/gpu/drm/msm/dp/dp_display.c'
+VARIANTS = {
+    'daily': '946b659aef5ccd9ae44c3e2da83bdf123b8dd17b1f0eab29f0e45dfae16f1589',
+    'c354a5ff': 'ca918034f0413052e03efa75de8a3f3ddc454d5fc4832535645484f56324a549',
+    'one-ref': 'c54d5241b379cc27918be1ac1add061744a53b6fc38c0efe997c79731b41d8d5',
+}
+PINS = {
+    'drivers/gpu/drm/drm_bridge.c': 'c8d2def31f1a208f2b64dd9fe15af4dd0a9f7cf2a90b22359e0af70d9d9955a1',
+    'drivers/gpu/drm/drm_probe_helper.c': '5d899eab0a18d459598f9ebf08561ab614990b4411fc5fdb4f54093c7610bcad',
+    'drivers/gpu/drm/drm_edid.c': '85dbe1d5f088949a97c4e07fb484df17527ef971ab2431053595ebb42dbd4552',
+    'drivers/gpu/drm/display/drm_bridge_connector.c': '592fd91eebb5b2050099d2f4a068aedc652d24a64a6c2d1126b3683702bf2f49',
+    'drivers/gpu/drm/bridge/aux-hpd-bridge.c': 'ed72fe887dff7a108d0bfe2fe1f5c2623cc0b97895ec149a383abf388715db58',
+    'drivers/gpu/drm/bridge/aux-bridge.c': 'ccd7e9d71cf2190647d5cd0b60137c54036bc748561ba99926b7838bddb276dc',
+    'drivers/gpu/drm/msm/dp/dp_drm.c': '7a77a5102171883ff3fbf2b776e24f3903f08776ead127b5a58bfb0c09b84b91',
+    'drivers/gpu/drm/msm/dp/dp_aux.c': 'fe62c2a8c4ee891ba3a912f2ff2ed7c3f7fb3c94490c6305c141470c5fb3021f',
+    'drivers/gpu/drm/msm/dp/dp_reg.h': 'e01b9661ed1a7cc5e20999990f9922e17e9e41c253c061c1abe52e1890e501bc',
+    'drivers/gpu/drm/msm/dp/dp_link.h': '57d11f78fbd4e2a461b45d7a5d00e17372960c77ff9d51af5b787e5028eb7a0b',
+    'drivers/gpu/drm/msm/dp/dp_link.c': '27e3ba1fd6a0adf9f82e02d18ea86b75048ef5d3cff7e5b2cb9a751416506435',
+    'drivers/gpu/drm/msm/dp/dp_panel.c': '54dad3796f0ccf7a087d10dda1f5c04637c86b7ddd234fd3d8a6aaaf32d0d0e8',
+    'drivers/base/power/runtime.c': '8e506366e856bb42b53b2e96608e14f764038064f7536759ee9d808d0b779ced',
+    'include/linux/pm_runtime.h': '1438ecfadd7cad95fdb9c7c0df23e2f2c380b1d854aed3a65c9ceaf52db905bb',
+    'include/drm/display/drm_dp.h': 'c16caea8a4bd02c2fcffe1f60f4c516ec81e28189088fce9ecafd4b6e048af9a',
+    'drivers/gpu/drm/display/drm_dp_helper.c': 'ca8c3a83ed612c6f8f931a81966628b8d2bfcbaf1902ef8d34a40b38cf7deb7f',
+}
+
+
+def function(src, name):
+    m = re.search(rf'^(?:static )?(?:inline )?(?:int|void|bool|u32|enum drm_connector_status) '
+                  rf'{name}\([^;{{]+\n\{{', src, re.MULTILINE)
+    if not m:
+        raise ValueError(f'missing {name}')
+    return src[m.start():src.index('\n}', m.end()) + 2]
+
+
+def extract(files):
+    dp = files['dp_display.c']
+    drm = files['dp_drm.c']
+    bridge = files['drm_bridge_connector.c']
+    aux = files['aux-hpd-bridge.c']
+    # Exercise the actual last-provider selection, not a hardcoded detect
+    # followed by a direct call to the MSM plug handler.
+    start = bridge.index('drm_for_each_bridge_in_chain(encoder, bridge) {')
+    end = bridge.index('if (bridge->ops & DRM_BRIDGE_OP_HDMI)', start)
+    flags = drm.index('if (!msm_dp_display->is_edp) {', drm.index('int msm_dp_bridge_init('))
+    if ('data->bridge.ops = DRM_BRIDGE_OP_HPD;' not in aux or 'bridge.ops =' in files['aux-bridge.c']
+            or 'link = devm_kzalloc_obj(dev, *link);' not in files['dp_link.c']
+            or 'SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,' not in dp
+            or 'pm_runtime_force_resume)' not in dp):
+        raise ValueError('review bridge ops, initial sink count and system PM')
+    yield dp[dp.index('enum {\n\tISR_DISCONNECTED'):dp.index('struct msm_dp_display_private {')]
+    for path in ('drm_dp.h', 'dp_reg.h', 'dp_link.h'):
+        for line in files[path].splitlines():
+            if re.match(r'#\s*define\s+(?:DP_(?:DPCD_REV(?:_11)?|DOWNSTREAMPORT_PRESENT|DWN_STRM_PORT_PRESENT|'
+                        r'SINK_COUNT|GET_SINK_COUNT|RECEIVER_CAP_SIZE|TEST_LINK_\w+|LINK_STATUS_UPDATED|'
+                        r'LANE_ALIGN_STATUS_UPDATED|DOWNSTREAM_PORT_STATUS_CHANGED|DP_HPD_STATE_STATUS_BITS_\w+)|'
+                        r'REG_DP_DP_HPD_INT_STATUS|DS_PORT_STATUS_CHANGED)\b', line):
+                yield line
+    yield '#include "model.h"'
+    yield ('static void select_bridges(struct drm_bridge_connector *bridge_connector, struct drm_encoder *encoder, '
+           'struct drm_connector *connector) {\n' + bridge[start:end] + '}\n}')
+    yield ('static void msm_ops(struct msm_dp *msm_dp_display, struct drm_bridge *bridge) {\n'
+           + drm[flags:drm.index('rc = devm_drm_bridge_add', flags)] + '}')
+    ops = drm[drm.index('static const struct drm_bridge_funcs msm_dp_bridge_ops = {'):]
+    for name, funcs in (
+        ('runtime.c', ('rpm_drop_usage_count __pm_runtime_idle __pm_runtime_resume pm_runtime_need_not_resume '
+                      'pm_runtime_force_suspend pm_runtime_force_resume')),
+        ('pm_runtime.h', ('pm_runtime_get_noresume pm_runtime_put_noidle pm_runtime_get_active '
+                         'pm_runtime_resume_and_get pm_runtime_put_sync pm_runtime_put')),
+        ('drm_dp_helper.c', 'drm_dp_read_sink_count_cap drm_dp_read_sink_count'),
+        ('drm_edid.c', 'drm_edid_connector_add_modes'),
+        ('dp_aux.c', 'msm_dp_aux_enable_xfers msm_dp_aux_is_link_connected'),
+        ('dp_panel.c', 'msm_dp_panel_read_link_caps'),
+        ('dp_link.c', ('msm_dp_link_parse_sink_status_field msm_dp_link_process_ds_port_status_change '
+                      'msm_dp_link_process_request')),
+        ('dp_display.c', ('msm_dp_display_process_hpd_high msm_dp_display_host_phy_init msm_dp_display_host_phy_exit '
+                         'msm_dp_display_host_init msm_dp_display_host_deinit msm_dp_hpd_plug_handle '
+                         'msm_dp_display_handle_plugged_change msm_dp_hpd_unplug_handle msm_dp_irq_hpd_handle '
+                         'msm_dp_display_prepare_link msm_dp_display_enable msm_dp_display_disable msm_dp_display_get_modes '
+                         'msm_dp_bridge_detect msm_dp_pm_runtime_suspend msm_dp_pm_runtime_resume '
+                         'msm_dp_display_atomic_enable msm_dp_display_atomic_disable msm_dp_display_unprepare '
+                         'msm_dp_display_atomic_post_disable msm_dp_bridge_hpd_enable msm_dp_bridge_hpd_disable '
+                         'msm_dp_bridge_hpd_notify')),
+        ('dp_drm.c', 'msm_dp_bridge_get_modes'),
+        ('drm_bridge.c', 'drm_bridge_hpd_enable drm_bridge_hpd_disable drm_bridge_hpd_notify'),
+        ('aux-hpd-bridge.c', 'drm_aux_hpd_bridge_notify'),
+        ('drm_bridge_connector.c', ('drm_bridge_connector_hpd_notify drm_bridge_connector_handle_hpd '
+                                   'drm_bridge_connector_hpd_cb drm_bridge_connector_enable_hpd '
+                                   'drm_bridge_connector_disable_hpd drm_bridge_connector_detect_ctx '
+                                   'drm_bridge_connector_get_modes')),
+        ('drm_probe_helper.c', 'detect_connector_status'),
+    ):
+        for f in funcs.split():
+            yield function(files[name], f)
+    yield ('static const struct drm_bridge_funcs msm_ops_table = {\n'
+           + ops[ops.index('.get_modes'):ops.index('.debugfs_init')] + '};')
+
+
+def run(kernel, variant, fixture):
+    files = {}
+    for path, digest in (PINS | {DISPLAY: VARIANTS[variant]}).items():
+        raw = (kernel / path).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError(f'review {path}')
+        files[Path(path).name] = raw.decode()
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp)
+        model, main = fixture.read_text().split('/* Insert pinned helpers here. */')
+        (out / 'model.h').write_text(model)
+        (out / 'replay.c').write_text('\n'.join(extract(files)) + '\n' + main)
+        subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-UNDEBUG',
+                        f'-DGUARD={int(variant == "c354a5ff")}', f'-DSHARE={int(variant == "one-ref")}',
+                        'replay.c', '-o', 'replay'], cwd=out, check=True)
+        subprocess.run(['./replay'], cwd=out, check=True)
+
+
+if __name__ == '__main__':
+    run(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))

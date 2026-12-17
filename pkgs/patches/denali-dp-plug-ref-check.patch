@@ -1,0 +1,96 @@
+Subject: [CHECK ONLY] drm/msm/dp: share one external plug reference between detect and HPD
+
+On the rc4 bridge connector path, .detect() is followed by .hpd_notify()
+even when the reported status has not changed. Repeating either path must
+not acquire a second persistent plug vote. Keep the temporary resume checks
+and process HPD high even after detection: otherwise an initial detect can
+leave a zero sink count and no EDID. Keep eDP's panel path unchanged.
+
+Offline accounting comparison, NOT for boot. This does not synchronize
+stream teardown with HPD, balance PHY users or fix a failed modeset.
+
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -434,7 +434,14 @@
+ 			dp->msm_dp_display.connector_type,
+ 			dp->link->sink_count);
+ 
+-	dp->plugged = true;
++	/*
++	 * Detect and HPD can both reach here for a single external DPRX.
++	 * Still process HPD high: detection alone did not populate the EDID.
++	 */
++	if (dp->plugged && !dp->msm_dp_display.is_edp)
++		pm_runtime_put_sync(&pdev->dev);
++	else
++		dp->plugged = true;
+ 
+ 	return ret;
+ };
+@@ -930,6 +937,7 @@
+ 	struct msm_dp_display_private *priv;
+ 	u8 dpcd[DP_RECEIVER_CAP_SIZE];
+ 	struct drm_dp_desc desc;
++	bool dprx = false;
+ 	bool phy_deinit;
+ 	int ret;
+ 
+@@ -952,26 +960,23 @@
+ 	DRM_DEBUG_DP("aux link status: %x\n", ret);
+ 	if (!priv->plugged && !ret) {
+ 		DRM_DEBUG_DP("aux not connected\n");
+-		priv->plugged = false;
+ 		goto end;
+ 	}
+ 
+ 	ret = drm_dp_read_dpcd_caps(priv->aux, dpcd);
+ 	if (ret) {
+ 		DRM_DEBUG_DP("failed to read caps\n");
+-		priv->plugged = false;
+ 		goto end;
+ 	}
+ 
+ 	ret = drm_dp_read_desc(priv->aux, &desc, drm_dp_is_branch(dpcd));
+ 	if (ret) {
+ 		DRM_DEBUG_DP("failed to read desc\n");
+-		priv->plugged = false;
+ 		goto end;
+ 	}
+ 
+ 	status = connector_status_connected;
+-	priv->plugged = true;
++	dprx = true;
+ 
+ 	if (drm_dp_read_sink_count_cap(connector, dpcd, &desc)) {
+ 		int sink_count = drm_dp_read_sink_count(priv->aux);
+@@ -983,18 +988,20 @@
+ 	}
+ 
+ end:
+-	/*
+-	 * If we detected the DPRX, leave the controller on so that it doesn't
+-	 * lose the state.
+-	 */
+-	if (!priv->plugged) {
+-		if (phy_deinit) {
+-			msm_dp_aux_enable_xfers(priv->aux, false);
+-			msm_dp_display_host_phy_exit(priv);
+-		}
++	if (!dprx && phy_deinit) {
++		msm_dp_aux_enable_xfers(priv->aux, false);
++		msm_dp_display_host_phy_exit(priv);
++	}
+ 
++	/*
++	 * Transfer only the first successful get to the plug lifetime.
++	 * A failed re-detect must not forget the existing owner before
++	 * the connector helper sends the disconnect notification.
++	 */
++	if (dprx && !priv->plugged)
++		priv->plugged = true;
++	else
+ 		pm_runtime_put_sync(&dp->pdev->dev);
+-	}
+ 
+ 	return status;
+ }
