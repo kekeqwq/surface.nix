@@ -629,6 +629,7 @@
       });
       touchRetryChecks = pkgs.callPackage ./pkgs/denali-touch-retry-check.nix {
         kernel = mainlineDailyKernel;
+        panelDtbs = mkPanelDtbs nativeQceIceThermalDtbs;
         inherit touchPanelRetry touchPen;
       };
       penIptsd = pkgs.callPackage ./pkgs/denali-pen-iptsd.nix { };

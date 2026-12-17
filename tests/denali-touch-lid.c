@@ -1,99 +1,147 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Extend the worker replay with one synthetic gpio-keys source. RCU, lists,
- * locks and registration are single-threaded boundaries, not a kernel. */
-#include <assert.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <string.h>
-
+/* Clock, timer delivery, RCU, hardware and PM ordering are synthetic. Run
+ * the extracted input-core functions and finger driver, never a device. */
 #define TEST_LID 1
-#define BITS_PER_LONG 64
-#define BUS_HOST 0x19
-#define BIT_MASK(bit) (1UL << (bit))
-typedef uint16_t __u16;
-typedef int32_t __s32;
-typedef unsigned long kernel_ulong_t;
-struct input_handle;
-struct input_dev;
-struct list_head { struct input_handle *only; };
-#include "input-types.h"
+#include "input-shim.h"
 
-struct device_node { const char *path, *compatible; };
-struct device { struct device *parent; struct device_node *of_node; bool platform; };
-struct input_dev {
-	struct device dev;
-	struct input_device_id id;
-	unsigned long evbit[1], swbit[1], sw[1];
-	unsigned long keybit[1], relbit[1], absbit[1], mscbit[1], ledbit[1];
-	unsigned long sndbit[1], ffbit[1], propbit[1];
-	bool going_away, event_lock, ready, inhibited, grab, poller;
-	int users;
-	void (*close)(struct input_dev *);
-};
 enum g6ts_pm_mode { G6TS_PM_OFF, G6TS_PM_SLEEP, G6TS_PM_LEGACY };
-static bool oled, x1, fail_register, fail_handle;
-static unsigned syncs;
-#define dev_is_platform(p) ((p)->platform)
-#define of_device_is_compatible(node, compat) (!strcmp((node)->compatible, compat))
-#define of_node_full_name(node) ((node)->path)
-#define of_machine_is_compatible(s) (!strcmp(s, "microsoft,denali-oled") ? oled : !strcmp(s, "qcom,x1e80100") && x1)
-#define READ_ONCE(x) (x)
-#define rcu_access_pointer(x) (x)
-#define test_bit(n, bits) ((bits)[0] & BIT_MASK(n))
-/* Only word zero of each synthetic bitmap can be nonzero. */
-#define bitmap_subset(a, b, n) (!((a)[0] & ~(b)[0]))
-#define list_empty(h) (!(h)->only)
-#define list_for_each_entry_rcu(it, h, node) for ((it) = (h)->only; it; (it) = NULL)
-#define guard(kind) mock_guard
-#define mock_guard(...) ((void)0)
-#define scoped_cond_guard(...) if (true)
-#define scoped_guard(...) if (true)
-#define synchronize_rcu() (syncs++)
-#define input_start_device(dev) (assert(false), -1)
-#define input_dev_toggle(dev, on) assert(false)
-#define input_dev_poller_stop(p) assert(false)
-#define __input_release_device(h) ((void)0)
-#define spin_lock_irqsave(lock, flags) do { local_irq_save(flags); spin_lock(lock); } while (0)
-#define spin_unlock_irqrestore(lock, flags) do { spin_unlock(lock); local_irq_restore(flags); } while (0)
+struct timer_list {
+	void (*run)(struct timer_list *);
+	bool pending;
+	unsigned long expires;
+	unsigned arms, drains;
+};
+static unsigned long jiffies;
+#define timer_container_of(var, timer, field) container_of(timer, typeof(*var), field)
+#define timer_setup(timer, fn, flags) ((timer)->run = (fn))
 
-static int input_register_handler(struct input_handler *handler)
+static void mod_timer(struct timer_list *t, unsigned long expires)
 {
-	assert(handler->event && !handler->events && !handler->filter && handler->passive_observer);
-	return fail_register ? -1 : 0;
+	assert(t->run && !t->pending && irq_disabled && expires == jiffies + 60000);
+	t->arms++;
+	t->pending = true;
+	t->expires = expires;
 }
 
-static int input_register_handle(struct input_handle *handle)
+static void timer_delete(struct timer_list *t)
 {
-	assert(!handle->open && list_empty(&handle->handler->h_list));
-	if (fail_handle)
-		return -1;
-	handle->handler->h_list.only = handle;
-	return 0;
+	assert(t->run && irq_disabled);
+	t->pending = false;
 }
 
-static void input_unregister_handle(struct input_handle *handle)
+static void timer_delete_sync(struct timer_list *t)
 {
-	assert(handle->handler->h_list.only == handle && !handle->open);
-	handle->handler->h_list.only = NULL;
-	synchronize_rcu();
+	assert(t->run && !irq_disabled);
+	t->drains++;
+	t->pending = false;
+}
+
+static void timer_shutdown_sync(struct timer_list *t)
+{
+	timer_delete_sync(t);
+	t->run = NULL;
 }
 
 #include "replay.c"
 
-static struct device_node node = { "/gpio-keys", "gpio-keys" };
+/* PM, teardown and pre-HEAT IRQ paths use the same worker. */
+#undef dev_warn
+#define dev_warn(...) ((void)0)
+typedef uint64_t u64;
+typedef int irqreturn_t;
+struct spi_device { struct g6ts *ts; };
+static struct device controller;
+static bool masked;
+static int power_error, read_error;
+#define g6ts_pm_sleep_mode "off"
+#define spi_get_drvdata(spi) ((spi)->ts)
+#define dev_get_drvdata(dev) ((dev)->ts)
+#define ktime_get_ns() 0ULL
+#define div_u64(n, d) ((n) / (d))
+#define atomic64_read(p) (*(p))
+#define WRITE_ONCE(x, v) ((x) = (v))
+#define disable_irq(n) do { assert(!masked); masked = true; } while (0)
+#define enable_irq(n) do { assert(masked); masked = false; } while (0)
+#define g6ts_hidspi_set_power_locked(ts, mode) (assert((ts)->io_lock), 0)
+#define g6ts_power_on(ts) (assert(false), -1)
+#define g6ts_power_off(ts) power_error
+#define g6ts_has_unread_response(ts) true
+#define g6ts_dma_read_response(ts) (assert((ts)->io_lock), read_error)
+#define RESET_RESPONSE 1
+#define IRQ_HANDLED 1
+
+static void cancel_delayed_work_sync(struct delayed_work *work)
+{
+	struct g6ts *ts = container_of(work, struct g6ts, recovery_work);
+	assert(masked && !ts->io_lock && !ts->panel_lock && ts->panel.paused);
+	assert(!ts->lid_timer.pending && (!ts->lid_registered || ts->lid_timer.drains));
+	if (queued(ts))
+		dequeue(ts);
+}
+
+static void input_unregister_handler(struct input_handler *h)
+{
+	struct g6ts *ts = h->private;
+	assert(!ts->lid_timer.run && ts->stopping && masked && !ts->io_lock && !queued(ts));
+	if (!list_empty(&h->h_list))
+		h->disconnect(h->h_list.first);
+	assert(list_empty(&h->h_list) && !queued(ts));
+}
+#include "lifecycle.h"
+
+static struct device_node node = { .full_name = "gpio-keys", .compatible = "gpio-keys" };
+static struct device_node nested = { .full_name = "gpio-keys", .compatible = "gpio-keys" };
 static struct device platform = { .of_node = &node, .platform = true };
 static struct input_dev keys;
+static struct input_handle consumer;
+static bool closed;
+static unsigned opens, reports;
+
+static void report(bool down)
+{
+	closed = down;
+	input_event(&keys, EV_SW, SW_LID, down);
+	input_event(&keys, EV_SYN, SYN_REPORT, 0);
+	assert(!irq_disabled && !keys.event_lock);
+}
+
+/* Model gpio_keys_open() reporting the switch on a real user's open. */
+static int hardware_open(struct input_dev *dev)
+{
+	opens++;
+	report(closed);
+	return 0;
+}
+
+static void ordinary_event(struct input_handle *h, unsigned type, unsigned code, int value)
+{
+	lockdep_assert_held(&keys.event_lock);
+	if (type == EV_SW && code == SW_LID) {
+		assert(value == closed);
+		reports++;
+	}
+}
 
 static void reset(struct g6ts *ts)
 {
-	*ts = (struct g6ts){ .resume_before_heat = true };
+	static struct input_handler ordinary = { .event = ordinary_event };
+	*ts = (struct g6ts){ 0 };
+	controller.ts = ts;
+	root.child = &node;
+	oled = x1 = closed = true;
+	masked = fail_register = fail_handle = false;
+	power_error = read_error = 0;
+	starts = syncs = opens = reports = jiffies = 0;
+	consumer = (struct input_handle){ .dev = &keys, .handler = &ordinary };
+	input_handle_setup_event_handler(&consumer);
 	keys = (struct input_dev){
-		.dev.parent = &platform, .id.bustype = BUS_HOST, .evbit = { BIT_MASK(EV_SW) },
-		.swbit = { BIT_MASK(SW_LID) }, .sw = { BIT_MASK(SW_LID) }, .users = 1, .ready = true,
+		.dev.parent = &platform, .id.bustype = BUS_HOST, .h_list.first = &consumer,
+		.evbit = { BIT_MASK(EV_SW) | BIT_MASK(EV_KEY) }, .swbit = { BIT_MASK(SW_LID) },
+		.keybit = { [WORD(KEY_VOLUMEDOWN)] = BIT_MASK(KEY_VOLUMEDOWN) },
+		.max_vals = 8, .open = hardware_open,
 	};
-	oled = x1 = true;
-	fail_register = fail_handle = false;
-	starts = syncs = 0;
+	assert(!input_open_device(&consumer));
+	assert(opens == 1 && reports == 1 && keys.users == 1 && keys.ready);
 }
 
 static int connect_keys(struct g6ts *ts)
@@ -101,7 +149,7 @@ static int connect_keys(struct g6ts *ts)
 	const struct input_device_id *id = input_match_device(&ts->lid, &keys);
 	assert(id && ts->lid_registered);
 	int ret = ts->lid.connect(&ts->lid, &keys, id);
-	assert(keys.users == 1 && list_empty(&ts->lid.h_list) == !!ret);
+	assert(keys.users == 1 && opens == 1 && list_empty(&ts->lid.h_list) == !!ret);
 	return ret;
 }
 
@@ -117,13 +165,17 @@ static void check_matching(void)
 		if (mask & 8) keys.swbit[0] |= BIT_MASK(SW_TABLET_MODE);
 		if (mask & 16) keys.dev.parent = NULL;
 		platform.platform = !(mask & 32);
-		platform.of_node = mask & 64 ? NULL : &node;
-		node.path = mask & 128 ? "/other/gpio-keys" : "/gpio-keys";
+		platform.of_node = mask & 64 ? NULL : (mask & 128 ? &nested : &node);
 		node.compatible = mask & 256 ? "other" : "gpio-keys";
 		assert(!!input_match_device(&ts.lid, &keys) == !mask);
+		assert(!root.refs && !node.refs && !nested.refs);
 	}
-	node = (struct device_node){ "/gpio-keys", "gpio-keys" };
+	node.compatible = "gpio-keys";
 	platform = (struct device){ .of_node = &node, .platform = true };
+	reset(&ts);
+	g6ts_lid_register(&ts, G6TS_PM_OFF);
+	root.child = NULL;
+	assert(!input_match_device(&ts.lid, &keys) && !root.refs);
 	for (unsigned mask = 0; mask < 4; mask++)
 		for (int mode = G6TS_PM_OFF; mode <= G6TS_PM_LEGACY; mode++) {
 			reset(&ts);
@@ -134,120 +186,234 @@ static void check_matching(void)
 		}
 }
 
-static void deliver(struct g6ts *ts, unsigned type, unsigned code, int value)
+static void resume(struct g6ts *ts)
 {
-	struct input_value batch[] = { {type, code, value}, {EV_SYN, SYN_REPORT, 0} };
-	struct input_value copy[2];
-	unsigned long flags;
-	memcpy(copy, batch, sizeof(batch));
-	spin_lock_irqsave(&keys.event_lock, flags);
-	if (type == EV_SW && code == SW_LID)
-		keys.sw[0] = value ? BIT_MASK(SW_LID) : 0;
-	if (!keys.grab && !keys.inhibited)
-		assert(input_handle_events_default(&ts->lid_handle, batch, 2) == 2);
-	assert(irq_disabled && !memcmp(batch, copy, sizeof(batch)));
-	spin_unlock_irqrestore(&keys.event_lock, flags);
+	assert(!g6ts_panel_enabled(&ts->follower));
+	assert(!g6ts_suspend(&controller) && !queued(ts) && masked);
+	assert(!g6ts_resume(&controller) && queued(ts) && !masked);
+	assert(ts->resume_before_heat && ts->lid_recovery == ts->lid_registered);
+	assert(ts->recovery_work.delay == 0 && !ts->recovery_fail_streak);
 }
 
 static void two_misses(struct g6ts *ts, enum result first, enum result second)
 {
-	assert(!g6ts_panel_enabled(&ts->follower));
-	assert(schedule_delayed_work(&ts->recovery_work, 0));
+	unsigned prior = starts;
 	dispatch(ts, NONE, first);
-	assert(starts == 1 && queued(ts));
+	assert(starts == prior + 1 && queued(ts));
 	dispatch(ts, NONE, second);
-	assert(starts == 2 && queued(ts));
+	assert(starts == prior + 2 && queued(ts));
+	assert(ts->recovery_work.delay == 500 && !ts->lid_timer.pending);
 }
 
-static void fallback(unsigned reason)
+enum bypass { NO_HANDLER, NO_HANDLE, GOING_AWAY, NO_SOURCE, NO_USERS, GRABBED, OPEN,
+	      COLD_BOOT, OTHER_FIRST, OTHER_SECOND, INHIBITED, RESET, HOST_FAULT, ABORT, BYPASSES };
+
+static void fallback(enum bypass why)
 {
 	struct g6ts ts;
 	reset(&ts);
-	fail_register = reason == 0;
-	fail_handle = reason == 1;
-	keys.going_away = reason == 2;
+	fail_register = why == NO_HANDLER;
+	fail_handle = why == NO_HANDLE;
+	keys.going_away = why == GOING_AWAY;
 	g6ts_lid_register(&ts, G6TS_PM_OFF);
-	if (ts.lid_registered && reason != 3)
+	if (ts.lid_registered && why != NO_SOURCE)
 		assert(!!connect_keys(&ts) == (fail_handle || keys.going_away));
-	if (reason == 4) keys.ready = false;
-	if (reason == 5) keys.grab = true;
-	if (reason == 6) keys.sw[0] = 0;
-	if (reason == 7) ts.resume_before_heat = false;
-	two_misses(&ts, reason == 8 ? OTHER : A1, reason == 9 ? OTHER : A1);
+	if (why == NO_USERS) {
+		input_close_device(&consumer);
+		assert(!keys.users && !keys.ready);
+	}
+	if (why == GRABBED) assert(!input_grab_device(&consumer));
+	if (why == INHIBITED) assert(!input_inhibit_device(&keys) && !keys.ready);
+	if (why == OPEN) report(false);
+	if (why == COLD_BOOT) {
+		assert(!g6ts_panel_enabled(&ts.follower));
+		assert(schedule_delayed_work(&ts.recovery_work, G6TS_RECOVERY_DELAY_MS));
+	} else {
+		resume(&ts);
+	}
+	if (why == RESET || why == HOST_FAULT) {
+		dispatch(&ts, NONE, OK);
+		assert(ts.resume_before_heat && !ts.lid_recovery && !queued(&ts));
+		ts.last_class = RESET_RESPONSE;
+		read_error = why == RESET ? 0 : -EPROTO;
+		assert(g6ts_interrupt_thread(0, &ts) == IRQ_HANDLED);
+		assert(ts.reset_notifications == (why == RESET));
+		assert(ts.host_fault_recoveries == (why == HOST_FAULT));
+		assert(queued(&ts) && ts.recovery_work.delay == 100);
+	}
+	if (why == ABORT) {
+		power_error = -EIO;
+		assert(g6ts_suspend(&controller) == -EIO && !masked && !ts.lid_recovery);
+		assert(queued(&ts) && ts.recovery_work.delay == 100);
+	}
+	two_misses(&ts, why == OTHER_FIRST ? OTHER : A1, why == OTHER_SECOND ? OTHER : A1);
 	dispatch(&ts, NONE, OK);
-	assert(starts == 3 && ts.mode_enabled && !queued(&ts));
+	assert(ts.mode_enabled && !ts.lid_timer.arms && !queued(&ts));
 }
 
-static void held(unsigned reason)
+static void park(struct g6ts *ts)
+{
+	reset(ts);
+	g6ts_lid_register(ts, G6TS_PM_OFF);
+	assert(!connect_keys(ts));
+	assert(ts->lid.connect(&ts->lid, &keys, ts->lid.id_table) == -ENODEV);
+	resume(ts);
+	two_misses(ts, A1, A1);
+	dispatch(ts, BEFORE_BEGIN, OK);
+	assert(starts == 2 && ts->panel.pending && !ts->panel.claimed && !queued(ts));
+	assert(ts->lid_timer.pending && ts->lid_timer.arms == 1);
+	input_event(&keys, EV_KEY, KEY_VOLUMEDOWN, 1);
+	input_event(&keys, EV_KEY, KEY_VOLUMEDOWN, 0);
+	input_event(&keys, EV_SYN, SYN_REPORT, 0);
+	/* Inject a foreign switch code directly into the handler as well. */
+	ts->lid.event(&ts->lid_handle, EV_SW, SW_TABLET_MODE, 0);
+	report(true); /* duplicate state: no EV_SW batch */
+	assert(!queued(ts) && reports == 1);
+}
+
+static void expire(struct g6ts *ts)
+{
+	assert(ts->lid_timer.pending && !irq_disabled);
+	ts->lid_timer.pending = false;
+	jiffies = ts->lid_timer.expires;
+	ts->lid_timer.run(&ts->lid_timer);
+	assert(ts->lid_wait == G6TS_LID_EXPIRED && !irq_disabled);
+}
+
+static bool filter_switch(struct input_handle *h, unsigned type, unsigned code, int value)
+{
+	return type == EV_SW;
+}
+
+enum wake { RECLOSE, BLANK, GRAB, INHIBIT, LOST, RECONNECT, TIMEOUT, BLANK_TIMEOUT,
+	    FILTER, LONG_GRAB, LONG_INHIBIT, LAST_CLOSE, DURING_DISPATCH, WAKES };
+
+static void held(enum wake why)
 {
 	struct g6ts ts;
-	reset(&ts);
-	g6ts_lid_register(&ts, G6TS_PM_OFF);
-	assert(!connect_keys(&ts));
-	assert(ts.lid.connect(&ts.lid, &keys, ts.lid.id_table) == -ENODEV);
-	two_misses(&ts, A1, A1);
-	dispatch(&ts, BEFORE_BEGIN, OK);
-	assert(starts == 2 && ts.panel.pending && !ts.panel.claimed && !queued(&ts));
-	deliver(&ts, EV_KEY, KEY_VOLUMEDOWN, 0);
-	deliver(&ts, EV_SW, SW_TABLET_MODE, 0);
-	deliver(&ts, EV_SW, SW_LID, 1);
-	assert(!queued(&ts));
-	if (reason == 0) {
-		deliver(&ts, EV_SW, SW_LID, 0);
-		deliver(&ts, EV_SW, SW_LID, 1);
-		dispatch(&ts, NONE, OK); /* closed again before dispatch */
-		assert(!queued(&ts) && starts == 2);
-		deliver(&ts, EV_SW, SW_LID, 0);
-	} else if (reason == 1) {
+	park(&ts);
+	switch (why) {
+	case RECLOSE:
+		report(false);
+		report(true);
+		jiffies++;
+		dispatch(&ts, NONE, OK);
+		assert(!queued(&ts) && starts == 2 && ts.lid_timer.expires == 60000);
+		report(false);
+		assert(reports == 4);
+		break;
+	case BLANK:
+	case BLANK_TIMEOUT:
 		assert(!g6ts_panel_disabling(&ts.follower));
-		deliver(&ts, EV_SW, SW_LID, 0);
+		if (why == BLANK) report(false); else expire(&ts);
 		assert(!queued(&ts));
 		assert(!g6ts_panel_enabled(&ts.follower));
-	} else if (reason == 2 || reason == 3) {
-		/* Suppression after parking: no guaranteed progress until .start. */
-		keys.grab = reason == 2;
-		keys.inhibited = reason == 3;
-		deliver(&ts, EV_SW, SW_LID, 0);
-		assert(!queued(&ts));
-		keys.grab = keys.inhibited = false;
-		ts.lid.start(&ts.lid_handle);
-	} else if (reason == 4 || reason == 5) {
-		if (reason == 5)
-			ts.lid_handle.open = 0; /* input_disconnect_device */
+		break;
+	case GRAB:
+	case LONG_GRAB:
+		assert(!input_grab_device(&consumer));
+		report(false);
+		assert(!queued(&ts) && !test_bit(SW_LID, keys.sw) && reports == 2);
+		if (why == GRAB) input_release_device(&consumer); else expire(&ts);
+		break;
+	case INHIBIT:
+	case LONG_INHIBIT:
+		assert(!input_inhibit_device(&keys));
+		report(false);
+		assert(!queued(&ts) && test_bit(SW_LID, keys.sw) && reports == 1);
+		if (why == INHIBIT) {
+			assert(!input_uninhibit_device(&keys));
+			assert(opens == 2 && reports == 2 && !test_bit(SW_LID, keys.sw));
+		} else {
+			expire(&ts);
+		}
+		break;
+	case LOST:
+	case RECONNECT:
+		if (why == RECONNECT) input_disconnect_device(&keys);
 		ts.lid.disconnect(&ts.lid_handle);
 		assert(syncs && queued(&ts) && keys.users == 1);
-		if (reason == 5) {
+		if (why == RECONNECT) {
+			/* Replace the synthetic source at the same address after RCU drain. */
+			keys.going_away = false;
+			consumer.open = 1;
 			assert(!connect_keys(&ts));
 			dispatch(&ts, NONE, OK);
 			assert(!queued(&ts) && starts == 2);
-			deliver(&ts, EV_SW, SW_LID, 0);
+			report(false);
 		}
-	} else {
-		g6ts_panel_pause(&ts, true);
-		deliver(&ts, EV_SW, SW_LID, 0);
-		ts.lid.disconnect(&ts.lid_handle);
-		pulse(&ts);
-		assert(!queued(&ts) && !ts.panel.pending && starts == 2);
-		return;
+		break;
+	case FILTER: {
+		struct input_handler h = { .filter = filter_switch };
+		struct input_handle f = { .handler = &h, .open = 1, .d_node = keys.h_list };
+		input_handle_setup_event_handler(&f);
+		keys.h_list.first = &f;
+		report(false);
+		keys.h_list = f.d_node;
+		report(false); /* bitmap already changed; no second notification */
+		assert(!queued(&ts) && !test_bit(SW_LID, keys.sw) && reports == 1);
+		expire(&ts);
+		break;
+	}
+	case LAST_CLOSE:
+		input_close_device(&consumer);
+		assert(!keys.ready && !keys.users && !queued(&ts));
+		expire(&ts);
+		break;
+	case TIMEOUT:
+		expire(&ts); /* source still says closed */
+		break;
+	case DURING_DISPATCH:
+		report(false);
+		report(true);
+		break;
+	default:
+		assert(false);
 	}
 	assert(queued(&ts) && ts.recovery_work.delay == 500);
 	dequeue(&ts);
-	if (!list_empty(&ts.lid.h_list))
-		ts.lid.start(&ts.lid_handle); /* cannot claim a dequeued retry */
+	if (why == DURING_DISPATCH) expire(&ts);
+	if (!list_empty(&ts.lid.h_list)) ts.lid.start(&ts.lid_handle);
 	edge = NONE;
-	result = reason == 1 ? A1 : OK;
+	result = why == BLANK || why == TIMEOUT ? A1 : OK;
 	g6ts_recovery_work(&ts.recovery_work.work);
 	pulse(&ts);
 	assert(starts == 3 && !queued(&ts) && !ts.panel.pending);
 	assert(ts.mode_enabled == (result == OK));
+	assert(ts.lid_timer.arms == 1 && !ts.lid_timer.pending && ts.lid_wait == G6TS_LID_IDLE);
+}
+
+static void teardown(bool remove, bool open)
+{
+	struct g6ts ts;
+	struct spi_device spi = { .ts = &ts };
+	park(&ts);
+	if (open) report(false);
+	assert(queued(&ts) == open && ts.lid_timer.pending);
+	if (remove) {
+		g6ts_remove(&spi);
+		assert(!ts.lid_timer.run && list_empty(&ts.lid.h_list) && keys.users == 1);
+	} else {
+		assert(!g6ts_suspend(&controller));
+		report(false);
+		assert(ts.lid_timer.run && !ts.lid_recovery);
+	}
+	pulse(&ts);
+	assert(masked && ts.lid_timer.drains == 2 && !ts.lid_timer.pending);
+	assert(!queued(&ts) && !ts.panel.pending && starts == 2);
+	if (!remove) {
+		assert(!g6ts_resume(&controller));
+		dispatch(&ts, NONE, OK);
+		assert(starts == 3 && ts.mode_enabled && !queued(&ts));
+	}
 }
 
 static void lid_cases(void)
 {
 	check_matching();
-	for (unsigned i = 0; i < 10; i++)
-		fallback(i);
-	for (unsigned i = 0; i < 7; i++)
-		held(i);
-	puts("A1 lid: 512 source masks, 12 mode/board gates, 10 fallbacks and 7 held paths");
+	for (int i = 0; i < BYPASSES; i++) fallback(i);
+	for (int i = 0; i < WAKES; i++) held(i);
+	for (int i = 0; i < 4; i++) teardown(i & 1, i & 2);
+	printf("A1 lid: 512 source masks, 12 board/mode gates, %d bypasses, %d held paths, 4 drains\n",
+	       BYPASSES, WAKES);
 }

@@ -1,15 +1,38 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Check-only companion to the panel gate. A notification is a hint to
  * recheck an existing retry, never a reason to create one. */
+#define G6TS_LID_GRACE_MS	60000U
+
+static void g6ts_lid_retry_locked(struct g6ts *ts)
+{
+	lockdep_assert_held(&ts->panel_lock);
+	if (denali_panel_claim(&ts->panel))
+		schedule_delayed_work(&ts->recovery_work,
+				      msecs_to_jiffies(G6TS_RECOVERY_RETRY_MS));
+}
+
 static void g6ts_lid_recheck(struct input_handle *handle)
 {
 	struct g6ts *ts = handle->handler->private;
 	unsigned long flags;
 
 	spin_lock_irqsave(&ts->panel_lock, flags);
-	if (denali_panel_claim(&ts->panel))
-		schedule_delayed_work(&ts->recovery_work,
-				      msecs_to_jiffies(G6TS_RECOVERY_RETRY_MS));
+	g6ts_lid_retry_locked(ts);
+	spin_unlock_irqrestore(&ts->panel_lock, flags);
+}
+
+/* A filtered open, a lost GPIO report or a grab can outlive the hold.
+ * Allow one grace interval. Expiry cannot override a blank display. */
+static void g6ts_lid_expire(struct timer_list *timer)
+{
+	struct g6ts *ts = timer_container_of(ts, timer, lid_timer);
+	unsigned long flags;
+
+	spin_lock_irqsave(&ts->panel_lock, flags);
+	if (ts->lid_wait == G6TS_LID_HELD) {
+		ts->lid_wait = G6TS_LID_EXPIRED;
+		g6ts_lid_retry_locked(ts);
+	}
 	spin_unlock_irqrestore(&ts->panel_lock, flags);
 }
 
@@ -36,7 +59,13 @@ static int g6ts_lid_hold(struct input_handle *handle, void *data)
 	if (READ_ONCE(handle->open) > 0 && dev->ready &&
 	    !rcu_access_pointer(dev->grab) && test_bit(SW_LID, dev->sw)) {
 		spin_lock(&ts->panel_lock);
-		if (ts->panel.pending && !ts->panel.paused) {
+		if (ts->panel.pending && !ts->panel.paused &&
+		    ts->lid_wait != G6TS_LID_EXPIRED) {
+			if (ts->panel.enabled && ts->lid_wait == G6TS_LID_IDLE) {
+				ts->lid_wait = G6TS_LID_HELD;
+				mod_timer(&ts->lid_timer,
+					  jiffies + msecs_to_jiffies(G6TS_LID_GRACE_MS));
+			}
 			ts->panel.claimed = false;
 			hold = true;
 		}
@@ -60,11 +89,18 @@ static const struct input_device_id g6ts_lid_ids[] = {
 static bool g6ts_lid_match(struct input_handler *handler, struct input_dev *dev)
 {
 	struct device *parent = dev->dev.parent;
+	struct device_node *keys;
+	bool match;
 
-	return parent && dev_is_platform(parent) && parent->of_node &&
-	       of_device_is_compatible(parent->of_node, "gpio-keys") &&
-	       !strcmp(of_node_full_name(parent->of_node), "/gpio-keys") &&
-	       !test_bit(SW_TABLET_MODE, dev->swbit);
+	if (!parent || !dev_is_platform(parent) || !parent->of_node ||
+	    test_bit(SW_TABLET_MODE, dev->swbit))
+		return false;
+
+	/* A modern FDT's full_name is a component, not an absolute path. */
+	keys = of_find_node_by_path("/gpio-keys");
+	match = keys == parent->of_node && of_device_is_compatible(keys, "gpio-keys");
+	of_node_put(keys);
+	return match;
 }
 
 static int g6ts_lid_connect(struct input_handler *handler, struct input_dev *dev,
@@ -107,6 +143,7 @@ static void g6ts_lid_register(struct g6ts *ts, enum g6ts_pm_mode mode)
 	    !of_machine_is_compatible("qcom,x1e80100"))
 		return;
 
+	timer_setup(&ts->lid_timer, g6ts_lid_expire, 0);
 	ts->lid = (struct input_handler) {
 		.private = ts,
 		.name = "denali-a1-recheck",

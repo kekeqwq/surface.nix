@@ -19,7 +19,16 @@ struct g6ts {
 #ifdef TEST_LID
 	struct input_handler lid;
 	struct input_handle lid_handle;
-	bool lid_registered, lid_eligible;
+	bool lid_registered, lid_recovery;
+	struct timer_list lid_timer;
+	enum { G6TS_LID_IDLE, G6TS_LID_HELD, G6TS_LID_EXPIRED } lid_wait;
+	bool suspended_in_sleep, awaiting_ready_heat;
+	unsigned pm_warm_wakes, pm_cold_fallbacks, pm_last_wake_us;
+	unsigned pm_sleep_acks, pm_sleep_fallbacks, pm_off_acks;
+	unsigned handled_interrupt_edges, interrupt_edges, interrupt_irq;
+	unsigned irq_protocol_errors, irq_transport_errors, host_fault_recoveries;
+	unsigned reset_notifications, cadence_single_response_irqs;
+	int last_class, last_host_fault;
 #endif
 	bool io_lock, panel_lock, stopping, mode_enabled;
 	bool fatal_transport_error, resume_before_heat, a1_no_first_reply;

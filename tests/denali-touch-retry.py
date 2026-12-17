@@ -14,12 +14,14 @@ HASHES = {
     API: '35606686a0a0acb1a36b05174c215ac9195e20bd0fd047c5ad5284bec0effcd6',
 }
 TOUCH = '8d8a393db31a321848c2acc42ad3b21f66f31f1c07ad2526a6cf8c39a3d1c59b'
-LID = '7231cb5ecab8962b617c4a78a91029f9945a52e1772dc160caf352e6b58d2a4f'
+LID = '8cdce6b89e79d658873c47238d92038acf35073bd529188155f1c26e75ffad7a'
 INPUT = {
     'drivers/input/input.c': 'f68821ecc4c7d71ff7431d9a6f1e6418d5b76a4a23420a80984a68775ba34f77',
     'include/linux/input.h': 'e1dc0c674056438e33bc55b9701ae9fc7624f3193ced280d2c36a1fa2980d3bf',
     'include/linux/device-id/input.h': 'e4d6c1e4f15a4f533c345c07a189749c025918bd707773c800e6736415f51157',
     'include/uapi/linux/input-event-codes.h': 'c51a642306313045e83b853c729902eadf50856c3af5e260bbfc762e54e798ae',
+    'drivers/of/base.c': 'dfdd57270d1d5a5e4a57d55674b35a4f4051c8553b782ca776235acc44d8e4e1',
+    'include/linux/of.h': '945f42ee378ec738c948f9164bc9aca5ac0a7b83fd9a71e31b5591b2964dcf66',
 }
 
 
@@ -31,7 +33,7 @@ def source(path, digest):
 
 
 def function(data, name):
-    kind = r'(?:(?:bool|int|unsigned int|void) |const struct input_device_id \*)'
+    kind = r'(?:(?:bool|int|unsigned int|void|irqreturn_t) |const struct input_device_id \*|struct device_node \*)'
     match = re.search(rf'^(?:static )?(?:inline )?{kind}{name}\([^;{{]+\n\{{', data, re.MULTILINE)
     if not match:
         raise ValueError(f'missing {name}')
@@ -39,15 +41,32 @@ def function(data, name):
 
 
 def input_helpers(kernel, root):
-    core, header, ids, codes = (source(kernel / path, digest) for path, digest in INPUT.items())
+    core, header, ids, codes, tree, of = (source(kernel / path, digest) for path, digest in INPUT.items())
     types = [ids, codes]
     for name in ('input_value', 'input_handler', 'input_handle'):
         start = header.index(f'struct {name} {{')
         types.append(header[start:header.index('\n};', start) + 3])
     (root / 'input-types.h').write_text('\n'.join(types) + '\n')
-    names = ('input_match_device_id', 'input_match_device', 'input_open_device', 'input_close_device',
-             'input_handler_for_each_handle', 'input_handle_events_default')
-    return '\n\n'.join(function(core, name) for name in names)
+    names = (
+        'input_match_device_id', 'input_match_device', 'input_start_device',
+        'input_grab_device', '__input_release_device', 'input_release_device', 'input_open_device', 'input_close_device',
+        'input_handler_for_each_handle', 'input_handle_events_default', 'input_handle_events_filter',
+        'input_handle_events_null', 'input_handle_setup_event_handler', 'is_event_supported',
+        'input_pass_values', 'input_get_disposition', 'input_event_dispose', 'input_handle_event',
+        'input_event', 'input_inhibit_device', 'input_uninhibit_device', 'input_disconnect_device',
+    )
+    flags = core[core.index('#define INPUT_IGNORE_EVENT'):core.index('static int input_handle_abs_event')]
+    sync = next(line for line in core.splitlines() if line.startswith('static const struct input_value input_value_sync'))
+    children = tree[tree.index('#define __for_each_child_of_node('):]
+    return '\n\n'.join([
+        flags, sync, *(function(core, name) for name in names),
+        function(tree, '__of_get_next_child'), children[:children.index('\n\n')],
+        # rc4 compares strlen() with int len in this helper.
+        '#pragma GCC diagnostic push', '#pragma GCC diagnostic ignored "-Wsign-compare"',
+        function(tree, '__of_find_node_by_path'), '#pragma GCC diagnostic pop',
+        function(tree, '__of_find_node_by_full_path'),
+        function(of, 'of_find_node_by_path'),
+    ])
 
 
 def extract(queue, api, touch, helpers=None):
@@ -69,7 +88,7 @@ def extract(queue, api, touch, helpers=None):
         yield function(touch, name)
 
 
-def run(kernel, touch, control, candidate, fixture, lid_cases=None):
+def run(kernel, touch, control, candidate, fixture, lid_cases=None, input_shim=None):
     queue, api = (source(kernel / path, HASHES[path]) for path in (QUEUE, API))
     code = source(touch, LID if lid_cases else TOUCH)
     with tempfile.TemporaryDirectory() as temp:
@@ -80,6 +99,10 @@ def run(kernel, touch, control, candidate, fixture, lid_cases=None):
             helpers = input_helpers(kernel, root)
             (root / 'denali-lid-retry.h').write_bytes((touch.parent / 'denali-lid-retry.h').read_bytes())
             (root / 'replay.c').write_bytes(fixture.read_bytes())
+            (root / 'input-shim.h').write_bytes(input_shim.read_bytes())
+            lifecycle = ('g6ts_parse_pm_mode', 'g6ts_note_panel_reset_locked', 'g6ts_note_host_fault_locked',
+                         'g6ts_interrupt_thread', 'g6ts_suspend', 'g6ts_resume', 'g6ts_remove')
+            (root / 'lifecycle.h').write_text('\n\n'.join(function(code, name) for name in lifecycle) + '\n')
             fixture = lid_cases
             variants = [(1, candidate)]
         (root / 'under-test.h').write_text('\n\n'.join(extract(queue, api, code, helpers)) + '\n')

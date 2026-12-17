@@ -1,8 +1,10 @@
 # Offline comparison only. Exercise the existing panel follower and worker;
 # keep intermediate .ko files out of the result and all boot selections.
 {
+  dtc,
   kernel,
   lib,
+  panelDtbs,
   python3,
   runCommand,
   touchPanelRetry,
@@ -16,9 +18,9 @@ let
       lid = variant == "lid";
       lidHash =
         if name == "finger" then
-          "7231cb5ecab8962b617c4a78a91029f9945a52e1772dc160caf352e6b58d2a4f"
+          "8cdce6b89e79d658873c47238d92038acf35073bd529188155f1c26e75ffad7a"
         else
-          "8efe71814bd652c5038bed3a3bb6718ec4811c87c599f06e5ee952c93fc890e0";
+          "33e86eef540f763dca70777dd2a9049f1a1c4dc8cfeff01f264d73a1afb46174";
     in
     module.overrideAttrs (old: {
       pname = "denali-retry-${name}-${variant}";
@@ -41,7 +43,15 @@ let
           patch -p1 --batch --forward --fuzz=0 < ${./patches/denali-mshw0485-lid-retry.patch}
           cp ${./denali-lid-retry.h} denali-lid-retry.h
           echo '${lidHash}  mshw0485_touch.c' | sha256sum -c -
-          echo '117d547506e73781b1d85770b16ee9742ffad0d0c657c9f8ec3b68dd2fb8b0b8  denali-lid-retry.h' | sha256sum -c -
+          echo 'ee94165ac4925e6c89fcd8f389fd34cdb11a22f6541a9843db3d02d25b652ade  denali-lid-retry.h' | sha256sum -c -
+          dtb=${panelDtbs}/qcom/x1e80100-microsoft-denali-oled.dtb
+          echo "587d1a856358e562c262141da016bcf0cf2d0bb1c01c1eee363b83065e08c379  $dtb" | sha256sum -c -
+          fdt=${dtc}/bin/fdtget
+          test "$("$fdt" "$dtb" / compatible)" = "microsoft,denali-oled microsoft,denali qcom,x1e80100"
+          "$fdt" -l "$dtb" / | grep -Fx gpio-keys
+          test "$("$fdt" "$dtb" /gpio-keys compatible)" = gpio-keys
+          test "$("$fdt" -t u "$dtb" /gpio-keys/switch-lid linux,input-type)" = 5
+          test "$("$fdt" -t u "$dtb" /gpio-keys/switch-lid linux,code)" = 0
         '';
       postBuild = lib.optionalString (name == "finger" && claim) ''
         cc -std=c11 -Wall -Wextra -Werror -UNDEBUG -include stdbool.h \
@@ -49,7 +59,7 @@ let
         ./check
         ${python3}/bin/python3 -IB ${../tests/denali-touch-retry.py} ${kernel.src} \
           mshw0485_touch.c ${./denali-panel-retry.h} denali-panel-retry.h ${../tests/denali-touch-retry.c} \
-          ${lib.optionalString lid ../tests/denali-touch-lid.c}
+          ${lib.optionalString lid "${../tests/denali-touch-lid.c} ${../tests/denali-touch-input.h}"}
       '';
       installPhase = ''
         test -s mshw0485_touch.ko
