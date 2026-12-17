@@ -657,3 +657,45 @@ closure and boundary check in **32 s** (total **546 s**). The built Kconfig
 has **1,740** module-valued symbols versus **4,860** in the previous seed.
 The resulting private UKI passed offline assembly and section verification;
 physical boot validation is a separate step.
+
+## Two queued SSAM teardown fixes, checked on rc4 (2026-12-17)
+
+The Surface aggregator transport shutdown path, `ssh_ptl_shutdown()`, runs on
+suspend and reboot, so a bug there is on the sleep path, not an exotic one.
+linux-next carries two correctness fixes that apply to rc4 with fuzz=0 and
+compile on AArch64:
+
+- **`5a73b420` (use-after-free).** Both drain loops call `ssh_packet_put()`
+  on the loop variable, dropping the reference the queue or pending set held,
+  which can free the packet before the iterator advances. The iterator then
+  reads the list node of the freed packet. `list_for_each_entry_safe()`
+  caches the next pointer first. This is a real bug in stock rc4: lines 1992
+  and 2000 use the unsafe form.
+- **`44bf8111` (wrong completion list).** Pending packets were moved via
+  `pending_node` into `complete_q`, but their `queue_node` may still be in
+  use by the queue for retransmission, so the wrong node was traversed and a
+  packet could be completed twice or freed while still queued. rc4 line 1986
+  shows the wrong target.
+
+A third queued fix in this file set, `56dd7ee4` (propagate `-EPROBE_DEFER`
+from `ssam_irq_setup()`), is **not** included: it only matters when the
+device describes an `ssam_wakeup-int` GPIO, which the Denali DT does not
+(`grep ssam_wakeup-int x1e80100-microsoft-denali*.dts*` is empty), so the
+path is not hit on this board.
+
+No daily patch touches `ssh_packet_layer.c`, so the check is against stock
+rc4. Verification is **check-only**:
+
+- `pkgs/denali-ssam-ptl-upstream.nix` fetches the two patches from
+  linux-next with pinned SRI hashes (`sha256-cttZ7NMifPGre6jv5mLatnjAE7uaDnmYGxpoZy+0alA=`,
+  `sha256-x/CnGEw98Q9MDUHezSArrt1f5kC9aJZgipDt/EfenEY=`).
+- `.#checks.aarch64-linux.denali-ssam-ptl-compile-object` compiles
+  `drivers/platform/surface/aggregator/ssh_packet_layer.o` on AArch64:
+  **43,688 B**, `sha256-AfrkiuR2ncverAx8a8yAdzqbheauWJw7Qed+ex/ib/k=`, ELF
+  aarch64 relocatable. The control (unpatched rc4) is **43,624 B**,
+  `sha256-Mj4NWLc6GGQBunCMdcH9cm2BXmOUKSm0MflbM8BAYnQ=`.
+- The fixed build asserts, on the compiled tree: two
+  `list_for_each_entry_safe(p, n, &complete` sites and zero
+  `list_for_each_entry(p, &complete` sites, plus the pending move targets
+  `complete_p` (1) and never `complete_q` (0). The control asserts the mirror
+  image. Every count was read off the patched source first.
