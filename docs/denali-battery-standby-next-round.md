@@ -4,7 +4,7 @@
 
 **12 月 16 日更新：** [Gen 52 电池夜与整机验收路线](denali-platform-qualification.md)。带 DP-2 和 SanDisk 时，实体键唤醒前连续实睡 9 小时 54 分钟，BAT1 区间均值约 2.00 W。同一 boot 的[裸机短测](denali-platform-qualification.md#12-月-16-日晚裸机筛查)实睡 39 分 32 秒，BAT1 下降 0.310 Wh，读表窗平均 0.457 W，含约 70 秒清醒。不能据此拆算坞或 U 盘的功耗；机主只在这次仅内屏的条件下确认正常、没看到红闪，外接场景未验。下表是早期 ACWake 栈的证据，不代表当前 GMU 绑定和供电状态。
 
-**12 月 17 日更新：** [USB 主控与直连设备分开回放](denali-usb-standby.md)。Gen 52 两轮均有 HS-PHY 告警，带外设那次另有直连设备复位，两轮都没匹配到根 hub 掉电通知。不能从复位反推 VBUS。Gen 55 先验启动，再由机主选两晚独立裸机测量；下面较早的短测和唤醒策略不作为当前操作指令。
+**12 月 17 日更新：** [USB 主控与直连设备分开回放](denali-usb-standby.md)。Gen 52 两轮均有 HS-PHY 告警，带外设那次另有直连设备复位，两轮都没匹配到根 hub 掉电通知。不能从复位反推 VBUS。[Gen 55 已正常启动，八个 PMIC 温区均可读](denali-kernel-config.md#gen-55-boot-verification)。现场回归确认后再由机主选两晚独立裸机测量；下面较早的短测和唤醒策略不作为当前操作指令。
 
 ## 已掌握的证据
 

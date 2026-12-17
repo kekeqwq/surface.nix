@@ -1,6 +1,6 @@
 # Denali OLED 整机适配与验收路线（2026-12-16）
 
-范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。机主在同一 Gen 52 boot 完成了带外设的电池夜和一次裸机短测。两轮之间未更换内核或唤醒策略。之后已依次切换到 [Gen 54](denali-kernel-config.md#gen-54-deployment-2026-12-16) 和 [Gen 55](denali-kernel-config.md#gen-55-deployment-the-adc-gen3-module-and-a-retention-fix-2026-12-17)，未重启；未在实机启用 Iris、笔、参考时钟或新增 GMU 实验。
+范围：Surface Pro 11 **非 5G OLED**，X1E80100（SoC 555）、Adreno X1-85、SDC4195、UEFI `175.449.235`。本文区分本机实测、源码核对和其他机器的报告。机主在同一 Gen 52 boot 完成了带外设的电池夜和一次裸机短测。两轮之间未更换内核或唤醒策略。之后已依次切换到 [Gen 54](denali-kernel-config.md#gen-54-deployment-2026-12-16) 和 [Gen 55](denali-kernel-config.md#gen-55-deployment-the-adc-gen3-module-and-a-retention-fix-2026-12-17)，12 月 17 日机主在场时正常重启到 55，[八个 PMIC 温区均已可读](denali-kernel-config.md#gen-55-boot-verification)；未在实机启用 Iris、笔、参考时钟或新增 GMU 实验。
 
 ## 顺序与完成条件
 
@@ -170,7 +170,9 @@ Gen 52 裸机回执的五次 BAT1 `energy_now` 调用依次耗时 **3.504 / 3.47
 
 12 月 16 日下午同一内核、外电在线，两表都报告 48.400/48.400 Wh，阈值缓存为 `0/0`。X1E 读取属性时虽会请求电池状态，阈值字段却来自驱动缓存；探测初始化调用在本机缺少 `charge_limit_*` NVMEM 引用时不能给出固件设定。[rc4 的两个 setter](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L662-L758)即使传输失败也返回 0。[上游错误传播修复](denali-kernel-config.md#four-queued-qcom_battmgr-fixes-checked-on-rc4-2026-12-17)只通过了编译和对照，未部署，也不提供禁用或回读。
 
-12 月 17 日我在没有验证可逆性的情况下写了阈值。缓存依次为 `0/0 → 75/80 → 50/55 → 50/100 → 95/100`。写 end=0 被钳制为 55，**不能关闭**；两个 setter 发出的请求均为 `enable=1`。最终请求为充至 100%、迟滞 5 个百分点，**不等于已恢复原策略**。接电且显示满电不能证明实际启停点。重启后只读跟进缓存和日常充电行为；即使缓存重置为零，也不能单独判断固件是否持久化。后续电池测量注明[这一历史](../TODO.md#charge-limit-probe-2026-12-17)，不再写入或安装策略。
+12 月 17 日我在没有验证可逆性的情况下写了阈值。缓存依次为 `0/0 → 75/80 → 50/55 → 50/100 → 95/100`。写 end=0 被钳制为 55，**不能关闭**；两个 setter 发出的请求均为 `enable=1`。最终请求为充至 100%、迟滞 5 个百分点，**不等于已恢复原策略**。接电且显示满电不能证明实际启停点。后续电池测量注明[这一历史](../TODO.md#charge-limit-probe-2026-12-17)，不再写入或安装策略。
+
+**20:21（UTC+8）正常重启，Gen 52 → 55。** 重启前缓存 `95/100`，重启后两次只读均为 `0/0`。磁吸接电，重启后 ADP1 和 Qualcomm AC 在线，USB 与无线充电输入离线。BAT1 前后均为 46.680 Wh、100%，状态由重启前 Full 到首次核对 Discharging、复核 Full；Qualcomm 均为 46.213 Wh、98%、Not charging。两表满充量此时均为 46.680 Wh。**这只确认驱动缓存归零，不确认固件已撤销限充。** 仅在自然使用中跟进实际启停，不强制放电。
 
 [Arch 社区的 75–80%](https://github.com/turbineBMW/surface-pro-11-linux/blob/15e590c3c3298dd75a0b79256efa815c15dc0897/rootfs/usr/local/share/doc/sp11-charge-limit/README.md)是主动设置的策略，其[配套补丁](https://github.com/turbineBMW/surface-pro-11-linux/blob/15e590c3c3298dd75a0b79256efa815c15dc0897/kernel/sp11-charge-limit-reliability.patch)修复错误传播、加锁并在服务恢复时重设，不能解释本机是否限充。
 
@@ -197,7 +199,7 @@ sudo -n python3 -IB "$src/scripts/denali-gen55-check.py" &&
 sudo -n python3 -IB "$src/scripts/denali-gen55-night.py"
 ```
 
-核对输出的 PM 成败基数、两表、外电、阈值**缓存**、四项 PCIe 唤醒许可（`pcie_wake`）及 [USB 两条主机链的策略](denali-usb-standby.md#复现和新回执)（`usb_pm`、`pre_suspend_wake`）。接电可核对，但此时的 `bare_preflight_errors_now` 应有未离电提示，不许开始测量。只有运行、当前和选中代一致，Gen 55 的 ADC 与温区检查通过，且阈值、两条 PCIe 路径根端口和端点的唤醒许可、两组 DWC3 / xHCI / 根 hub 的 `control` 与唤醒许可、`gpio-keys` 唤醒许可都可读，才有 `review_code`。这是本机核对用的短摘要，**不是密码、授权或策略恢复证明**。摘要包含 boot ID、系统路径、内核、成败计数、策略、两项缓存、[写入历史](#充电阈值写入记录2026-12-17)和四个脚本的 SHA-256，不含会正常变化的电量、时钟或 `usb_runtime_status`。重启、另一次挂起、脚本或策略变化后必须重查。
+核对输出的 PM 成败基数、两表、外电、阈值**缓存**、两台外接 DP 控制器的 `dp_control`、四项 PCIe 唤醒许可（`pcie_wake`）及 [USB 两条主机链的策略](denali-usb-standby.md#复现和新回执)（`usb_pm`、`pre_suspend_wake`）。接电可核对，但此时的 `bare_preflight_errors_now` 应有未离电提示，不许开始测量。只有运行、当前和选中代一致，Gen 55 的 ADC 与温区检查通过，且阈值、两条 PCIe 路径根端口和端点的唤醒许可、两组 DWC3 / xHCI / 根 hub 的 `control` 与唤醒许可、`gpio-keys` 唤醒许可以及两台外接 DP 控制器的 `power/control` 都可读，才有 `review_code`。这是本机核对用的短摘要，**不是密码、授权或策略恢复证明**。摘要包含 boot ID、系统路径、内核、成败计数、策略、两项缓存、[写入历史](#充电阈值写入记录2026-12-17)和四个脚本的 SHA-256，不含会正常变化的电量、时钟、USB / DP 运行状态或累计时间。重启、另一次挂起、脚本或策略变化后必须重查。
 
 **下一条只供机主当晚在 Surface 本机交互终端手动执行**。不要通过 SSH、定时器或粘贴整段流程提前启动。保存工作，按上述要求拔线，保持键盘姿态。示例 `open` 是打开使用；键盘反折用 `folded`，已取下用 `detached`，这是人工声明，不是传感器推断。
 
@@ -227,7 +229,7 @@ sudo -n python3 -IB "$src/scripts/denali-apss-window.py" "$receipt"
 sudo -n python3 -IB "$src/scripts/denali-gen55-night.py" --compare "$earlier" "$later"
 ```
 
-- 每份先独立验证。要求同一系统、同一组脚本摘要、键盘声明、两项限充缓存、裸机拓扑和政策。只有两个 DWC3 父设备及 `gpio-keys` 的睡前唤醒许可可跨轮不同：挂起服务会重设这三项，要求三项均可读，且每次首样和随访均已禁用。xHCI 和根 hub 的唤醒许可、节点归属及八个 `control` 都要稳定。运行状态只作诊断，明确的 `error` 转单轮复查。[PCIe 四项](denali-resume-timeline.md#wlan-超时能反推出什么)不适用此例外：必须在五个快照中稳定、两晚相同，不指定 enabled 或 disabled。权限不是实际唤醒源或供电读回。要有起始短按、PMIC 键唤醒证据、APSS 对齐、BAT1 两次读调用间清醒上界 ≤30 s（含 PM 过程），随访不得出现 BAT1 回升或表差超过较小满充量的 2%。只容许 `unpaired:cxsd/aosd/ddr/adsp` 这类非 APSS 驻留缺口，保留标记，不当零。其余标记均转为单轮人工复核。
+- 每份先独立验证。要求同一系统、同一组脚本摘要、键盘声明、两项限充缓存、裸机拓扑和政策。只有两个 DWC3 父设备及 `gpio-keys` 的睡前唤醒许可可跨轮不同：挂起服务会重设这三项，要求三项均可读，且每次首样和随访均已禁用。xHCI 和根 hub 的唤醒许可、节点归属及八个 `control` 都要稳定。两台外接 DP 控制器的 `control` 在五个快照和两晚之间也须相同。运行状态只作诊断，明确的 `error` 转单轮复查。`dp_awake` 只对静置分钟、首样至 +30 s、+30 至 +60 s 分段，缺数据保留未知，不跨睡眠相减，不换算瓦数。[PCIe 四项](denali-resume-timeline.md#wlan-超时能反推出什么)不适用此例外：必须在五个快照中稳定、两晚相同，不指定 enabled 或 disabled。权限不是实际唤醒源或供电读回。要有起始短按、PMIC 键唤醒证据、APSS 对齐、BAT1 两次读调用间清醒上界 ≤30 s（含 PM 过程），随访不得出现 BAT1 回升或表差超过较小满充量的 2%。只容许 `unpaired:cxsd/aosd/ddr/adsp` 这类非 APSS 驻留缺口，保留标记，不当零。其余标记均转为单轮人工复核。
 - 同 boot 时后一轮的静置起点须晚于前一轮 +60 s 的两表读取结束，双时钟和 PM 计数不能回退，成功数不变时不允许有未解释的实睡。改文件名或重排 JSON 不能把一轮变两轮。跨 boot 只核对各自记录和共同条件，不跨启动比较时钟原点。摘要用于找回原件，不证明两次确为不同夜、期间从未插拔或没有人改过记录；还须核对机主记录和恢复表现。
 - 两轮各报 BAT1 原值、读窗均值、清醒边界、首样后的额外掉电、两表差和独立的 Qualcomm 诊断。按各自 OS 实睡秒数 S 算 `budget_uWh = 目标毫瓦 × 1000 × S / 3600`，`remaining_uWh` 是预算减去**整段** BAT1 下降，不扣清醒耗电，不把 +30/+60 s 纳入主窗口，不在两夜间抵消。负数表示这个保守口径超支，不等于纯睡必然超支；非负也不消除电量计误差。`covers_8h` 仅表示该轮实睡是否达到 28,800 s，不外推早醒短窗。没有自动通过结论。
 - [合成反例](../tests/denali-gen55-night.py)：实睡 8 h、清醒 13 s、掉 2.401 Wh，读窗均值略低于 0.30 W，但首档仍**超出 1 mWh**。另一轮掉 2.000 Wh 也不能替它达标。`c3768e5` 在 Surface 串行运行 `denali-gen55-check`（19+20）、`denali-battery-cycle`（86）、`denali-battery-journal`（2）和 `denali-wifi-recovery`（24）共 **151 项**通过。Gen 52 启动、Gen 55 当前的只读核对仍以 2 拒绝。无真机 Gen 55 电池夜数据。
@@ -281,7 +283,7 @@ sudo -n python3 -IB "$src/scripts/denali-gen55-night.py" --compare "$earlier" "$
 
 实机有 POS 平板模式开关、`/dev/fastrpc-adsp`，此前在本地 Linux QRTR 名称表见过 `(service=400, instance=1, node=5)`，对应 SSC；**不是已读到加速度**，也不保证下次启动仍有该服务。MSI 的 `SurfaceUpdate/prosnscfgcrd/` 含 65 个 JSON、`json.lst` 和 `sns_reg_config`。不能靠只装 `iio-sensor-proxy` 或直接接管 DSP 的总线解决。
 
-**先分清本机入口（2026-12-17）。** Gen 52 无普通 IIO 设备。Gen 55 预期新增的 PMIC 温度和电压通道也不是加速度计或环境光传感器。四个 TID=2 的 SAM HID 实例都绑定 `surface_hid`，`045E:09AE/09AF/09B0/09D3` 的报告描述符均不含 Sensor usage page 0x20。`microsoft,denali` 的 `ssam_node_group_sp11` 未列其他机型用的 TID=1 传感器节点 `01:15:01:06:00`。不能据此假定本机 SAM 有该端点，更不能照抄注册表。
+**先分清本机入口（2026-12-17）。** Gen 52 无普通 IIO 设备。Gen 55 实测新增的 PMIC 温度和电压通道也不是加速度计或环境光传感器。四个 TID=2 的 SAM HID 实例都绑定 `surface_hid`，`045E:09AE/09AF/09B0/09D3` 的报告描述符均不含 Sensor usage page 0x20。`microsoft,denali` 的 `ssam_node_group_sp11` 未列其他机型用的 TID=1 传感器节点 `01:15:01:06:00`。不能据此假定本机 SAM 有该端点，更不能照抄注册表。
 
 实际 OLED DTS 包含 `hamoa.dtsi` 和 `x1-microsoft-denali.dtsi`，不是 `x1e80100.dtsi`。rc4 的 [hamoa ADSP](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/arch/arm64/boot/dts/qcom/hamoa.dtsi#L4298-L4352) 使用 `adspslpi_mem`，下有非安全域 FastRPC。没有本机独立 SLPI 节点或直连惯性、光传感器声明；这**不排除** ADSP 的传感器域，也不代表内核不支持其他 SoC 的 SLPI。实机 `QCOM_PD_MAPPER`、`QCOM_FASTRPC`、`QRTR`、`QRTR_SMD` 均为模块；[x1e80100_domains](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/soc/qcom/qcom_pd_mapper.c#L609-L616)包含 `msm/adsp/sensor_pd`，[FastRPC](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/misc/fastrpc.c#L2291-L2293)有 `FASTRPC_IOCTL_INIT_ATTACH_SNS`。文件服务走 FastRPC，传感器客户端通过 QRTR/QMI service 400 请求数据；两者不是同一协议。未 attach 或发起传感器流。
 

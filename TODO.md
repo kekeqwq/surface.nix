@@ -6,12 +6,13 @@
 
 以下是待办，不是自动执行计划。**不提前布防，不自行睡眠、唤醒或重启**。清醒时的诊断、构建和回放自行推进，免密 sudo 不用开认证页。
 
-- [ ] **机主在场时正常重启到默认 Gen 55，先验收再做电池夜。** 12 月 17 日 [Gen 55 已 switch 成功](docs/denali-kernel-config.md#gen-55-deployment-the-adc-gen3-module-and-a-retention-fix-2026-12-17)，运行中仍是 52。确认 boot ID 改变、启动和当前系统均为 55，现场核对磁盘解锁、ZFS、触控、显示、无线、FullIO 与电源策略。不仅看同名 release。执行 `sudo -n python3 -IB scripts/denali-gen55-check.py`：核对启动代模块、ADC 绑定及 IIO 标签、八个 alarm 的实际绑定和温区读数。另按[限充记录](#charge-limit-probe-2026-12-17)只读跟进。
-- [ ] **保留槽位已满，重启前不再部署。** `flakes` `ac4eafd` 已把上限由 3 提到 4；启动项 55（默认）、54、53、52（运行中）齐全，ESP 剩 458/888 MiB。再部署一代将淘汰 52。重启不增加槽位；验收 55 后也须重新核对已知可用代、独立救援入口与空间，再决定如何保留回退。所查 U 盘的 EFI 为 x86-64，不能当 ARM64 救援。
+- [x] **12 月 17 日机主在场，已正常重启到 [Gen 55](docs/denali-kernel-config.md#gen-55-boot-verification)。** boot ID 已变，启动、当前、选中及默认代均为 55。LUKS2 映射正常、ZFS 健康、系统和用户失败单元均为零；无线已连接，G6 Touch 就绪，内屏与 DP-2 均启用，FullIO keeper 和 holder 运行。仍选 `deep`，挂起计数从新 boot 的 `0/0` 起算。
+- [ ] **机主现场确认。** 记录本次解锁过程、内屏观感、手指点按和滑动、键盘与触控板、扬声器实际出声。服务运行不能替代这些检查。
+- [ ] **保留槽位仍满，下一次部署前重查回退。** `flakes` `ac4eafd` 已把上限由 3 提到 4；启动项 55（默认及运行中）、54、53、52 齐全，ESP 剩 457/888 MiB。再部署一代会淘汰已知可用的 52；先核对独立救援入口、空间和保留方式。所查 U 盘的 EFI 为 x86-64，不能当 ARM64 救援。
 - [ ] **优先：约 8 h 裸机电池夜。** 启动回归正常后，机主选时间、保存工作、移除外电和两口附件，固定键盘姿态；按[Gen 55 本机核对步骤](docs/denali-platform-qualification.md#gen-55-裸机夜先核对再由机主启动)复核电量、双表、拓扑、实际启动与当前系统、PM 基数和限充缓存。不沿用短测的代号或计数。就绪后尽快按实体电源键，次日按键唤醒，保持离电到 +60 s。记录连续性、耗电和各外设恢复，另选一晚[独立复验](docs/denali-platform-qualification.md#两晚独立对照)。每轮按实睡时长单算预算，保留读表时的清醒开销和缓存条件。
 - [ ] **之后按证据选单变量对照。** 如需拆分日用负载，先只恢复原上口坞和 DP-2 dummy，不接 U 盘、Key 或外电，有人值守短测；另轮才单独测存储。记录开盖时内屏首帧，不专门为闪红重复挂起。
 - [ ] **有合格候选才约重启。** 先做原生构建、补丁和模块检查、ESP 空间与旧代/救援入口核对。按需要逐项验证 USB-C 对照与空闲时钟、GPU、笔或 Iris，单轮不混入多个变量。每次由机主配合正常重启、解锁及真机交互；保留已知可用代。构建通过不等于已部署或已通过睡醒回归。
-- [x] **Gen 55 已带 `CONFIG_QCOM_SPMI_ADC5_GEN3=m`，运行验收仍在上方。** 两代 UKI 的 DTB 相同。17 条通道是 16 温度、1 电压；八条有 ADC 依赖的 PMIC 温区才是目标。第九条 `pm8010-thermal` 指向禁用的 `pmic@c`，不应等它出现。当前 51 个热区，其他来源不变时预计 59；数量不替代读数。见[原因与依赖](docs/denali-kernel-config.md#pmic-adc-and-the-eight-deferred-temp-alarms-2026-12-17)。
+- [x] **Gen 55 的 `CONFIG_QCOM_SPMI_ADC5_GEN3=m` 已实机验证。** 两代 UKI 的 DTB 相同。IIO 实见 16 个温度标签、1 个电压标签；八个目标 alarm 全部绑定，延迟探测从 8 降至 0，热区从 51 增至 59，八区均读到温度。`pm8010-thermal` 的父 PMIC 禁用，不是第九个目标。见[原因与依赖](docs/denali-kernel-config.md#pmic-adc-and-the-eight-deferred-temp-alarms-2026-12-17)。
 - [ ] **平台性能档接口受 ACPI 门控（仅编译验证，未部署）。** SAM 设备 `01:03:01:00:01`（`ssam:01:03:01:00:01`）注册但 **UNBOUND**：`surface_platform_profile` 已编译（`CONFIG_SURFACE_PLATFORM_PROFILE=m`）却无法 probe，因为共享的 `platform_profile` 核心仍留在 `drivers/acpi/`，其 `platform_profile_init()` 在 `acpi_disabled`（我们是 DT 启动）时直接返回 `-EOPNOTSUPP`。驱动本身 **0 处 ACPI 调用**，纯粹被 ACPI 耦合卡住。上游 next-20261216 已修（`6990411` 把核心抽到 `drivers/platform/profile/`，加 `7cda56ad` 完成清理），**不在** torvalds v7.4-rc7/master。种子里的 `CONFIG_PLATFORM_PROFILE=m` 在 rc4 上是**死符号**（rc4 只有 `ACPI_PLATFORM_PROFILE`），补丁后变活。已做三个检查（对象编译+对照+diff、kconfig），全部通过，均**未部署**，也不进日用内核。不在 Gen 55；如后续部署，重启后核对 `01:03:01:00:01` 有 driver、出现 `/sys/firmware/acpi/platform_profile` 与 `/sys/class/platform-profile/platform-profile-0/`、性能档可选。这是**用户可见的策略旋钮**，本身不改功耗。见[原因与检查](docs/denali-kernel-config.md#platform-profile-is-blocked-by-the-acpi-core-not-by-the-device-2026-12-17)。
 - [ ] **四个 qcom_battmgr 上游修复已编译验证（未部署）。** 日用内核仍为 stock rc4。`4f9bf356` 修复卸载时的 client 生命周期，`82d5c85e` 给 enable worker 加锁，`1deea85d` 修复负温转换，`ffce9bb7` 让阈值写入失败返回错误。后者不增加关闭或固件读回功能；**不再写阈值**。`cfbb37e6` 有冲突，未纳入。见[修复与检查](docs/denali-kernel-config.md#four-queued-qcom_battmgr-fixes-checked-on-rc4-2026-12-17)。
 - [ ] **两个 SSAM 传输卸载修复已编译验证（未部署）。** `5a73b420` 修复排空循环释放后继续迭代，`44bf8111` 修正待完成列表。`ssh_ptl_shutdown()` 在移除和部分 probe 异常清理中调用，不在普通挂起或重启回调中。Denali 的 SAM 唤醒使用 TLMM 91 的 fwnode IRQ，不需要额外的 GPIO 延迟探测补丁。见[调用链与检查](docs/denali-kernel-config.md#two-queued-ssam-teardown-fixes-checked-on-rc4-2026-12-17)。
@@ -69,11 +70,11 @@ Surface 已正式使用 `deep`，不回退到 `s2idle`，不启用磁盘休眠�
 我在没有先确认回退方法的情况下写了 `qcom-battmgr-bat` 的充电阈值。
 原始缓存 `0/0`；写 end=80 后为 `75/80`，尝试把 end 写回 0 被钳制为
 `50/55`，再写 end=100 得 `50/100`，最后写 start=95 并再次请求 end=100。
-**最后请求和缓存为 `95/100`，不是原样恢复。** 当时接电、两表均报满电
+**最后请求和重启前缓存为 `95/100`，不是原样恢复。** 当时接电、两表均报满电
 46.680 Wh；没有验证实际启停点、与原策略等价性或跨重启持久性。
 
-- [ ] 重启后只读记录 boot、阈值缓存、外电、BAT1 和 Qualcomm 的状态与电量；
-  随后在自然使用和充电过程中另记启停行为。单次满电、缓存为零或数值未变
+- [x] Gen 55 正常重启后只读核对：外电仍在线，驱动缓存从 `95/100` 变为 `0/0`。BAT1 46.680 Wh，Qualcomm 46.213 Wh。**固件是否保留此前请求仍未知。**
+- [ ] 在自然使用和充电过程中另记启停行为。单次满电、缓存为零或数值未变
   都不能证明固件策略。不为验证强制放电或再次写入；电池夜注明这次历史。
 - rc4 两个 setter 都发送 `enable=1`，sysfs 没有禁用操作。探测时会调用
   `qcom_battmgr_charge_control_thresholds_init()`，但本机没有引用

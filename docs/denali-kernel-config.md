@@ -44,7 +44,7 @@ retention fix that had to land first.
 ### The retention hazard this deployment exposed
 
 Three generations existed (`configurationLimit = 3`) and **Gen 52, the
-oldest, is the one currently booted**. Deploying Gen 55 under the old limit
+oldest, was running at the time**. Deploying Gen 55 under the old limit
 would have pruned the UKI of the running system mid-switch, leaving the
 machine booting from a generation whose payload had just been deleted.
 
@@ -75,19 +75,31 @@ entries: 55 (default), 54, 53, 52 (selected)
   `mshw0485-touch`, eDP connected, WLAN connected, ZFS root/home/nix
   mounted (the parent dataset has mountpoint `none`), ALSA card 0 with MultiMedia1 playback and MultiMedia3 capture.
 
-### The ADC fix is verified present but not yet running
+### Gen 55 boot verification
 
-The running system is still Gen 52. Only Gen 55 of the four profiles has
+Before the reboot the system was running Gen 52. Only Gen 55 of the four profiles has
 `qcom-spmi-adc5-gen3.ko.zst`. Check the exact running release **under
 `/run/booted-system/kernel-modules/lib/modules`**, not `/lib/modules`
 (absent here), the switched closure or just `uname -r`.
 
-| Required after the owner reboots | Gen 52, checked Dec 17 |
-| --- | --- |
-| Booted and current systems both resolve to `system-55-link` | booted 52, current 55 |
-| `adc@9000` binds `qcom-spmi-adc5-gen3` and exports eight matching IIO die labels | unbound |
-| All eight `temp-alarm@a00` consumers bind `spmi-temp-alarm` and leave `devices_deferred` | 8 deferred, 0 bound |
-| Eight named PMIC zones each register once and return a temperature | 0/8 |
+On Dec 17 at 20:21 UTC+8 the owner authorized a normal reboot. The boot
+ID changed. The read-only checks below ran from the host's locked
+`surface.nix` input `0566215fcce8c0f24809923959514aa17e1188fe` (diagnostics,
+not a new deployment). The checker returned 0 without notes.
+
+| Check | Before | After |
+| --- | --- | --- |
+| Booted / current / system profile | 52 / 55 / 55 | 55 / 55 / 55; bootloader selected and default 55 |
+| `adc@9000` binding and IIO labels | unbound | `qcom-spmi-adc5-gen3`; 16 temperature and 1 voltage labels, all 8 target die labels matched |
+| `temp-alarm@a00` consumers | 8 deferred, 0 bound | 8 bound to `spmi-temp-alarm`, no deferred devices |
+| Unique PMIC zones with readings | 0/8 of 51 total zones | 8/8 of 59 total zones; first readings 36.535–43.207 °C |
+
+LUKS2 mapping active, ZFS pool healthy and root, home and Nix mounted.
+The OLED and DP-2 were connected and enabled; G6 Touch was ready, WLAN
+up, Bluetooth controller present. Both FullIO services were running.
+System and user failed units: zero. These are boot checks, not a physical
+input, audio or suspend test. The known APM probe timeout for opcode
+`1001021` still appeared once. No new sleep cycle (`deep`, 0/0).
 
 Read-only inspection of the **installed** Gen 52 and 55 entries found each
 UKI's `.system` sidecar matched its profile. Both ARM64 PE `.dtb` sections
@@ -116,8 +128,10 @@ The [checker](../scripts/denali-gen55-check.py) also supports `--json` and
 `--check FILE`. It reads only the relevant PMIC thermal inputs, not raw
 ADC registers. A valid reading is not proof of calibration or trip handling.
 At `17bd775`, [19 synthetic cases](../tests/denali-gen55-check.py) passed
-on AArch64; the live negative control correctly returned 1. A switch is not
-a boot test. Do not generate a fifth deployment while Gen 52 is running.
+on AArch64; the pre-reboot Gen 52 negative control correctly returned 1.
+All four entries (52–55) remained after reboot with 457 MiB free. The next
+generation would evict 52; review fallback retention and independent
+ARM64 recovery before another deployment.
 
 ## Gen 54 deployment (2026-12-16)
 
@@ -397,7 +411,7 @@ The resolved `.config` moves from `65f5e1fc…` to
 (28,552 B, `Machine: AArch64`) so a future drop of the option fails with the
 driver's name instead of an opaque hash mismatch.
 
-**Switched, not boot-tested.** See the [Gen 55 checks](#the-adc-fix-is-verified-present-but-not-yet-running).
+**Boot-tested on the non-5G OLED.** See the [Gen 55 checks](#gen-55-boot-verification).
 The two later [defensive fixes](#two-queued-adc5-gen3-fixes-checked-on-rc4-2026-12-17)
 are **not** part of that deployment.
 
@@ -503,8 +517,9 @@ On X1E80100 the getter requests battery status but returns the **cached**
 `charge_limit_*` NVMEM references it cannot populate the cache from those
 cells. The December 17 probe changed the cache from `0/0` to **`95/100`**,
 not a verified rollback. The response case for `BATTMGR_CHG_CTRL_LIMIT_EN`
-sets `error = 0` without checking actual charging behaviour. Neither cached
-pair establishes firmware policy or persistence. See the
+sets `error = 0` without checking actual charging behaviour. The Gen 55
+boot reset the driver cache to `0/0`. Neither cached pair establishes
+firmware policy or persistence. See the
 [probe record](../TODO.md#charge-limit-probe-2026-12-17); no further writes.
 
 Verification is **check-only**; nothing is spliced into the daily, recovery
