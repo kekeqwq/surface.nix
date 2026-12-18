@@ -242,6 +242,8 @@ Gen 52 裸机回执的五次 BAT1 `energy_now` 调用依次耗时 **3.504 / 3.47
 
 [专用入口](../scripts/denali-gen55-night.py)调用原有[配对采集器](../scripts/denali-battery-cycle.py)，不沿用 Gen 52 私有启动器、计数或脚本。**只在机主正常重启并验收 Gen 55 之后**使用。开始前确认解锁、桌面、存储、音频、无线和触控正常，已备妥回退。脚本不能替代这些验收。另记当前主题、[软件光标](denali-oled-resume-candidate.md#cursor-crossing-while-awake)和[单屏合盖绑定](denali-oled-resume-candidate.md#last-output-blanking-is-a-separate-requirement)是否仍生效，两晚保持一致。核对码不覆盖 Niri 会话的临时重载。
 
+12 月 18 日 `flakes` `60305a5` 只把 `surface` 输入从父提交 `2aedabb` 所用的 `39ab87e` 更新至 `502d7c3`（`sha256-z3UzFXKeKlWLO1pjtUa+JAMxJXMlCm34XIYpEn3nvRc=`）。两端核对源码和[外屏诊断](denali-usb-standby.md#旧外屏跟踪里的-57-组短请求)输出路径，四个录制脚本与外屏夜的 `7773630` 逐字节相同。改锁前后整机与内核求值相同；消费端此前已独立刷新，求值结果不是实装 Gen 55。没有切换系统或沿用旧核对码。
+
 在 Surface 的 **Bash** 中从消费端锁定的只读源码取脚本，先做一次只读核对。无需 Key，无需提前开服务。源尚未缓存时先按仓库锁获取，不能回退到别处的旧脚本。
 
 ```bash
@@ -285,7 +287,7 @@ sudo -n python3 -IB "$src/scripts/denali-gen55-night.py" --compare "$earlier" "$
 - 每份先独立验证。要求同一系统、同一组脚本摘要、键盘声明、两项限充缓存、裸机拓扑和政策。只有两个 DWC3 父设备及 `gpio-keys` 的睡前唤醒许可可跨轮不同：挂起服务会重设这三项，要求三项均可读，且每次首样和随访均已禁用。xHCI 和根 hub 的唤醒许可、节点归属及八个 `control` 都要稳定。两台外接 DP 控制器的 `control` 在五个快照和两晚之间也须相同。运行状态只作诊断，明确的 `error` 转单轮复查。`dp_awake` 只对静置分钟、首样至 +30 s、+30 至 +60 s 分段，缺数据保留未知，不跨睡眠相减，不换算瓦数。[PCIe 四项](denali-resume-timeline.md#wlan-超时能反推出什么)不适用此例外：必须在五个快照中稳定、两晚相同，不指定 enabled 或 disabled。权限不是实际唤醒源或供电读回。要有起始短按、PMIC 键唤醒证据、APSS 对齐、BAT1 两次读调用间清醒上界 ≤30 s（含 PM 过程），随访不得出现 BAT1 回升或表差超过较小满充量的 2%。只容许 `unpaired:cxsd/aosd/ddr/adsp` 这类非 APSS 驻留缺口，保留标记，不当零。其余标记均转为单轮人工复核。
 - 同 boot 时后一轮的静置起点须晚于前一轮 +60 s 的两表读取结束，双时钟和 PM 计数不能回退，成功数不变时不允许有未解释的实睡。改文件名或重排 JSON 不能把一轮变两轮。跨 boot 只核对各自记录和共同条件，不跨启动比较时钟原点。摘要用于找回原件，不证明两次确为不同夜、期间从未插拔或没有人改过记录；还须核对机主记录和恢复表现。
 - 两轮各报 BAT1 原值、读窗均值、清醒边界、首样后的额外掉电、两表差和独立的 Qualcomm 诊断。按各自 OS 实睡秒数 S 算 `budget_uWh = 目标毫瓦 × 1000 × S / 3600`，`remaining_uWh` 是预算减去**整段** BAT1 下降，不扣清醒耗电，不把 +30/+60 s 纳入主窗口，不在两夜间抵消。负数表示这个保守口径超支，不等于纯睡必然超支；非负也不消除电量计误差。`covers_8h` 仅表示该轮实睡是否达到 28,800 s，不外推早醒短窗。没有自动通过结论。
-- [合成反例](../tests/denali-gen55-night.py)：实睡 8 h、清醒 13 s、掉 2.401 Wh，读窗均值略低于 0.30 W，但首档仍**超出 1 mWh**。另一轮掉 2.000 Wh 也不能替它达标。`c3768e5` 在 Surface 串行运行 `denali-gen55-check`（19+20）、`denali-battery-cycle`（86）、`denali-battery-journal`（2）和 `denali-wifi-recovery`（24）共 **151 项**通过。Gen 52 启动、Gen 55 当前的只读核对仍以 2 拒绝。无真机 Gen 55 电池夜数据。
+- [合成反例](../tests/denali-gen55-night.py)：实睡 8 h、清醒 13 s、掉 2.401 Wh，读窗均值略低于 0.30 W，但首档仍**超出 1 mWh**。另一轮掉 2.000 Wh 也不能替它达标。`c3768e5` 在 Surface 串行运行 `denali-gen55-check`（19+20）、`denali-battery-cycle`（86）、`denali-battery-journal`（2）和 `denali-wifi-recovery`（24）共 **151 项**通过。Gen 52 启动、Gen 55 当前的只读核对仍以 2 拒绝。当时尚无真机 Gen 55 电池夜数据。
 - `3299a86` 加入根端口与端点权限后，以上四项原生检查分别通过 41、101、2、24 个测试。Gen 52 两份原件仍按旧字段回放，报告与更新前完全相同。旧记录不能补入今天的权限参加新对照，录制脚本变化后重新核对，不复用旧码。
 
 ### Gen 55 上口 DP-2 离电观察
@@ -395,6 +397,8 @@ sudo -n python3 -IB "$src/scripts/denali-display-journal.py" --cycle "$receipt"
 - **Gen 52 补丁复核。** 旧构建日志里 WSA 的 fsgen PM 排序和 GMU 的 IRQ 释放分别用了 fuzz 2、1，另有六个末尾 hunk 缺一行空白上下文，IOMMU 补丁说明误用了字面 `\n`。Mac 上修好九份补丁，保留 WSA 在取得 fsgen 后加无运行时投票的设备链接、GMU 在最终 runtime suspend 后且在 MMIO 解除映射前释放两条 IRQ 的行为。OpenZFS `zfs-2.4.5` 和 [master `13be206b`](https://github.com/openzfs/zfs/blob/13be206b6537c2684c32f1d72058b61542f6571a/META) 都仍写 `Linux-Maximum: 7.3`，参见 [兼容性审计](denali-openzfs-upstream.md)。
 
 当晚再查，两棵官方树均成功；主线不变，集成树新增 [next-20261216](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/commit/?id=7689e5ba871e9f586cf016f475187f3a31f645bd)。对 12 月 15 日快照逐字节比较 26 个文件，其中 Denali 两份设备树、hamoa、PS883x、两套电池驱动、qcom_stats、ath12k（core/QMI/thermal）、PCIe（DWC host/qcom）、两份 panel、GMU/GPU/HFI、SoundWire qcom、CAMSS、OV13858 和 Iris probe 等 25 份不变。panel-edp 首次查询返回 404，改用 kernel.org 固定提交的 plain 文件核对。第 26 份 q6apm.c 新增 [822f34b6506f](https://git.kernel.org/pub/scm/linux/kernel/git/broonie/sound.git/commit/?id=822f34b6506fa91bf943721487d75dc55693cfb7) 的发布/获取顺序，另涉及 q6prm。必须结合 APR 总线探测顺序核对，不能只摘这一个改动或认定它能消除待机功耗。未改 rc4 pin。
+
+12 月 18 日再查官方 mainline、linux-next 和 stable 的 `git ls-remote --tags --refs`，分别为 v7.3 / v7.4-rc7、[next-20261217](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/commit/?id=4ec6bc80cce1534fe02ad10f031a47952b7affa7)、v7.3.9。对上一日 next 的 658 个变更文件按路径筛查，跟进了 [rpmhpd 的 NSP 修复](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/commit/?id=c1f9673c1f7bc4f6ae2077c5fd7253d0e5d6e04c)：在 `sync_state` 前不再把 NSP 票钳在最高档，修复另一台 X1E80100 在早起 CDSP 时可能 running 却无法建立 FastRPC 端点。Gen 55 清醒时 rpmhpd 已同步，不能倒推启动时序；本机 CDSP 尚未验收，不把这一项当成现有待机修复。另核对 [DP 训练与重试差异](denali-usb-standby.md#上游改动和不部署的理由)。保留 rc4 与现有 FullIO、GMU 保护，不整体换基线。
 
 ### 补丁栈复现（2026-12-16）
 

@@ -1,6 +1,6 @@
 # Denali OLED：USB 挂起告警、设备复位和待机耗电
 
-**2026-12-17，非 5G X1E80100。** Gen 52 的两轮里，裸机和带外设都报两个 HS-PHY 未进 L2，只有带外设那轮在恢复时记录到一次直连设备复位。没有证据把约 2 W 归到这两条告警、某颗中继器或 U 盘。**保留原驱动和策略，先做[机主选定的裸机电池夜](denali-platform-qualification.md#gen-55-裸机夜先核对再由机主启动)。** 下面的分析不需要新挂起；没有给端口改角色、授权、唤醒或运行时电源策略，也没有启动跟踪。
+**2026-12-18，非 5G X1E80100。** Gen 52 的两轮里，裸机和带外设都报两个 HS-PHY 未进 L2，只有带外设那轮在恢复时记录到一次直连设备复位。没有证据把约 2 W 归到这两条告警、某颗中继器或 U 盘。**保留原驱动和策略，先做[机主选定的裸机电池夜](denali-platform-qualification.md#gen-55-裸机夜先核对再由机主启动)。** 下面的分析不需要新挂起；没有给端口改角色、授权、唤醒或运行时电源策略，也没有启动跟踪。
 
 ## 同一 boot 的两次记录
 
@@ -76,13 +76,41 @@ Gen 52 / 55 OLED DTB SHA-256 `587d1a856358e562c262141da016bcf0cf2d0bb1c01c1eee36
 - 单取上游 `190629f1` 可避免训练失败后在链路时钟已关闭时再次拆链，但没取消未成功取得的 PM 引用所对应的 put。像素时钟或视频就绪失败时，`power_on=false` 也不代表前序资源已释放。下游 sink 归零后，先拔转接器再关流与反序的 PHY 计数也不同。
 - GLINK 的 `NO_CONN` 在 DP SVID 和零 SVID 两条分支都会请求 SAFE 并尝试 ACK，只有前者会按 HPD 状态通知显示桥。PS883x 在方向为 NONE 时直接复位并返回成功；只在方向仍有效的瞬态 SAFE 模拟写失败。DP 仍供电时 QMP 也可返回成功但不切模式。均为给定 worker 输入下的分支，不代表固件发送过这些事件。
 
-[提取器及源码哈希](../tests/denali-dp-plug.py)、[顺序回放](../tests/denali-dp-plug.c)和[硬件替身](../tests/denali-dp-resources.h)：Mac GCC、Clang 每版通过 62 组探测/HPD、42 组共享 PHY 和 64 组路由时序及故障对照。旧 ACWake 的 `ae98000` 引用次数分布可由不同的先前持有者、57 次 AUX 读在关流前后的不同分配、成功或超时共同复现。**只匹配计数和标志，不匹配原始时序，不能认定调用方、漏电或待机功耗。** 新回执的 `dp_awake` 也只比较同启动、同拓扑的相邻清醒快照，不跨睡眠算差。
+[提取器及源码哈希](../tests/denali-dp-plug.py)、[顺序回放](../tests/denali-dp-plug.c)和[硬件替身](../tests/denali-dp-resources.h)每版运行 62 组探测/HPD、42 组共享 PHY 和 64 组路由时序及故障对照。只看次数分布，即使把 DP.prepare 放到 DPU.prepare 之前，任意分配关流前和恢复后的 57 次模拟 AUX 读，也能得到旧档的引用直方图。**那不是实测顺序**。新电池回执的 `dp_awake` 也只比较相邻清醒快照，不跨睡眠算差。
 
-下方 `denali-dp-plug` 的四版检查需在原生 AArch64 上另验 36 个目标对象、DTB 和清单；此前三版的原生结果不代替本轮。没有安装任何对照补丁。
+## 旧外屏跟踪里的 57 组短请求
+
+**都在恢复显示时，不在睡眠驻留期。** 复核的是 [12 月 8 日 ACWake 的 S3 短测](denali-long-sleep-plan.md#s2-电池短测2026-12-08)，并非 Gen 55 电池夜。只读旧[采集器](../scripts/denali-dp-pm-observe.sh)的私有归档，未重启跟踪。核对原清单中 trace、前后快照及丢失统计；trace SHA-256 `5898d376d078b9b50a900e9cc2a983435184aabaf449d7ec9046396961d7872f`，5,639/5,639 条记录时间非递减，12 个 CPU 的 36 项丢失/超限读数全零。按驱动、设备、父设备、阶段和同任务首尾配对，30 对回调均返回 0。以 `machine_suspend[3] begin` 为零，只在同一 ftrace `global` 时钟内排序，不用其跨度计量实睡。
+
+1. 挂起准备依次见 QMP、通用 PHY、DPU、外屏 DP 的 prepare。DPU 的 189.079 ms 回调内，`ae98000` 同步 put（flags 4）后计数 7。恢复时 DP.complete 先异步 put（flags 5），计数又是 7。两次并不一定重复归还：驱动[关流](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/gpu/drm/msm/dp/dp_display.c#L1527-L1545)后，[设备核心 prepare](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/base/power/main.c#L2221-L2239)才给 DP 增加一份不会触发 resume 事件的 `get_noresume`，由 [complete](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/base/power/main.c#L1310-L1331) 归还。PHY 则先加、后还。这是一轮实测的跨设备顺序，不是固定排序规则。
+2. DPU.complete 为 +1500.445 至 +1952.913 ms。其内先见一次 DP get 至 8；**+1669.615 至 +1830.435 ms** 集中出现 57 组 `get → ret=1 → 同步 put`，flags 均为 4，计数 9 → 8。57 组各占 357–603 µs，合计 25.643 ms，首尾跨度 **160.820 ms**。返回 1 表示当时已 active，不是重新上电 57 次。DPU 的 [KMS 回调](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/gpu/drm/msm/msm_kms.c#L342-L361)会进 DRM 模式配置挂起/恢复；PM 记录没有 AUX 地址、内容或传输结果。
+3. `fda000.phy` 父设备在 DPU.prepare 内先同步 put 至 4、3，恢复时在第一组短请求前 36 µs 和末组后 16,573 µs 分别 get 至 4、5，QMP.complete 再异步 put 至 4。**不能把这些票全部算成 PHY 使用者。** [板级时钟父链](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/arch/arm64/boot/dts/qcom/hamoa.dtsi#L5769-L5800)把两个 link 分支上溯到同一路 QMP link，pixel 另走 VCO_DIV。[QMP](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/phy/qualcomm/phy-qcom-qmp-combo.c#L5592-L5611)在注册时钟前已启用 runtime PM 并禁止自动挂起；[时钟核心](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/clk/clk.c#L1111-L1216)在首次 prepare / 最后 unprepare 可向提供者取票 / 同步还票。先停 pixel 再停 link，恢复时先 link、训练后 pixel，与所见顺序相容。未采集时钟调用栈；父设备的 child 数、时钟引用和 QMP 公共初始化数互不等价。
+
+### 链路训练能否产生同样的顺序
+
+[有序回放](../tests/denali-dp-training.h)在恢复段提取 rc4 的 [首次训练](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/gpu/drm/msm/dp/dp_ctrl.c#L1699-L1778)、[强制重训](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/gpu/drm/msm/dp/dp_ctrl.c#L2584-L2618)、[DPCD 预读](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/gpu/drm/display/drm_dp_helper.c#L748-L769)、重试、延时选择和 MSM AUX 传输函数。设备调度、PM 快路径、接收端、FIFO、寄存器和时钟仍为模型，不模拟父设备每次取票。给定两条 lane、DP 1.3 接收端、读间隔 4，以及一个第一次轮询即就绪的非透明链路训练中继器（LTTPR），两次训练各产生 28 次传输，最后清除训练图样再 1 次；共 **16 次丢弃的预读、16 次正式读、25 次写**。不是循环发 57 个指定请求。
+
+| 每段内第几组之后 | 旧档第一段 put → 下次 get（µs） | 旧档第二段（µs） | 代码请求等待（µs） |
+|---|---:|---:|---:|
+| 5 | 130 | 130 | 100 |
+| 10 / 15 | 503 / 513 | 504 / 512 | 400 |
+| 17 / 20 | 16,932 / 16,531 | 16,529 / 16,530 | 16,000 |
+| 23 / 26 | 16,530 / 16,553 | 16,529 / 16,557 | 16,000 |
+| 其余共 42 处，含 28 → 29、56 → 57 | 0–20 | 0–14 | 无此等待 |
+
+第 57 组后代码另请求 16 ms；上述末组至下一次 **QMP** get 的间隔不是第 58 组 DP 事件。表中右列只记录 `fsleep()` 的参数，实测间隙还包含执行和调度时间。按当前 HZ=1000 的 [rc4 实现](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/include/linux/delay.h#L108-L138)，100 和 400 µs 走范围睡眠，16 ms 走 `msleep`。
+
+- **能力是注入的，不是测出来的。** 源码上，[HPD 高](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/gpu/drm/msm/dp/dp_display.c#L255-L291)先读 DPCD，再读 LTTPR，最后[重读接收端能力](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/gpu/drm/msm/dp/dp_panel.c#L182-L208)。[公共能力读取](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/gpu/drm/display/drm_dp_helper.c#L3032-L3074)对低于 1.4 的版本逐字节读，并不拒绝；计数字节 `0x80` 解为 1，切换透明再非透明成功才采用。扩展能力可替换基础版本，重读、限速或模式设置失败会改变前提。回放直接设置缓存字段，没验证实物有中继器，更不能把设备树 PS8830 等同于 LTTPR。
+- **匹配等待位置仍不唯一。** 每段接收端四次轮询可按时钟恢复/通道均衡分为 1+3、2+2、3+1。USB 持有者取 0–2。流关闭前计数 8 可来自一次 HPD、另六份独立引用及流本身，也可来自重复探测及流；最终关流、拔出并归还独立引用后，模型可剩 0 或 6。四版分别 54、54、27、54 组相同的 DP 和通用 PHY 序列；`one-ref` 不靠重复探测凑数。
+- **每版六个反例。** 无 LTTPR 时可仅 33 次，也可慢到同为 57 次但第 5 组后就等 16 ms；改 1.4 同为 57 次却改变第 17 组后的等待。关闭预读为 41 次，首次写 DEFER 后重试为 58 次。第二轮均衡六次不通过时共 67 次，返回超时；rc4 不检查这次重训结果，模拟视频就绪后仍可报 `power_on`。不是实机训练失败证据。
+
+**验证范围（12 月 18 日）。** `4a046cf` 的四版资源对照与 `502d7c3` 增加训练后的原生 AArch64 检查都已通过。后者 Mac GCC、Clang、Clang UBSan 和 Surface 原生均通过 189 组有序调度及 24 个反例；Mac 另做 60 个原路径变异和 20 个训练/计数变异，均触发断言。按[下方命令](#复现和新回执)复建：64/65/65/65 个补丁零 fuzz，OLED DTB 校验通过，36 个非空 AArch64 ELF 可重定位对象，八种控制对象跨版逐字节相同，四份 `dp_display.o` 及其代码段两两不同。两轮 36 行清单逐字节相同，SHA-256 `93d30372730db5708298aa633867de5ab13e3d436e83220b5d0f93c09967f1ca`。没有安装补丁、模块或改动日用配置。
 
 ## 上游改动和不部署的理由
 
-12 月 17 日复核 kernel.org tags：v7.3、v7.4-rc7、next-20261216、稳定 v7.3.9。rc7 与 rc4 的 Qualcomm glue 和 repeater 原文件相同；rc7 `host.c` 已有 `props[7]` 和失败路径清指针保护。以下改动在 next-20261216 中分别核对，**不是**同一个修复；不替换已知可启动的 rc4。
+12 月 18 日复核 kernel.org tags：v7.3、v7.4-rc7、next-20261217、稳定 v7.3.9。rc7 的 `dp_ctrl.c` 与 rc4 逐字节相同。next 的 [dp_display.c](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/tree/drivers/gpu/drm/msm/dp/dp_display.c?id=4ec6bc80cce1534fe02ad10f031a47952b7affa7#n649) 已有 `link_ready`、零 sink 提前返回和失败还票，[dp_ctrl.c](https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git/tree/drivers/gpu/drm/msm/dp/dp_ctrl.c?id=4ec6bc80cce1534fe02ad10f031a47952b7affa7#n2864) 仍有首次开流强制重训且不检查重训返回值的路径；首次训练失败时还会用 DPCD 读而非控制器 HPD 寄存器判断是否继续降速。上述单补丁不是整套 next 行为。
+
+12 月 17 日的 USB 对照：rc7 与 rc4 的 Qualcomm glue 和 repeater 原文件相同；rc7 `host.c` 已有 `props[7]` 和失败路径清指针保护。以下改动在 next-20261216 中分别核对，**不是**同一个修复；不替换已知可启动的 rc4。
 
 - [b39754cc](https://git.kernel.org/pub/scm/linux/kernel/git/gregkh/usb.git/commit/?id=b39754cc01e9afb9a1f3725c5e6a455584f35725) 仅在 host 且 wakeup 时检查 L2。消失一条日志不等于降低耗电。
 - [faa15cd7](https://git.kernel.org/pub/scm/linux/kernel/git/gregkh/usb.git/commit/?id=faa15cd73bf19cf9a12324ae313211d9a4098d1f) 向 xHCI 传递跳过 PHY 管理属性。属性数组另有 `81cd3d51`（6→7）与 `1caeba3a`（7→8）两次为终止项留空间的修复。回放中的 skip 是**注入开关**，未用这组补丁构建或验证恢复。

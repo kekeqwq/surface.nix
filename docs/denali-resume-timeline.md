@@ -40,6 +40,8 @@ sudo -n python3 -IB scripts/denali-resume-journal.py --cycle "$receipt" >"$saved
 
 按 journal，挂起服务开始、holder 停止、TX0–3 读回关闭、释放 render ring、帧停和 WSA 报告分别在 entry 前 9.238、9.010、4.002、3.972、0.252、0.033 s。holder 停止至 TX 关闭约 5.008 s；另按 printk 计算释放至帧停为 3.719 s。与先前两轮的[音频准备次序](denali-platform-qualification.md#按键到-deep两次都能看到约-5-秒和-3537-秒的准备阶段)相符，不能作为整夜高耗电的解释。
 
+另有 [12 月 8 日 ACWake 的外屏恢复跟踪](denali-usb-standby.md#旧外屏跟踪里的-57-组短请求)：DPU.complete 内外屏控制器 57 组短请求的首尾跨度 160.820 ms，与两次训练和清图样的模拟次序相容。不是本轮计时，不和本轮 printk 或 journal 相加，不代表可安全取消重训。
+
 ## WLAN 超时能反推出什么
 
 仅针对锁定 rc4 的普通 `deep`，不外推到其他控制器或休眠到磁盘：
