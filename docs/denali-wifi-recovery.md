@@ -81,6 +81,10 @@ QMI 告警和目标能力两条 printk 相距 **7.707 ms**，均早于 PM exit�
 
 `665d67e` 的[阶段提取器](../scripts/denali-wifi-journal.py)新增四种固定标签：DRIVER 的 WORLD / COUNTRY、STA 看到 6 GHz 可用、请求 6 GHz 专扫。旧的 14 标签结果来自旧筛选，不能解释为没有监管域消息。以历史日志的 PM 和 supplicant 子集单独重放 `project()`，每轮新增 9 条（2+6+1+0）；不重查旧站点、不覆盖原回执。Surface 原生 `denali-wifi-recovery` 通过 15+9 项，含重复通知、错误来源、非目标接口和敏感字段排除。
 
+### Gen 55 外屏夜
+
+[12 月 18 日电源键唤醒](denali-platform-qualification.md#gen-55-外屏电池夜)后，按 journal 相对 exit，DRIVER/WORLD +0.262245、前两组 DRIVER/COUNTRY 首条 +7.498761、+16.401980 s，间隔 **7.236516 + 8.903219 s**。再过 5.964 ms 见 SME（+16.407944 s），+16.587218 s 关联、+16.609363 s CONNECTED。第三组 COUNTRY 始于 +16.614493 s。依然没有所选 NM 激活或 DHCP 标记，也无所选断线或错误。三种附件条件都见约 16.4 s 认证前等待；不等价于三次测得固件扫描时长或首次网络可用时刻。
+
 ### 手工查询与离线回放
 
 只在机主已授权并完成[电池采样](denali-platform-qualification.md)后，在 Surface 本机终端执行。等 **+60 s 随访完成且采集器已退出**；不是挂起前准备命令，也不做成服务。使用未占用的私有输出文件；电池回执若为 root 专用，第一条 Python 命令须有相应读取权限。

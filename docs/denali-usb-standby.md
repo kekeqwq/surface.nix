@@ -18,6 +18,20 @@
 - 只认 `LOG_KERN`、完整驱动前缀和设备元数据。两个 DWC3 父设备的 HS-PHY、ICC 与 `xhci-hcd.{0,1}.auto` 的保存、恢复、重置提示、端口 1 PLC 超时、主机错误和失响应分开。只输出时间和标签，不输出寄存器值、设备号、产品、序号或消息正文。
 - 只选 `usb1`–`usb4` 的 root loss 通知和各总线直连端口 1 的 `new/reset/disconnect`，不跟踪更深层级。`hub_port_init()` 的 `new` 发生在 `usb_new_device()` 分配 `devt` **之前**，对应 `+usb:B-1`；已注册设备的 reset/disconnect 要求设备号 N 为 2–127 且 `_KERNEL_DEVICE=c189:((B−1)×128+N−1)`，根 hub 用 N=1。见 [USB 枚举](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/usb/core/hub.c#L2657-L2694)和[内核设备标签](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/base/core.c#L4952-L4991)。总线号不是物理口编号，单条消息也不证明设备身份延续。
 
+## Gen 55 仅外屏的电池夜
+
+[12 月 17–18 日上口 DP-2 夜](denali-platform-qualification.md#gen-55-外屏电池夜)实睡约 9 h，无 U 盘，BAT1 区间均值仍为 1.824 W。按 printk，`a800000` / `a600000` 两条 HS-PHY 告警在 PM entry 后 **265.496 / 267.569 ms**，仍早于停非启动 CPU。v3 窗口未匹配直连复位、断开、新设备、根 hub 掉电、ICC 或 xHCI 错误。无需存储复位也会有较大整机耗电，不能由三轮告警判定根因。
+
+五个清醒快照中，两个 DWC3 父设备及其 xHCI 均 `on/active`，四个根 hub 都是 `auto/suspended`；xHCI 和根 hub 唤醒均 disabled。两个父设备和 `gpio-keys` 由睡前 enabled 变为醒后 disabled，符合挂起服务策略。两个外屏控制器 `control=auto`，按各自取样时间差计算：
+
+| 相邻清醒快照 | `ae90000` active / suspended 增量（ms） | `ae98000` active / suspended 增量（ms） |
+|---|---:|---:|
+| 静置起点 → 睡前 | 0 / 60,035 | 60,035 / 0 |
+| 醒后首样 → +30 s | 0 / 30,035 | 30,036 / 0 |
+| +30 s → +60 s | 0 / 30,003 | 30,003 / 0 |
+
+上口 DP-2 已启用，`ae98000` 清醒 active 符合使用场景。这里不跨越系统睡眠相减，也没有读取引用数；不能由清醒统计推出睡中共享 PHY 或实际供电状态。
+
 ## 复位可以从哪里来
 
 1. rc4 [xHCI 恢复](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/usb/host/xhci.c#L1106-L1163)在 `power_lost`、`broken_suspend`、`XHCI_RESET_ON_RESUME` 或符合条件的恢复错误时走重初始化；先对主、共享根 hub 各调用 `usb_root_hub_lost_power()`，它发 notice 并置 `reset_resume`。控制器未就绪和 restore 超时则可先报错返回。**两轮都没匹配到根通知或上述 xHCI 错误**。即使有 notice，它表示驱动发起丢失状态恢复，不是 VBUS 实测。
@@ -96,4 +110,4 @@ done
 
 [电池脚本](../scripts/denali-battery-cycle.py)在既有五个清醒快照中记录 `policy.usb_pm`。核对两条真实父子路径、绑定驱动、总线别名、每组唯一的 `1d6b:0002` / `0003` 根 hub，不按号猜角色，也不向下查询外设的 PM。12 月 17 日 Gen 52 一次清醒读取：父控制器和 xHCI `control=on`，四个根 hub `auto`，八项唤醒和 `gpio-keys` 均 disabled。父和 xHCI 均 active，`usb3` active，其余根 suspended。不是两轮旧样本时的读数，不回填，也不要求新一代复制这些值。
 
-[Gen 55 核对和两晚比较](../scripts/denali-gen55-night.py)要求已知并稳定的节点、`control` 和子层 `wakeup`。只有两个父设备与 `gpio-keys` 的 `policy.wake` 由挂起服务重设，例外仅适用于跨轮的睡前值。`usb_runtime_status` 是分时读取的诊断，允许自然变化，不进核对码；未知不补值，明确 `error` 标记本轮另审。通用回放兼容旧记录；缺策略的旧档不能作为正式两晚对照。**这只改了取证，尚无 Gen 55 电池夜结果。**
+[Gen 55 核对和两晚比较](../scripts/denali-gen55-night.py)要求已知并稳定的节点、`control` 和子层 `wakeup`。只有两个父设备与 `gpio-keys` 的 `policy.wake` 由挂起服务重设，例外仅适用于跨轮的睡前值。`usb_runtime_status` 是分时读取的诊断，允许自然变化，不进核对码；未知不补值，明确 `error` 标记本轮另审。通用回放兼容旧记录；缺策略的旧档不能作为正式两晚对照。这只改了取证，不改变电源策略。

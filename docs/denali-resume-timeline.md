@@ -34,6 +34,12 @@ sudo -n python3 -IB scripts/denali-resume-journal.py --cycle "$receipt" >"$saved
 
 每轮分别相减，WLAN − NVMe 为 **415.942–416.056 ms，中位 416.028 ms**。WLAN → MHI 请求为 58.476–62.379 ms，随后 83.351–84.576 ms 才报等待 SBL 或 Mission，**不是** Mission 已就绪。再过 387.686–394.062 ms 见 QMI 大块申请失败、准备拆分；7.413–7.791 ms 后见能力消息。这些都在 PM exit **之前**；[另一个约 16.4 s 的认证前等待](denali-wifi-recovery.md)在 exit **之后**。没有把它们当成无线扫描次数、固件执行时间或 DHCP 延迟。
 
+## Gen 55 外屏夜复核
+
+在以上 11 轮之外，[12 月 18 日仅 DP-2 的一轮](denali-platform-qualification.md#gen-55-外屏电池夜)的 v3 离线复算与原投影一致。按 printk，WLAN L2 超时比停 CPU 早 34.718 ms。恢复以 CPU enable 为零：NVMe +339.433、WLAN +755.445（相差 **416.012**）、MHI +814.195、QMI 能力 +1293.517、NVMe 队列 +1345.800、解冻完成 +1962.073、PM exit +2176.456 ms。G6 初始化消息在 printk 的 exit 后 85.134 ms，不是手指输入或首帧。
+
+按 journal，挂起服务开始、holder 停止、TX0–3 读回关闭、释放 render ring、帧停和 WSA 报告分别在 entry 前 9.238、9.010、4.002、3.972、0.252、0.033 s。holder 停止至 TX 关闭约 5.008 s；另按 printk 计算释放至帧停为 3.719 s。与先前两轮的[音频准备次序](denali-platform-qualification.md#按键到-deep两次都能看到约-5-秒和-3537-秒的准备阶段)相符，不能作为整夜高耗电的解释。
+
 ## WLAN 超时能反推出什么
 
 仅针对锁定 rc4 的普通 `deep`，不外推到其他控制器或休眠到磁盘：

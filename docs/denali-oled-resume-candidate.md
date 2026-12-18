@@ -44,6 +44,28 @@ a possible duplicate dispatch from exhausting the budget while closed.
 Both old internal-only cycles used the retained-mode configuration, not
 today's OFF setting. Neither check is installed.
 
+## Gen 55 DP-2 night
+
+On [December 17–18](denali-platform-qualification.md#gen-55-外屏电池夜),
+the session was locked before the command-initiated suspend. Both eDP-1
+and DP-2 were enabled in all five samples, including the first minute
+after resume. In the completed journal window from 60 s before entry
+to 90 s after exit the only selected display event was Niri's unlock
+message at +4.096 s. No selected lid edge or output reconstruction.
+Closing and reopening a cover while the OS is asleep need not leave
+two observable edges. These records cannot establish the physical
+posture, who unlocked, what was visible, or whether a red frame appeared.
+
+The same Niri instance logged eDP removal and DP-2 placement at +159.812 s,
+**outside** that window. A later check found eDP connected but disabled,
+DP-2 enabled and logind reporting the lid open. Do not attribute this
+later change to suspend. One OFF acknowledgement and a G6 initialization
+message were present, but the later snapshot still showed
+`awaiting_ready_heat=1`. The battery observer’s `touch_ready` checks only
+`mode_enabled=1`. The driver waits for a structurally valid, demand-driven
+Heat frame before clearing this flag. This is neither a verified post-wake
+finger sample nor a reason to reset the controller.
+
 ## Awake lid controls on Gen 55
 
 **December 17, 2026: system sleep is not necessary to reproduce the red
