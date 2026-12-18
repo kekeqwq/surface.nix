@@ -1,0 +1,133 @@
+Check only: compare a bounded, opaque eDP placeholder during an already
+confirmed session lock. Keep the original warning for every other case.
+Applies to Niri 26.04; not enabled in any desktop package.
+
+--- a/src/niri.rs
++++ b/src/niri.rs
+@@ -444,7 +444,14 @@
+     pub offset: Point<i32, Logical>,
+ }
+ 
++struct LockReplug {
++    owner: ExtSessionLockV1,
++    timer: RegistrationToken,
++    black: SolidColorBuffer,
++}
++
+ pub struct OutputState {
++    lock_replug: Option<LockReplug>,
+     pub global: GlobalId,
+     pub frame_clock: FrameClock,
+     pub redraw_state: RedrawState,
+@@ -796,6 +803,7 @@
+         // Handle commits for surfaces whose blockers cleared this cycle. This should happen before
+         // layout.refresh() since this is where these surfaces handle commits.
+         self.notify_blocker_cleared();
++        self.niri.refresh_lock_replug();
+ 
+         // These should be called periodically, before flushing the clients.
+         self.niri.popups.cleanup();
+@@ -2803,6 +2811,63 @@
+         }
+     }
+ 
++    // Never defer a frame or change lock confirmation. Substitute opaque black
++    // only on a newly added panel while its already-confirmed locker catches up.
++    fn begin_lock_replug(&self, output: &Output) -> Option<LockReplug> {
++        let LockState::Locked(owner) = &self.lock_state else {
++            return None;
++        };
++        if output.name() != "eDP-1" || !owner.is_alive() {
++            return None;
++        }
++        let client = owner.client()?;
++        let has_peer = self.output_state.values().any(|state| {
++            state.lock_surface.as_ref().is_some_and(|surface| {
++                surface.alive()
++                    && surface.wl_surface().client().as_ref() == Some(&client)
++                    && is_mapped(surface.wl_surface())
++            })
++        });
++        if !has_peer {
++            return None;
++        }
++
++        // The warning must return even if the client never sends another request.
++        // If we cannot arm a timer, retain the original warning from the start.
++        let panel = output.clone();
++        let timer = self
++            .event_loop
++            .insert_source(Timer::from_duration(Duration::from_secs(1)), move |_, _, state| {
++                if let Some(os) = state.niri.output_state.get_mut(&panel) {
++                    os.lock_replug = None;
++                    state.niri.queue_redraw(&panel);
++                }
++                TimeoutAction::Drop
++            })
++            .ok()?;
++        Some(LockReplug {
++            owner: owner.clone(),
++            timer,
++            black: SolidColorBuffer::new(output_size(output), [0., 0., 0., 1.]),
++        })
++    }
++
++    fn refresh_lock_replug(&mut self) {
++        for state in self.output_state.values_mut() {
++            let Some(gap) = &state.lock_replug else {
++                continue;
++            };
++            let same_lock = matches!(&self.lock_state,
++                LockState::Locked(owner) if owner == &gap.owner && owner.is_alive());
++            let mapped = state.lock_surface.as_ref().is_some_and(|s| is_mapped(s.wl_surface()));
++            if !same_lock || mapped {
++                self.event_loop.remove(gap.timer);
++                state.lock_replug = None;
++                state.redraw_state = mem::take(&mut state.redraw_state).queue_redraw();
++            }
++        }
++    }
++
+     pub fn add_output(&mut self, output: Output, refresh_interval: Option<Duration>, vrr: bool) {
+         let global = output.create_global::<State>(&self.display_handle);
+ 
+@@ -2873,6 +2938,7 @@
+             lock_render_state,
+             lock_surface: None,
+             lock_color_buffer: SolidColorBuffer::new(size, CLEAR_COLOR_LOCKED),
++            lock_replug: self.begin_lock_replug(&output),
+             screen_transition: None,
+             debug_damage_tracker: OutputDamageTracker::from_output(&output),
+         };
+@@ -2908,6 +2974,9 @@
+         self.gamma_control_manager_state.output_removed(output);
+ 
+         let state = self.output_state.remove(output).unwrap();
++        if let Some(gap) = state.lock_replug {
++            self.event_loop.remove(gap.timer);
++        }
+ 
+         match state.redraw_state {
+             RedrawState::Idle => (),
+@@ -2996,6 +3065,9 @@
+             state.backdrop_buffer.resize(output_size);
+ 
+             state.lock_color_buffer.resize(output_size);
++            if let Some(gap) = &mut state.lock_replug {
++                gap.black.resize(output_size);
++            }
+             if let Some(lock_surface) = &state.lock_surface {
+                 configure_lock_surface(lock_surface, output);
+             }
+@@ -4246,7 +4318,10 @@
+             // Draw the solid color background.
+             push(
+                 SolidColorRenderElement::from_buffer(
+-                    &state.lock_color_buffer,
++                    match (&state.lock_replug, ctx.target) {
++                        (Some(gap), RenderTarget::Output) => &gap.black,
++                        _ => &state.lock_color_buffer,
++                    },
+                     (0., 0.),
+                     1.,
+                     Kind::Unspecified,
