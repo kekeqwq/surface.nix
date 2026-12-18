@@ -544,8 +544,13 @@ fn retained_panel_and_scope() {
     assert_eq!(kept, output(&mut f, PANEL));
     // Neither a panel with no surviving peer nor an external output qualifies.
     remove(&mut f, id, panel);
-    add(&mut f, id, 2, SMALL, Scene::Warning);
+    let sole = add(&mut f, id, 2, SMALL, Scene::Warning);
     let replacement = Panel::new(&mut f, id, &lock, PANEL);
+    // With no peer, keyboard focus can move to the new, still-unmapped
+    // surface at configure. Check every such redraw before the first paint.
+    redraw(&mut f, &sole);
+    let unpainted = take(PANEL);
+    assert!(!unpainted.is_empty() && unpainted.iter().all(|s| *s == Scene::Warning));
     replacement.paint(&mut f, id);
     assert_eq!(take(PANEL), [Scene::SolidLocker]);
     add(&mut f, id, 1, SMALL, Scene::Warning);

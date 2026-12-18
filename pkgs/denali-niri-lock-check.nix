@@ -35,7 +35,9 @@ niri.overrideAttrs (old: {
     printf '%s\n' replug_during_confirmed_lock transparent_locker_keeps_warning \
       replug_deadline_and_late_paint replug_locker_disconnect retained_panel_and_scope \
       relock_after_unlock lock_deadline_expires_to_fallback > names
+    failed=0
     for variant in upstream bounded; do
+      echo "Checking $variant"
       if [[ $variant == bounded ]]; then
         patch --batch --fuzz=0 -p1 < ${./patches/denali-niri-lock-replug-check.patch}
       fi
@@ -46,12 +48,14 @@ niri.overrideAttrs (old: {
         # Fontconfig can write to stderr between libtest's name and verdict.
         if ! timeout 30 cargo "''${args[@]}" -- --exact "$name" --test-threads=1 --color never \
              > test.log 2> test.err || ! grep -Fx "test $name ... ok" test.log; then
-          tail -80 test.err test.log >&2
-          exit 1
+          tail -n 80 test.err test.log >&2
+          failed=1
+          continue
         fi
         grep -Fx "test $name ... ok" test.log >> "$variant.result"
       done < names
     done
+    test "$failed" = 0
     runHook postBuild
   '';
   # Save statuses only. The two runs intentionally require different first
