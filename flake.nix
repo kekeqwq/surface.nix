@@ -1235,6 +1235,7 @@
               cp ${./scripts/denali-battery-cycle.py} scripts/denali-battery-cycle.py
               cp ${./scripts/denali-apss-window.py} scripts/denali-apss-window.py
               cp ${./scripts/denali-battery-edges.py} scripts/denali-battery-edges.py
+              cp ${./scripts/denali-standby-scaling.py} scripts/denali-standby-scaling.py
               cp ${./scripts/denali-journal-window.py} scripts/denali-journal-window.py
               cp ${./scripts/denali-display-journal.py} scripts/denali-display-journal.py
               cp ${./scripts/denali-resume-journal.py} scripts/denali-resume-journal.py
@@ -1242,12 +1243,14 @@
               cp ${./tests/denali-battery-cycle.py} tests/denali-battery-cycle.py
               cp ${./tests/denali-apss-window.py} tests/denali-apss-window.py
               cp ${./tests/denali-battery-edges.py} tests/denali-battery-edges.py
+              cp ${./tests/denali-standby-scaling.py} tests/denali-standby-scaling.py
               cp ${./tests/denali-display-journal.py} tests/denali-display-journal.py
               cp ${./tests/denali-resume-journal.py} tests/denali-resume-journal.py
               python3 -IB tests/denali-suspend-readout.py
               python3 -IB tests/denali-battery-cycle.py
               python3 -IB tests/denali-apss-window.py
               python3 -IB tests/denali-battery-edges.py
+              python3 -IB tests/denali-standby-scaling.py
               python3 -IB tests/denali-display-journal.py
               python3 -IB tests/denali-resume-journal.py
               touch "$out"
