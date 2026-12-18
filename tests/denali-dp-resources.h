@@ -74,7 +74,7 @@ static void clk_disable_unprepare(enum clock_id id)
 		hw.extra_drops++;
 }
 
-struct phy_configure_opts_dp { int lanes, link_rate; bool ssc, set_voltages; };
+struct phy_configure_opts_dp { int lanes, link_rate; u8 voltage[4], pre[4]; bool ssc, set_voltages; };
 union phy_configure_opts { struct phy_configure_opts_dp dp; };
 struct phy;
 struct phy_ops {
@@ -90,8 +90,9 @@ struct phy {
 	struct device dev;
 };
 static struct phy dp_phy, usb_phy;
-#define phy_pm_runtime_get_sync(p) ((p)->votes++, 0)
-#define phy_pm_runtime_put(p) ((p)->votes--)
+static void track_phy_vote(struct phy *, bool);
+#define phy_pm_runtime_get_sync(p) ((p)->votes++, track_phy_vote(p, true), 0)
+#define phy_pm_runtime_put(p) ((p)->votes--, track_phy_vote(p, false))
 #define phy_pm_runtime_put_sync(p) phy_pm_runtime_put(p)
 #define phy_get_drvdata(p) (&combo)
 #define typec_mux_get_drvdata(m) (&combo)
@@ -190,6 +191,7 @@ static int qmp_combo_usb_power_on(struct phy *p) { hw.usb_starts++; return 0; }
 
 struct msm_dp_ctrl { bool wide_bus_en; };
 struct msm_dp_ctrl_private {
+	struct drm_device *drm_dev;
 	struct msm_dp_ctrl msm_dp_ctrl;
 	struct msm_dp_link *link;
 	struct drm_dp_aux *aux;
@@ -212,8 +214,9 @@ static void msm_dp_write_link(struct msm_dp_ctrl_private *c, u32 reg, u32 val)
 		hw.off_link_writes++;
 }
 /* rc4 passes both signed and unsigned int training-step pointers. */
-#define msm_dp_ctrl_setup_main_link(c, p, step) \
-	(++trains, (train_error || (fault == RETRAIN && trains == 2)) ? (*(step) = DP_TRAINING_1, -EIO) : 0)
+static int setup_link(struct msm_dp_ctrl_private *, struct msm_dp_panel *, int *);
+static void clear_pattern(struct msm_dp_ctrl_private *, struct msm_dp_panel *, enum drm_dp_phy);
+#define msm_dp_ctrl_setup_main_link(c, p, step) setup_link(c, p, (int *)(step))
 #define msm_dp_read_ahb(...) 0
 #define msm_dp_write_ahb(c, reg, value) ((void)(value))
 #define msm_dp_ctrl_clock_recovery_any_ok(status, n) ((void)(status), false)
@@ -221,7 +224,7 @@ static void msm_dp_write_link(struct msm_dp_ctrl_private *c, u32 reg, u32 val)
 #define drm_dp_max_downspread(dpcd) ((void)(dpcd), false)
 #define dev_pm_opp_set_rate(...) ((void)0)
 #define msm_dp_ctrl_channel_eq_ok(...) true
-#define msm_dp_ctrl_clear_training_pattern(...) ((void)0)
+#define msm_dp_ctrl_clear_training_pattern clear_pattern
 #define reinit_completion(...) ((void)0)
 #define msm_dp_ctrl_lane_mapping(...) ((void)0)
 #define msm_dp_setup_peripheral_flush(...) ((void)0)

@@ -49,8 +49,12 @@ static int phy_warnings;
 #define might_sleep_if(...) ((void)0)
 /* The core emits rpm_usage for a non-final put, not every count change. */
 static struct { int get8, get9, put7, put8, async7, other; bool watch; } rpm;
+static bool ordered;
+static void note_vote(struct device *, int, bool);
 static void trace_rpm_usage(struct device *d, int flags)
 {
+	if (ordered)
+		note_vote(d, flags, false);
 	if (!rpm.watch)
 		return;
 	if (refs == 7 && flags == 5)
@@ -79,6 +83,11 @@ static void trace_rpm_usage(struct device *d, int flags)
  * puts as immediate idle, without genpd, supplier links or workqueues. */
 static int rpm_resume(struct device *d, int flags)
 {
+	if (ordered) {
+		note_vote(d, flags, true);
+		if (d != &pdev.dev)
+			return 1;
+	}
 	assert(d == &pdev.dev && !d->disabled && refs > 0);
 	if (++get_count == fail_get)
 		return -EIO;
@@ -165,8 +174,13 @@ static int hotplugs;
 #define drm_kms_helper_connector_hotplug_event(...) (++hotplugs)
 
 struct drm_dp_desc { bool quirk; };
-struct drm_dp_aux { int ddc; struct device *dev; };
-struct drm_dp_aux_msg { u8 request, reply; size_t size; void *buffer; };
+struct drm_dp_aux_msg { u8 request, reply; u32 address; size_t size; void *buffer; };
+struct drm_dp_aux {
+	int ddc, hw_mutex;
+	bool powered_down, is_remote, dpcd_probe_disabled;
+	struct device *dev;
+	ssize_t (*transfer)(struct drm_dp_aux *, struct drm_dp_aux_msg *);
+};
 struct msm_dp_aux_private {
 	struct drm_dp_aux msm_dp_aux;
 	int mutex;
@@ -174,7 +188,7 @@ struct msm_dp_aux_private {
 	u32 retry_cnt;
 	bool enable_xfers, is_edp, initted, native, read, cmd_busy, no_send_addr, no_send_stop;
 };
-struct msm_dp_link_info { u32 rate, num_lanes, rate_set, supported_rates[4]; };
+struct msm_dp_link_info { u32 rate, num_lanes, rate_set, supported_rates[4], capabilities; bool use_rate_set; };
 struct msm_dp_link {
 	int sink_count, lttpr_count;
 	u32 sink_request;
@@ -182,6 +196,7 @@ struct msm_dp_link {
 	struct { int p_level, v_level; } phy_params;
 };
 struct msm_dp_link_private {
+	struct drm_device *drm_dev;
 	struct msm_dp_link msm_dp_link;
 	struct drm_dp_aux *aux;
 	int prev_sink_count;
@@ -271,7 +286,8 @@ static int drm_dp_read_desc(struct drm_dp_aux *a, struct drm_dp_desc *d, bool is
 	d->quirk = no_count;
 	return desc_error ? -EIO : 0;
 }
-static int drm_dp_dpcd_read_byte(struct drm_dp_aux *a, int reg, u8 *value)
+#define drm_dp_dpcd_read_byte sink_count_byte
+static int sink_count_byte(struct drm_dp_aux *a, int reg, u8 *value)
 {
 	assert(reg == DP_SINK_COUNT && dp.plugged_lock && a == dp.aux);
 	*value = sinks;
@@ -305,7 +321,7 @@ static int drm_dp_dpcd_read_link_status(struct drm_dp_aux *a, u8 *status)
 #define msm_dp_aux_disable(a) assert((a)->mutex && !(a)->cmd_busy)
 #define msm_dp_aux_update_offset_and_segment(...) ((void)0)
 #define msm_dp_aux_transfer_helper(...) ((void)0)
-#define msm_dp_aux_cmd_fifo_tx(a, msg) (assert((a)->mutex && (a)->cmd_busy), (ssize_t)(msg)->size)
+static ssize_t msm_dp_aux_cmd_fifo_tx(struct msm_dp_aux_private *, struct drm_dp_aux_msg *);
 #define msm_dp_aux_cmd_fifo_rx(a, msg) (assert((a)->read), (ssize_t)(msg)->size)
 #define msm_dp_aux_reset(...) assert(false)
 #define phy_calibrate(...) assert(false)
@@ -896,9 +912,9 @@ static void temporary_votes(int count, bool timeout)
 	aux_data.aux_error_num = DP_AUX_ERR_NONE;
 }
 
-/* Reproduce only the historical count/flag histogram, not chronology
- * or causes. Compare histories yielding six residual plug references
- * against a single HPD plus five unrelated noresume holds. */
+/* Counterexample: the same histogram even with the WRONG DPM order.
+ * Here DP.prepare precedes DPU.prepare, the reverse of the old trace.
+ * This needs six plug holds, not the seven in ordered_training(). */
 static void vote_histogram(void)
 {
 	int cases = 0;
@@ -1003,6 +1019,8 @@ static void routing(void)
 	}
 }
 
+#include "training.h"
+
 int main(void)
 {
 	for (unsigned n = 1; n <= 5; ++n)
@@ -1016,6 +1034,7 @@ int main(void)
 	partial_enable();
 	combo_faults();
 	mux_events();
+	ordered_training();
 	vote_histogram();
 	printf("%s: 62 detect/HPD + 42 shared-PHY + 64 mux schedules, routing, zero sinks and fault controls\n",
 	       SKIP ? "190629f1" : SHARE ? "one-ref" : GUARD ? "c354a5ff" : "daily");

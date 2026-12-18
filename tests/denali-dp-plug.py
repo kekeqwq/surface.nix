@@ -36,6 +36,8 @@ PINS = {
     'drivers/gpu/drm/msm/dp/dp_link.h': '57d11f78fbd4e2a461b45d7a5d00e17372960c77ff9d51af5b787e5028eb7a0b',
     'drivers/gpu/drm/msm/dp/dp_link.c': '27e3ba1fd6a0adf9f82e02d18ea86b75048ef5d3cff7e5b2cb9a751416506435',
     'drivers/gpu/drm/msm/dp/dp_panel.c': '54dad3796f0ccf7a087d10dda1f5c04637c86b7ddd234fd3d8a6aaaf32d0d0e8',
+    'drivers/base/power/main.c': 'fcc83d8fa6be034ab1a6a420da209a4becdb8039d4c8005bcd4417a551e1b1ea',
+    'include/drm/display/drm_dp_helper.h': '302830595c4ade35a877d48e2347335735fb033edeb52971c530e5be6c1234f9',
     'drivers/base/power/runtime.c': '8e506366e856bb42b53b2e96608e14f764038064f7536759ee9d808d0b779ced',
     'include/linux/pm_runtime.h': '1438ecfadd7cad95fdb9c7c0df23e2f2c380b1d854aed3a65c9ceaf52db905bb',
     'include/drm/display/drm_dp.h': 'c16caea8a4bd02c2fcffe1f60f4c516ec81e28189088fce9ecafd4b6e048af9a',
@@ -44,11 +46,52 @@ PINS = {
 
 
 def function(src, name):
-    m = re.search(rf'^(?:static )?(?:inline )?(?:int|void|bool|u32|ssize_t|enum drm_connector_status) '
+    m = re.search(rf'^(?:static )?(?:inline )?(?:int|void|bool|u8|u32|ssize_t|enum drm_connector_status)\s+'
                   rf'{name}\([^;{{]+\n\{{', src, re.MULTILINE)
     if not m:
         raise ValueError(f'missing {name}')
     return src[m.start():src.index('\n}', m.end()) + 2]
+
+
+def training_helpers(files):
+    # The order *between* devices is one observed schedule, not a DPM invariant.
+    if ('pm_runtime_get_noresume(dev);' not in function(files['main.c'], 'device_prepare')
+            or not function(files['main.c'], 'device_complete').endswith('pm_runtime_put(dev);\n}')):
+        raise ValueError('review DPM prepare and complete holds')
+    # Keep multiline LTTPR register and lane masks, but no unrelated headers.
+    for path in ('drm_dp.h', 'dp_link.h', 'drm_dp_helper.c'):
+        for line in files[path].replace('\\\n', ' ').splitlines():
+            if re.match(r'#\s*define\s+(?:AUX_RETRY_INTERVAL|__DP_LTTPR[12]_BASE|DP_(?:'
+                        r'(?:ADJUST_|TRAIN_|TRAINING_|128B132B_TRAINING_|LINK_BW_|ALTERNATE_SCRAMBLER_|'
+                        r'LANE_COUNT_|LANE0_1_STATUS|LTTPR_|EDP_CONFIGURATION_|LINK_CAP_)\w*|'
+                        r'PHY_LTTPR|LINK_RATE_SET|LINK_SCRAMBLING_DISABLE|SPREAD_AMP_0_5|SET_ANSI_8B10B|'
+                        r'DOWNSPREAD_CTRL|DPCD_REV_1[34]|MAX_LANE_COUNT|MAX_DOWNSPREAD|TPS[34]_SUPPORTED|'
+                        r'SINK_STATUS|INTERLANE_ALIGN_DONE|CHANNEL_EQ_BITS|LANE_(?:CR_DONE|CHANNEL_EQ_DONE|'
+                        r'SYMBOL_LOCKED)))\b', line):
+                yield line.partition('/*')[0].rstrip()
+    # rc4 uses int transfer results, size_t lengths and unsigned lane counts.
+    yield '#pragma GCC diagnostic push'
+    yield '#pragma GCC diagnostic ignored "-Wsign-compare"'
+    for path, funcs in (
+        ('phy-core.c', 'phy_pm_runtime_get_sync phy_pm_runtime_put'),
+        ('drm_dp_helper.c', ('dp_link_status dp_get_lane_status drm_dp_channel_eq_ok drm_dp_clock_recovery_ok '
+                             'drm_dp_get_adjust_request_voltage drm_dp_get_adjust_request_pre_emphasis '
+                             'drm_dp_link_rate_to_bw_code drm_dp_dpcd_access drm_dp_dpcd_probe '
+                             'dpcd_access_needs_probe drm_dp_dpcd_read drm_dp_dpcd_write')),
+        ('drm_dp_helper.h', ('drm_dp_dpcd_readb drm_dp_dpcd_read_data drm_dp_dpcd_read_byte drm_dp_dpcd_writeb '
+                             'drm_dp_tps3_supported drm_dp_tps4_supported drm_dp_alternate_scrambler_reset_cap')),
+        ('drm_dp_helper.c', ('drm_dp_dpcd_read_phy_link_status __8b10b_clock_recovery_delay_us '
+                             '__8b10b_channel_eq_delay_us __128b132b_channel_eq_delay_us __read_delay '
+                             'drm_dp_read_clock_recovery_delay drm_dp_read_channel_eq_delay')),
+        ('dp_link.c', 'msm_dp_link_adjust_levels msm_dp_link_reset_phy_params_vx_px'),
+        ('dp_ctrl.c', ('msm_dp_aux_link_configure msm_dp_ctrl_set_vx_px msm_dp_ctrl_update_phy_vx_px '
+                       'msm_dp_ctrl_train_pattern_set msm_dp_ctrl_link_train_1 msm_dp_ctrl_clear_training_pattern '
+                       'msm_dp_ctrl_link_train_2 msm_dp_ctrl_link_train_1_2 msm_dp_ctrl_link_train '
+                       'msm_dp_ctrl_setup_main_link')),
+    ):
+        for name in funcs.split():
+            yield function(files[path], name)
+    yield '#pragma GCC diagnostic pop'
 
 
 def extract(files):
@@ -76,6 +119,7 @@ def extract(files):
         raise ValueError('review X1E combo PHY callbacks, runtime defaults and signed counters')
     yield ctrl[ctrl.index('enum {\n\tDP_TRAINING_NONE'):ctrl.index('struct msm_dp_tu_calc_input {')]
     for path, anchor in (
+        ('drm_dp.h', 'enum drm_dp_phy {'),
         ('dp_aux.c', 'enum msm_dp_aux_err {'), ('typec.h', 'enum typec_orientation {'),
         ('typec_altmode.h', 'enum {\n\tTYPEC_STATE_SAFE'), ('typec_altmode.h', 'enum {\n\tTYPEC_MODE_USB2'),
         ('typec_dp.h', 'enum {\n\tTYPEC_DP_STATE_A'), ('typec_dp.h', 'enum {\n\tDP_PIN_ASSIGN_A'),
@@ -111,7 +155,7 @@ def extract(files):
     for name, funcs in (
         ('runtime.c', ('rpm_drop_usage_count __pm_runtime_idle __pm_runtime_resume pm_runtime_need_not_resume '
                       'pm_runtime_force_suspend pm_runtime_force_resume')),
-        ('pm_runtime.h', ('pm_runtime_get_noresume pm_runtime_put_noidle pm_runtime_get_active '
+        ('pm_runtime.h', ('pm_runtime_get_noresume pm_runtime_put_noidle pm_runtime_get_sync pm_runtime_get_active '
                          'pm_runtime_resume_and_get pm_runtime_put_sync pm_runtime_put')),
         ('drm_dp_helper.c', 'drm_dp_read_sink_count_cap drm_dp_read_sink_count'),
         ('drm_edid.c', 'drm_edid_connector_add_modes'),
@@ -165,7 +209,7 @@ def extract(files):
            + ops[ops.index('.get_modes'):ops.index('.debugfs_init')] + '};')
 
 
-def run(kernel, variant, fixture, resources):
+def run(kernel, variant, fixture, resources, training):
     files = {}
     for path, digest in (PINS | {DISPLAY: VARIANTS[variant]}).items():
         raw = (kernel / path).read_bytes()
@@ -176,6 +220,8 @@ def run(kernel, variant, fixture, resources):
         out = Path(tmp)
         model, main = fixture.read_text().split('/* Insert pinned helpers here. */')
         (out / 'model.h').write_text(model + resources.read_text())
+        (out / 'training-kernel.h').write_text('\n'.join(training_helpers(files)) + '\n')
+        (out / 'training.h').write_text(training.read_text())
         (out / 'replay.c').write_text('\n'.join(extract(files)) + '\n' + main)
         subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-UNDEBUG',
                         f'-DGUARD={int(variant == "c354a5ff")}', f'-DSHARE={int(variant == "one-ref")}',
@@ -184,4 +230,4 @@ def run(kernel, variant, fixture, resources):
 
 
 if __name__ == '__main__':
-    run(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]))
+    run(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]), Path(sys.argv[4]), Path(sys.argv[5]))

@@ -45,7 +45,7 @@ let
           grep -Fxq "CONFIG_$key" "$buildRoot/.config"
         done
         ${python3}/bin/python3 -IB ${../tests/denali-dp-plug.py} . ${variant} \
-          ${../tests/denali-dp-plug.c} ${../tests/denali-dp-resources.h}
+          ${../tests/denali-dp-plug.c} ${../tests/denali-dp-resources.h} ${../tests/denali-dp-training.h}
       '';
       installPhase = ''
         mkdir -p "$out" "$dev" "$modules"
