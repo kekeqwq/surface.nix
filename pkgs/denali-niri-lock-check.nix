@@ -43,11 +43,13 @@ niri.overrideAttrs (old: {
       cargo "''${args[@]}" --no-run
       while read -r testName; do
         name="tests::denali_lock::$testName"
-        if ! timeout 30 cargo "''${args[@]}" -- --exact "$name" --test-threads=1 > test.log 2>&1; then
-          tail -100 test.log >&2
+        # Fontconfig can write to stderr between libtest's name and verdict.
+        if ! timeout 30 cargo "''${args[@]}" -- --exact "$name" --test-threads=1 --color never \
+             > test.log 2> test.err || ! grep -Fx "test $name ... ok" test.log; then
+          tail -80 test.err test.log >&2
           exit 1
         fi
-        grep -Fx "test $name ... ok" test.log | tee -a "$variant.result"
+        grep -Fx "test $name ... ok" test.log >> "$variant.result"
       done < names
     done
     runHook postBuild
