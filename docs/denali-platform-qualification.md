@@ -63,6 +63,38 @@ APSS 末次闭合 32,578.044 s，比 OS 少 9.176 ms；累计比 OS 多 0.822 s�
 
 **复核边界。** `flakes` `e4370bb` 锁定 `surface.nix` `7773630`。拒绝与成功两份采集各六个私有文件分别核对 SHA-256；请求摘要匹配原始前两行（含换行），独立上下文的核对码、四个录制脚本及两轮预检基线均匹配。成功回执七行，随访至 +60 s。用同一锁定源码对原件运行 `denali-battery-cycle.py --replay`，与采集器结果一致；另运行 `denali-battery-edges.py`、`denali-apss-window.py` 及三份日志投影。**这是通用 `--dp2-only` 命令发起样本**，无入睡按键、无机主本机入口的内嵌核对记录。专用回放如期拒绝，不改写、不参加 `--compare`。
 
+### 驻留时间和次数能解释多少耗电
+
+**若 BAT1 的两次降幅准确，仅靠每秒驻留和每次计数消耗固定的能量，难以解释差距。** A 是 [Gen 52 裸机短测](#12-月-16-日晚裸机筛查)，B 是上述 Gen 55 上口 DP-2 夜。B 的实睡时长是 A 的 **13.735 倍**，BAT1 首对读数的下降量却是 **53.258 倍**（16.510 / 0.310 Wh）。这是总量之比，不是功率之比。两次的 boot、系统、满充量（48.530 / 46.680 Wh）均不同，还有不同的[限充历史](#充电阈值写入记录2026-12-17)，不是匹配 A/B。
+
+| 状态 | A：新增次数 / 每秒次数 / 平均时长 ms | B：新增次数 / 每秒次数 / 平均时长 ms |
+|---|---:|---:|
+| CXSD | 25,097 / 10.278 / 88.922 | 696,357 / 21.367 / 42.017 |
+| AOSD | 23,697 / 9.705 / 92.669 | 323,093 / 9.914 / 89.042 |
+| DDR | 25,099 / 10.279 / 89.836 | 696,744 / 21.379 / 42.900 |
+| ADSP | 25,868 / 10.465 / 88.172 | 697,583 / 21.385 / 43.657 |
+
+每秒次数用各项 ΔCount 除以**对应的整段采样时间**，含清醒边界。前三项到首样（A / B 约 2,441.818 / 32,590.465 s），ADSP 两次首样均开放，另取睡前到 +30 s 的闭合对（2,471.821 / 32,620.498 s），核对 +60 s 不变。平均时长是闭合累计增量除以新增次数。CXSD、DDR 和 ADSP 的平均区间变短，AOSD 变化小。不能从中读出纯睡时的次数、固定周期、Linux 唤醒次数或事件来源。
+
+**上界怎么算。** 令 S 是 OS 实睡秒数，某状态落在其中的秒数范围为 [l, h]（见[采样边界](#配对采集的共同条件)）。B 对 A 的各项比值上界分别取 `S_B/S_A`、状态内 `h_B/l_A`、状态外 `(S_B−l_B)/(S_A−h_A)`；另一组再加入各状态整对计数比。分母必须为正。取最大值 K：每项都有 `B_i ≤ K × A_i`，所以给每项任取一个两轮共用的非负系数（每秒或每次耗能），乘后相加仍满足该式。无需拟合，也不把重叠的驻留当成可累加的物理时间。APSS 只用于校验。
+
+| 允许的模型项 | K 和决定项 | 用尽 A 的 0.310 Wh 后，B 模型上限 | 下降量准确时 B 清醒均值下限 | B 无清醒耗电时所需误差界 |
+|---|---:|---:|---:|---:|
+| 实睡及各状态内外时间 | 23.800，ADSP 状态外 | 7.378 Wh | 约 2,648 W | 约 0.368 Wh |
+| 再加整对计数作为代理 | 27.760，DDR 次数 | 8.606 Wh | 约 2,292 W | 约 0.275 Wh |
+
+后两列是**两种替代假设**。即使把 A 含约 70 s 清醒的损失全分给模型，仍差 `G = max(0, 16.510 − K × 0.310)` Wh。若两次下降量准确，B 最多 12.41415 s 清醒，至少需要约 `3600 × G / 12.41415` W；若改假设 B 无清醒耗电、每次下降量的绝对误差都不超过 e，则必须有 `16.510 − e ≤ K × (0.310 + e)`，即 `e ≥ G / (1 + K)`。这不是实测清醒功率或误差。0.275 Wh 已接近 A 的整个降幅；[Qualcomm 一格](#双表的台阶和功率读数)不是 BAT1 的误差界。
+
+模型不覆盖联合状态、不同退出代价、只发生在睡中的部分计数、非线性或外设新增负载。例如两项边际计数差 `ΔCXSD − ΔAOSD` 从 1,400 到 373,264，比值 266.62；相减引入负系数，不受上界限制，也不能当成某种已识别的独占转换。**不能把 G 归给外屏或据此排除固件因素。**
+
+**离线复核。** 从硬件仓库根目录运行[分析器](../scripts/denali-standby-scaling.py)，参数按角色而非时间顺序传入两份完整私有回执。先做通用回放，再校验拓扑、表计、时钟、固件历史与前后稳定性。A 保留长清醒边界及 Qualcomm 不降、至多一格两项标记，两轮均保留 `unpaired:adsp`，均无内嵌入睡按键。缺睡前计数的 Gen 52 带盘夜不能代替 B。结果仅为 `conditional_only`，不能替代[两晚裸机对照](#两晚独立对照)。
+
+```bash
+python3 -IB scripts/denali-standby-scaling.py "$bare_cycle" "$dp2_only_cycle"
+```
+
+`d26cda1` 的 `checks.aarch64-linux.denali-battery-cycle` 在 Surface 原生通过七组共 120 项（含 [11 项新测试](../tests/denali-standby-scaling.py)），不使用私有数据。另以 Mac 归档和 Surface 原件分别回放，输入 A、B 的 SHA-256 分别为 `49d3fb61b458b1bd6816dcce80e6decd360a969b2b55314b62511548fca6585f`、`fc2997bd5baec9d1d8eec948fa3d87e6e0c2e93def6e94f1bfa82fc7c539116b`，两端 JSON 逐字节相同（`f7a9a7480746cb80639dc44c3ed01efdfb379e478aa84f60052bc7a36c457116`）。
+
 ## 12 月 16 日晚裸机筛查
 
 **机主反馈：本次唤醒未见闪红，一切正常。没有接外屏，不算闪红已修复。** 五次快照都是 eDP-1 连接且启用、DP-1/2 断开且禁用；没有覆盖 DP-2 dummy、双输出或外接显示器。不能从 `enabled`、触控就绪或一次肉眼观察推断其他拓扑的首帧正常。
@@ -219,6 +251,15 @@ Gen 52 裸机回执的五次 BAT1 `energy_now` 调用依次耗时 **3.504 / 3.47
 - X1E 用 [Qualcomm 的 SC8280XP 更新路径](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L473-L531)。`info.valid` 省略的是信息请求；即使有效，正常读属性仍会发状态请求。返回相同也不能推定没有请求、固件刷新过或耗电为零。多项属性是分次读取，不是原子快照。裸机睡前同为满充 **48.530 Wh**，BAT1 **41.250 Wh / 84%**，Qualcomm **41.251 Wh / 85%**，恰在 85% 的 **41.2505 Wh** 两侧，整数截断就能造成显示差一档，实差仅 **1 mWh**。
 - 下述清醒时间约束的是**读调用**，不覆盖此前 Linux 缓存、固件采样延迟或校准误差。不以缓存期限平移读表窗，不改参数、不额外轮询。新回执记录 `policy.bat1_cache_ms`；Gen 55 核对要求实读 1000，和限充缓存是两件事。
 
+### 双表的台阶和功率读数
+
+12 月 18 日用原件 SHA-256 复核上面 14 个时点，另加 [ACWake 电池夜](denali-long-sleep-plan.md#l-p-首个-acwake-电池夜2026-12-0809)首尾 2 点、Gen 52 裸机和 Gen 55 外屏各 5 点、Gen 55 被拒请求的 2 个清醒预检。共 **28 对读数**，包含复读，不是 28 次挂起。每对的两路满充量相同。
+
+- 用整数 mWh 计算：就各表自己的余量 E 和满充量 F，取最近整数百分点 `k = floor((100E + F/2)/F)`。Qualcomm **28/28**（16 种 E、F 组合）符合 `E = floor((kF + 50)/100)`；BAT1 仅 **3/28** 距整数百分点不超过 0.5 mWh，但 **26/28** 恰是 10 mWh 的倍数。两个例外恰是旧测的精确 80% 起点 38.648、38.864 Wh。不是 10 mWh 的精度保证，也不是限充证据。
+- 两路的显示百分比在这些时点都等于各自的 `floor(100E/F)`。例如外屏夜 +60 s，Qualcomm 20.539 Wh 是 46.680 Wh 的 44% 舍入到 mWh，显示却为 43%。**不能由 BAT1 推算另一表。** Gen 52 裸机和 Gen 55 外屏回执 10/10 的 Qualcomm k 恰等于 BAT1 的 `ceil(100E/F)`，但全组只有 21/28。Gen 55 同晚被拒请求的预检就是反例：BAT1 38.020 → 37.820 Wh，向上取整均为 82%，Qualcomm 保持 38.744 Wh（k=83）。两表差 0.724 → 0.924 Wh，仍未超过 2% 准入线 0.9336 Wh。准入不等于校准。
+- 全部 28 对 `power_now` 都是 BAT1 正、Qualcomm 负。rc4 [sysfs](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/power_supply_sysfs.c#L366-L442) 逐属性经 [power_supply 核心](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/power_supply_core.c#L1389-L1428)取值，数值按有符号整数输出。[SAM](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/surface_battery.c#L543-L635) 的 mW 路径直接放大 BST 的 `present_rate`，放电由状态位另报；[X1E](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L1322-L1377) 将 GLINK 回包的 `rate × 1000` 存进 `int power_now`，也另解状态位。两驱动都没按放电状态自行反号，余量也不是由 Linux 积分这些瞬时值算出。
+- [采集器](../scripts/denali-battery-cycle.py)先分别计时读取两表 `energy_now`，读固件和输入后才逐项读状态、百分比、满充量、电压和功率。Gen 52 裸机首样、+30、+60 s，Qualcomm 三次同为 **41.251 Wh / 8.285 V / −0.148 W**，BAT1 从 40.940 降至 40.780 Wh，功率从 +0.149 到 +9.096 W；Gen 55 外屏首样到 +30 s，Qualcomm 余量不动，电压和功率却从 7.615 V / −1.857 W 变为 7.430 V / −11.404 W。既有多字段重复，也有只见电量平台的情况。不能反推固件刷新周期，更不能用首样功率乘以实睡时长。反过来，[12 月 8 日的清醒拔电记录](denali-long-sleep-plan.md#s2-电池短测2026-12-08)中，18 个两路 AC 离线样本跨约 85.5 s，BAT1 一直报 38.648 Wh，功率却从 5.663 升至 17.906 W。该档缺逐点满充量，不进上述 28 对。
+
 ### 充电阈值写入记录（2026-12-17）
 
 12 月 16 日下午同一内核、外电在线，两表都报告 48.400/48.400 Wh，阈值缓存为 `0/0`。X1E 读取属性时虽会请求电池状态，阈值字段却来自驱动缓存；探测初始化调用在本机缺少 `charge_limit_*` NVMEM 引用时不能给出固件设定。[rc4 的两个 setter](https://github.com/torvalds/linux/blob/b6a9fa34ce4187cb69d3c588a4bbffc31ce5db8f/drivers/power/supply/qcom_battmgr.c#L662-L758)即使传输失败也返回 0。[上游错误传播修复](denali-kernel-config.md#four-queued-qcom_battmgr-fixes-checked-on-rc4-2026-12-17)只通过了编译和对照，未部署，也不提供禁用或回读。
@@ -243,6 +284,8 @@ Gen 52 裸机回执的五次 BAT1 `energy_now` 调用依次耗时 **3.504 / 3.47
 [专用入口](../scripts/denali-gen55-night.py)调用原有[配对采集器](../scripts/denali-battery-cycle.py)，不沿用 Gen 52 私有启动器、计数或脚本。**只在机主正常重启并验收 Gen 55 之后**使用。开始前确认解锁、桌面、存储、音频、无线和触控正常，已备妥回退。脚本不能替代这些验收。另记当前主题、[软件光标](denali-oled-resume-candidate.md#cursor-crossing-while-awake)和[单屏合盖绑定](denali-oled-resume-candidate.md#last-output-blanking-is-a-separate-requirement)是否仍生效，两晚保持一致。核对码不覆盖 Niri 会话的临时重载。
 
 12 月 18 日 `flakes` `60305a5` 只把 `surface` 输入从父提交 `2aedabb` 所用的 `39ab87e` 更新至 `502d7c3`（`sha256-z3UzFXKeKlWLO1pjtUa+JAMxJXMlCm34XIYpEn3nvRc=`）。两端核对源码和[外屏诊断](denali-usb-standby.md#旧外屏跟踪里的-57-组短请求)输出路径，四个录制脚本与外屏夜的 `7773630` 逐字节相同。改锁前后整机与内核求值相同；消费端此前已独立刷新，求值结果不是实装 Gen 55。没有切换系统或沿用旧核对码。
+
+同日 `flakes` `03c7adc` 只更新 `surface` 锁至 `d26cda1`（`sha256-XBRM8ryDjo6VB341ExGBtoJS8Et08Jg6Cr65IjDPv9M=`），新增[离线比较](#驻留时间和次数能解释多少耗电)。四个录制脚本及 `denali-apss-window.py`、`denali-battery-edges.py` 与 `7773630` 逐字节相同。本次改锁也未改变整机或内核求值，未部署新一代。
 
 在 Surface 的 **Bash** 中从消费端锁定的只读源码取脚本，先做一次只读核对。无需 Key，无需提前开服务。源尚未缓存时先按仓库锁获取，不能回退到别处的旧脚本。
 

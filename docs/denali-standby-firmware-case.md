@@ -39,6 +39,10 @@ The useful request to maintainers is a **documented read-only Hamoa/Denali metho
 
 Official `ls-remote --tags --refs` showed mainline `v7.4-rc6` and `next-20261208` (`acdfbd9e79e3…`). Compared the four actual files `drivers/soc/qcom/{qcom_aoss.c,qcom_stats.c,rpmh.c,rpmh-rsc.c}` from the locked rc4 source against both tags. All four are byte-identical in rc6. Next keeps `rpmh.c` unchanged; `qcom_stats.c` renames/adds CDSP/NSP records, not CX rejection/owner telemetry; `qcom_aoss.c` updates cooling/lifetime handling and corrects a **write-only** debug override, not a read-back interface. `rpmh-rsc.c` adjusts message length for an existing resource read on RSC ≥4.5, not an API that identifies the firmware master or latches its reason for not entering CXSD/AOSD. Do not claim this transport fix exposes arbitration or use the override to probe. The `linux-next` versions of the three changed files have SHA-256 prefixes `7aa0ab309a9d` (AOSS), `41ab8f79be24` (stats), `b5efc8458b0b5` (RSC). This is a scoped source comparison, not a claim that the full release has no worthwhile updates; no rebuild or deployment on this evidence.
 
+## Later daily kernel evidence (2026-12-18)
+
+The zero CXSD/AOSD result below is historical. On the daily rc4 stack, a [Gen 55 DP-2 night without USB storage](denali-platform-qualification.md#gen-55-外屏电池夜) had substantial CXSD and AOSD residency yet lost 16.510 Wh in the BAT1 read window. [Comparison with a short Gen 52 bare cycle](denali-platform-qualification.md#驻留时间和次数能解释多少耗电) tests shared nonnegative time and count costs, not firmware attribution. It does not identify joint transitions, calibrate the meters or qualify bare standby. The next measurements are two independent Gen 55 bare nights, not another run of the historical commands above.
+
 ## Open acceptance gates
 
 - Sustained, intentional OS sleep/wake passed for both modes; short protected acoustic duplex was observed after both modes. Basic touch and Type Cover input were physically exercised after `s2idle`. Bluetooth controller can scan, but there was no paired peer and no separate HHKB in the observed session.

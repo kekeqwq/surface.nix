@@ -8,6 +8,8 @@
 
 **12 月 18 日更新：** [Gen 55 上口 DP-2 夜](denali-platform-qualification.md#gen-55-外屏电池夜)不带 U 盘，实睡 32,578.053 s，电源键唤醒。BAT1 / Qualcomm 分别下降 16.510 / 16.338 Wh，读表窗约 1.824 / 1.805 W。约 12.41 s 清醒开销不能合理解释差额。高耗电不依赖 U 盘、USB 复位或提前醒；仍缺同代无坞长测，不按两代带坞夜的差值归因。接下来只在机主选定的时间做[裸机夜](denali-platform-qualification.md#gen-55-裸机夜先核对再由机主启动)，保留当前策略。
 
+[两份闭合计数的离线复核](denali-platform-qualification.md#驻留时间和次数能解释多少耗电)：外屏夜的 CXSD、DDR、ADSP 每秒新增次数约为 Gen 52 裸机短测的两倍，AOSD 接近不变。即使加上整窗次数，按固定非负单价也难以解释两次 BAT1 降幅之比。计数含清醒边界，跨代短测的[表计误差](denali-platform-qualification.md#双表的台阶和功率读数)没有校准；不据此更改固件、唤醒或端口策略。
+
 ## 已掌握的证据
 
 | 对象 | 观测 | 不能从中推出 |
