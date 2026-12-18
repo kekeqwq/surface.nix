@@ -305,6 +305,62 @@ expected to remove the fallback by itself. Reproducing the fixture against
 `master` would only show whether the scene list differs, and it has not been
 run; the source comparison above already shows the scene list does not.
 
+### First pixels on a private GLES target (2026-12-18)
+
+The older scene-list test is superseded by the two-variant check at
+`surface.nix` `c0af5e3`, also built on the Surface from the locked input in
+`flakes` `124c585`. Both native AArch64 builds passed seven exact tests per
+variant. `tests` lists the cases; `result` and `bounded/result` each have
+SHA-256 `d900df1e4f50941dfa766774f19d998c669c511e6992ab07dd65085669d91d4d`.
+The three output files match across the two builds, and neither output
+references a runnable compositor in the store. The lock update leaves the
+evaluated Surface system, kernel and daily Niri unchanged. Reproduce with
+the check above on AC while awake, or in `flakes` with its locked input:
+
+```sh
+nix build --impure --no-link -L --max-jobs 1 --cores 2 --expr \
+  '(builtins.getFlake (toString ./.)).inputs.surface.checks.aarch64-linux.denali-niri-lock-scene'
+```
+
+`add_output` calls `reposition_outputs`, which can queue a redraw;
+`refresh_and_flush_clients` redraws before flushing the new global to the
+client. The new fixture lets that redraw happen without requesting it itself.
+On the original Niri, the fresh 2880×1920 eDP-1 target (scale 2) is uniformly
+opaque dark red, including after configure and after attach/ACK without
+commit. Committing the synthetic green ARGB buffer replaces the red. A
+committed fully transparent buffer instead reveals red: a mapped surface
+or its appearance in renderer bookkeeping is not proof that it covers the
+background. DP-2 keeps the same locker surface and the session stays locked.
+The fixture checks pixel readback and damage on separate targets per output
+object, including no damage for an unchanged scene and full damage on the
+color transitions. Focus changes may independently queue another redraw
+before paint; that is not a locker commit.
+
+The [check-only patch](../pkgs/patches/denali-niri-lock-replug-check.patch)
+uses opaque black only on a new eDP-1 under a live, confirmed lock with a
+mapped peer belonging to the same locker. It affects `RenderTarget::Output`
+only and neither postpones redraw nor changes lock confirmation. The test
+finds black instead of red until a mapped buffer or the one-second timer;
+expiry alone redraws red, and a late opaque commit still paints correctly.
+Socket shutdown, rather than an invalid Wayland destroy request, tests
+locker death. The warning returns on death and remains for transparent
+lockers, initial-lock timeout, no eligible peer and new external outputs.
+Relock does not reuse the gap, and simulated Off/On of a retained sole
+panel preserves its locker. The timer is not a bound on visible light.
+
+The installed swaylock's pinned source and four package patches were checked
+in order: output creation, configure, scale, role setup and damage scheduling
+remain on the original paths. Its background renderer still paints a source
+color before the wallpaper and attaches/damages before commit. This explains
+why publishing and configuring an output need not supply a first buffer; the
+fixture does not run swaylock, wallpaper or authentication. TTY rendering
+uses Smithay's DRM compositor, where rendering, queueing, submission and
+page-flip completion are separate. The private llvmpipe readback records
+none of those hardware events and cannot identify the first physical OLED
+frame or the duration of a flash. Niri main at `1c42182a` still contains the
+same dark-red fallback and redraw-before-flush order; it was not run in
+this comparison. No deployment or further flash reproduction was performed.
+
 ### A configuration lever exists, with a real cost
 
 `should_disable_laptop_panels()` in `src/backend/tty.rs` only returns true
